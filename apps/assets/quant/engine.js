@@ -7,7 +7,7 @@
   'use strict';
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PART 1: 统一技术指标与六大维度 Alpha 因子计算引擎
+  // PART 1: 统一技术指标与五大维度 Alpha 因子计算引擎
   // ═══════════════════════════════════════════════════════════════════════════
 
   const EMA_FAST_PERIOD = 20;
@@ -26,31 +26,11 @@
   const TD9_SETUP_COUNT = 9;
   const TD9_LOOKBACK = 4;
 
-  const ROC_LONG_PERIOD = 34;
-  const ROC_ACCEL_BASE = 5;
-  const ROC_ACCEL_LAG = 3;
-  const STOCH_D_PERIOD = 21;
-
   const GK_VOL_PERIOD = 14;
-  const REALIZED_VOL_PERIOD = 10;
-  const VOL_SPIKE_RATIO = 1.35;
 
-  const BOLL_PERIOD_20 = 20;
-  const BOLL_STD_MULT = 2.0;
-  const KELTNER_PERIOD = 20;
-  const KELTNER_ATR_MULT = 1.5;
-
-  const MFI_PERIOD = 14;
   const CMF_PERIOD = 40;
 
   const EMA_TREND_144 = 144;
-  const EMA_TREND_200 = 200;
-
-  const EMA_SCISSORS_FAST = 21;
-  const EMA_SCISSORS_SLOW = 55;
-  const MACD_SLOW_FAST = 19;
-  const MACD_SLOW_SLOW = 39;
-  const MACD_SLOW_SIGNAL = 9;
 
   const DONCHIAN_ENTRY_PERIOD = 55;
   const DONCHIAN_EXIT_PERIOD = 20;
@@ -379,147 +359,29 @@
       }
     }
 
-    // 5. 六大维度 Alpha 因子
-    // 5.1 长动量 (ROC)
-    const logRetC = new Float64Array(n);
-    const logRoc34 = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const cPrev = i > 0 ? close[i - 1] : close[0];
-      logRetC[i] = Math.log(close[i] / (cPrev + 1e-8));
-      const cRef34 = i >= ROC_LONG_PERIOD ? close[i - ROC_LONG_PERIOD] : close[i];
-      logRoc34[i] = Math.log(close[i] / (cRef34 + 1e-8));
-    }
-    const roc34 = logRoc34;
-
-    const rollVolRaw = rollingStd(logRetC, 30, 5);
-    const rollVol = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const rv = rollVolRaw[i];
-      rollVol[i] = (!Number.isFinite(rv) || rv === 0.0) ? 0.01 : rv;
-    }
-
-    const smoothVel = ewmSpan(logRetC, ROC_ACCEL_BASE);
-    const atr14 = computeAtr(high, low, close, 14);
-    const lMin = rollingMinMax(low, STOCH_D_PERIOD, 1, false);
-    const hMax = rollingMinMax(high, STOCH_D_PERIOD, 1, true);
-    const stochK = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const rangeHL = Math.max(hMax[i] - lMin[i], 0.05 * atr14[i]);
-      stochK[i] = 100.0 * (close[i] - lMin[i]) / (rangeHL + 1e-8);
-    }
-    const stochD = ewmSpan(stochK, 3);
-    const stochD21 = new Float64Array(n);
-    const rocState = new Int8Array(n);
-
-    const sqrtRoc34 = Math.sqrt(ROC_LONG_PERIOD);
-    for (let i = 0; i < n; i++) {
-      const sd = Number.isFinite(stochD[i]) ? (stochD[i] - 50.0) / 50.0 : 0.0;
-      stochD21[i] = Math.max(-1.0, Math.min(1.0, sd));
-      const z = logRoc34[i] / (rollVol[i] * sqrtRoc34 + 1e-8);
-      const velLag = i >= ROC_ACCEL_LAG ? smoothVel[i - ROC_ACCEL_LAG] : smoothVel[i];
-      const accel = (smoothVel[i] - velLag) / (rollVol[i] + 1e-8);
-      if (z > 0.5 && accel > 0) rocState[i] = 1;
-      else if (z < -0.5 && accel < 0) rocState[i] = -1;
-    }
-
-    // 5.2 极值微观波动率 (GKYZ + Realized Vol)
+    // 5. Alpha 因子 (GK-Vol / CMF / Bias-144)
+    // 5.1 Garman-Klass 极值微观波动率 (GKYZ)
     const sqrtAnn = Math.sqrt(252);
     const gkFactor = 2.0 * Math.log(2.0) - 1.0;
     const gkyzInstant = new Float64Array(n);
-    const logRetO = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const cPrev = i > 0 ? close[i - 1] : open[0];
       const ov = Math.log(open[i] / (cPrev + 1e-8));
       const hl = Math.log(high[i] / (low[i] + 1e-8));
       const co = Math.log(close[i] / (open[i] + 1e-8));
       gkyzInstant[i] = ov * ov + 0.5 * hl * hl - gkFactor * co * co;
-      logRetO[i] = Math.log(close[i] / (cPrev + 1e-8));
     }
     const gkyzRoll = rollingMean(gkyzInstant, GK_VOL_PERIOD, 3);
-    const rVolRaw = rollingStd(logRetO, REALIZED_VOL_PERIOD, 3);
     const gkyzVol14 = new Float64Array(n);
-    const realizedVol10 = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       gkyzVol14[i] = (Number.isFinite(gkyzRoll[i]) ? Math.sqrt(Math.max(gkyzRoll[i], 0.0)) : 0.0) * sqrtAnn;
-      realizedVol10[i] = (Number.isFinite(rVolRaw[i]) ? rVolRaw[i] : 0.0) * sqrtAnn;
-    }
-    const longVolBase = rollingMean(gkyzVol14, 60, 15);
-    const volSpikeFlag = new Int8Array(n);
-    for (let i = 0; i < n; i++) {
-      const base = Number.isFinite(longVolBase[i]) ? longVolBase[i] : 0.01;
-      if (gkyzVol14[i] / (base + 1e-8) >= VOL_SPIKE_RATIO) volSpikeFlag[i] = 1;
     }
 
-    // 5.3 通道挤压 (Carter TTM Squeeze)
-    const mid20 = rollingMean(close, BOLL_PERIOD_20, 5);
-    const std20 = rollingStd(close, BOLL_PERIOD_20, 5);
-    const atrKc = computeAtr(high, low, close, KELTNER_PERIOD);
-    const midKc = ewmSpan(close, KELTNER_PERIOD);
-
-    const bollBandwidth20 = new Float64Array(n);
-    const bollPctB20 = new Float64Array(n);
-    const bollSqueeze = new Int8Array(n);
-    const bollBreakout = new Int8Array(n);
-
-    const upperBb = new Float64Array(n);
-    const lowerBb = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const s20 = Number.isFinite(std20[i]) ? std20[i] : 0.0;
-      const m20 = mid20[i];
-      const uBb = m20 + BOLL_STD_MULT * s20;
-      const lBb = m20 - BOLL_STD_MULT * s20;
-      upperBb[i] = uBb;
-      lowerBb[i] = lBb;
-      const bw = Number.isFinite(m20) ? (uBb - lBb) / (m20 + 1e-8) : 0.0;
-      bollBandwidth20[i] = Number.isFinite(bw) ? bw : 0.0;
-      const pb = Number.isFinite(uBb) ? (close[i] - lBb) / (uBb - lBb + 1e-8) : 0.5;
-      bollPctB20[i] = Math.max(-0.2, Math.min(1.2, Number.isFinite(pb) ? pb : 0.5));
-
-      const uKc = midKc[i] + KELTNER_ATR_MULT * atrKc[i];
-      const lKc = midKc[i] - KELTNER_ATR_MULT * atrKc[i];
-      if (Number.isFinite(uBb) && Number.isFinite(lBb) && uBb < uKc && lBb > lKc) {
-        bollSqueeze[i] = 1;
-      }
-    }
-    for (let i = 0; i < n; i++) {
-      const wasSq = i > 0 && bollSqueeze[i - 1] === 1;
-      const isSq = bollSqueeze[i] === 1;
-      const fired = wasSq && !isSq;
-      const bwExpand = i > 0 && bollBandwidth20[i] > bollBandwidth20[i - 1];
-      if ((fired && close[i] > upperBb[i]) || (!wasSq && close[i] > upperBb[i] && bwExpand)) {
-        bollBreakout[i] = 1;
-      } else if ((fired && close[i] < lowerBb[i]) || (!wasSq && close[i] < lowerBb[i] && bwExpand)) {
-        bollBreakout[i] = -1;
-      }
-    }
-
-    // 5.4 真实资金流 (MFI + 3-MAD CMF)
+    // 5.2 真实资金流 CMF (3-MAD 去极值加权)
     const clv = new Float64Array(n);
-    const tp = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const hlRange = Math.max(high[i] - low[i], 1e-8);
       clv[i] = Math.max(-1.0, Math.min(1.0, ((close[i] - low[i]) - (high[i] - close[i])) / hlRange));
-      tp[i] = (high[i] + low[i] + close[i]) / 3.0;
-    }
-    const posFlow = new Float64Array(n);
-    const negFlow = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const tpRet = (i > 0 && tp[i - 1] !== 0) ? (tp[i] - tp[i - 1]) / tp[i - 1] : 0.0;
-      const vBuy = volume[i] * 0.5 * (1.0 + clv[i]);
-      const vSell = volume[i] * 0.5 * (1.0 - clv[i]);
-      posFlow[i] = vBuy * tp[i] * (1.0 + Math.max(tpRet, 0.0));
-      negFlow[i] = vSell * tp[i] * (1.0 + Math.max(-tpRet, 0.0));
-    }
-    const posSum = rollingSum(posFlow, MFI_PERIOD, 3);
-    const negSum = rollingSum(negFlow, MFI_PERIOD, 3);
-    const mfi14 = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      if (!Number.isFinite(posSum[i]) || !Number.isFinite(negSum[i])) {
-        mfi14[i] = 50.0;
-      } else {
-        const mr = posSum[i] / (negSum[i] + 1e-8);
-        mfi14[i] = Math.max(0.0, Math.min(100.0, 100.0 - 100.0 / (1.0 + mr)));
-      }
     }
 
     const vMedRaw = rollingMedian(volume, CMF_PERIOD, 10);
@@ -541,49 +403,19 @@
     const cmfNum = rollingSum(clvVClean, CMF_PERIOD, 10);
     const cmfDen = rollingSum(vClean, CMF_PERIOD, 10);
     const cmf40 = new Float64Array(n);
-    const mfiState = new Int8Array(n);
     for (let i = 0; i < n; i++) {
       const cVal = Number.isFinite(cmfNum[i]) && Number.isFinite(cmfDen[i]) ? cmfNum[i] / (cmfDen[i] + 1e-8) : 0.0;
       cmf40[i] = Math.max(-1.0, Math.min(1.0, cVal));
-      if (mfi14[i] > 58.0 && cmf40[i] > 0.03) mfiState[i] = 1;
-      else if (mfi14[i] < 42.0 && cmf40[i] < -0.03) mfiState[i] = -1;
     }
 
-    // 5.5 长周期趋势偏离 (EMA144/200)
+    // 5.3 EMA144 长趋势偏离度 (Bias-144)
     const ema144 = ewmSpan(close, EMA_TREND_144);
-    const ema200 = ewmSpan(close, EMA_TREND_200);
     const spreadEma144 = new Float64Array(n);
-    const spreadEma200 = new Float64Array(n);
-    const trendAlignment = new Int8Array(n);
     for (let i = 0; i < n; i++) {
       spreadEma144[i] = (close[i] - ema144[i]) / (ema144[i] + 1e-8);
-      spreadEma200[i] = (close[i] - ema200[i]) / (ema200[i] + 1e-8);
-      if (close[i] > ema144[i] && ema144[i] > ema200[i]) trendAlignment[i] = 1;
-      else if (close[i] < ema144[i] && ema144[i] < ema200[i]) trendAlignment[i] = -1;
     }
 
-    // 5.6 跨周期剪刀差 (EMA 21/55 + 慢速 MACD 19/39/9)
-    const atr20 = computeAtr(high, low, close, 20);
-    const ema21 = ewmSpan(close, EMA_SCISSORS_FAST);
-    const ema55 = ewmSpan(close, EMA_SCISSORS_SLOW);
-    const ema19 = ewmSpan(close, MACD_SLOW_FAST);
-    const ema39 = ewmSpan(close, MACD_SLOW_SLOW);
-    const difSlow = new Float64Array(n);
-    for (let i = 0; i < n; i++) difSlow[i] = ema19[i] - ema39[i];
-    const deaSlow = ewmSpan(difSlow, MACD_SLOW_SIGNAL);
-
-    const emaRatio2155 = new Float64Array(n);
-    const macdHistSlow = new Float64Array(n);
-    const scissorsExpansion = new Int8Array(n);
-    for (let i = 0; i < n; i++) {
-      emaRatio2155[i] = (ema21[i] - ema55[i]) / (ema55[i] + 1e-8);
-      macdHistSlow[i] = (difSlow[i] - deaSlow[i]) / (atr20[i] + 1e-8);
-      const rDiff = i > 0 ? emaRatio2155[i] - emaRatio2155[i - 1] : 0.0;
-      if (emaRatio2155[i] > 0 && rDiff > 0) scissorsExpansion[i] = 1;
-      else if (emaRatio2155[i] < 0 && rDiff < 0) scissorsExpansion[i] = -1;
-    }
-
-    // 5.7 唐奇安通道 (Donchian 55入 / 20出，严格滞后 t-1，收盘突破判定)
+    // 5.4 唐奇安通道 (Donchian 55入 / 20出，严格滞后 t-1，收盘突破判定)
     const dcUpper55 = rollingMinMaxShifted(high, DONCHIAN_ENTRY_PERIOD, true);
     const dcLower20 = rollingMinMaxShifted(low, DONCHIAN_EXIT_PERIOD, false);
     const dcMid = new Float64Array(n);
@@ -635,31 +467,14 @@
         td9_perfect_sell: Boolean(td9PerfectSell[i]),
         prev_close: prevClose,
         prev_macd_hist: i >= 1 ? macdHist[i - 1] : null,
-        roc_34: roc34[i],
-        stoch_d_21: stochD21[i],
-        roc_state: rocState[i],
         garman_klass_vol_14: gkyzVol14[i],
-        realized_vol_10: realizedVol10[i],
-        vol_spike_flag: volSpikeFlag[i],
-        boll_bandwidth_20: bollBandwidth20[i],
-        boll_pct_b_20: bollPctB20[i],
-        boll_squeeze: bollSqueeze[i],
-        boll_breakout: bollBreakout[i],
-        mfi_14: mfi14[i],
         cmf_40: cmf40[i],
-        mfi_state: mfiState[i],
         spread_ema_144: spreadEma144[i],
-        spread_ema_200: spreadEma200[i],
-        trend_alignment: trendAlignment[i],
-        ema_ratio_21_55: emaRatio2155[i],
-        macd_hist_slow: macdHistSlow[i],
-        scissors_expansion: scissorsExpansion[i],
         donchian_upper_55: dcUpper55[i],
         donchian_lower_20: dcLower20[i],
         donchian_mid: dcMid[i],
         donchian_pos: dcPos[i],
         donchian_signal: dcSignal[i],
-        atr_20: i >= 20 ? atr20[i] : NaN,
       };
     }
 
@@ -788,37 +603,65 @@
   const HISTORY_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 小时历史 K 线基线
   const QUOTE_CACHE_TTL_MS = 10 * 60 * 1000;        // 10 分钟实时现价与估值缓存
   const MAX_SCAN_CONCURRENCY = 6;                   // 浏览器同源并发控制
+  const KLINE_RETRY = 4;                            // K 线接口间歇性重置，重试次数
+
+  /**
+   * 读内嵌基线（quant.html 的 <script id="quant-baseline"> 里的 QUANT_DATA）。
+   * 结构：{ code: [ [YYYYMMDD, open, high, low, close, volume], ... ] }
+   * 转成与 cleanKlineStrings 一致的 bar 对象数组。
+   * 基线缺失或格式异常时返回空数组，调用方会退回「报错」路径。
+   */
+  function readQuantBaseline(code) {
+    try {
+      const g = typeof window !== 'undefined' ? window : globalThis;
+      const raw = g.QUANT_DATA;
+      if (!raw || !raw.data) return [];
+      const bars = raw.data[String(code)];
+      if (!Array.isArray(bars) || !bars.length) return [];
+      const out = [];
+      for (const b of bars) {
+        if (!Array.isArray(b) || b.length < 6) continue;
+        const ds = String(b[0]);
+        if (!/^\d{8}$/.test(ds)) continue;
+        const iso = `${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`;
+        const timeSec = parseDateUtcSec(iso);
+        const open = toFinite(b[1]);
+        const high = toFinite(b[2]);
+        const low = toFinite(b[3]);
+        const close = toFinite(b[4]);
+        const volume = toFinite(b[5]);
+        if (timeSec === null || !(close > 0)) continue;
+        out.push({
+          time_sec: timeSec,
+          date: iso,
+          open: open > 0 ? open : close,
+          high: high > 0 ? high : close,
+          low: low > 0 ? low : close,
+          close,
+          volume: volume >= 0 ? volume : 0,
+        });
+      }
+      return out.sort((a, b) => a.time_sec - b.time_sec);
+    } catch (_) {
+      return [];
+    }
+  }
 
   const ALL_ITEMS = [
-    // 全球大宗与美股
-    { code: 'GC=F',   secid: '101.GC00Y', name: 'COMEX黄金',       assetType: 'futures' },
-    { code: 'CL=F',   secid: '102.CL00Y', name: 'NYMEX原油',       assetType: 'futures' },
+    // 美股 ETF（仅保留这三个）
     { code: 'SPY',    secid: '107.SPY',   name: 'SPY 标普500',     assetType: 'us_etf' },
     { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf' },
     { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf' },
-    { code: 'KORU',   secid: '107.KORU',  name: 'KORU 3x做多韩国', assetType: 'us_etf' },
-    { code: 'NVDA',   secid: '105.NVDA',  name: '英伟达',          assetType: 'us_stock' },
-    { code: 'AAPL',   secid: '105.AAPL',  name: '苹果',            assetType: 'us_stock' },
-    { code: 'GOOGL',  secid: '105.GOOGL', name: '谷歌-A',          assetType: 'us_stock' },
-    { code: 'TSLA',   secid: '105.TSLA',  name: '特斯拉',          assetType: 'us_stock' },
-    { code: 'MU',     secid: '105.MU',    name: '美光科技',        assetType: 'us_stock' },
-    { code: 'BABA',   secid: '106.BABA',  name: '阿里巴巴',        assetType: 'us_stock' },
-    { code: 'SPCX',   secid: '105.SPCX',  name: 'SpaceX',          assetType: 'us_stock' },
     // A股指数与ETF
     { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index' },
     { code: '510100', secid: '1.510100',  name: '上证50ETF(大盘)',  assetType: 'cn_etf' },
     { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf' },
-    { code: '510500', secid: '1.510500',  name: '中证500ETF(中盘)', assetType: 'cn_etf' },
-    { code: '588080', secid: '1.588080',  name: '科创板50ETF',      assetType: 'cn_etf' },
     { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf' },
     { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf' },
     { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf' },
     { code: '159612', secid: '0.159612',  name: '标普500ETF',       assetType: 'cn_etf' },
     { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf' },
-    { code: '512690', secid: '1.512690',  name: '酒ETF',            assetType: 'cn_etf' },
-    { code: '512660', secid: '1.512660',  name: '军工ETF',          assetType: 'cn_etf' },
     { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf' },
-    { code: '159825', secid: '0.159825',  name: '农业ETF',          assetType: 'cn_etf' },
     { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf' },
     { code: '159934', secid: '0.159934',  name: '黄金ETF',          assetType: 'cn_etf' },
     { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf' },
@@ -1074,11 +917,36 @@
 
       const task = (async () => {
         const url = `${EM_KLINE_URL}?secid=${encodeURIComponent(meta.secid)}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=1000`;
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`东方财富 K 线接口异常 (${meta.code}, HTTP ${res.status})`);
-        const json = await res.json();
-        const bars = cleanKlineStrings(json?.data?.klines);
-        if (bars.length === 0) throw new Error(`未拉取到标的 ${meta.code} 的有效 K 线数据`);
+
+        /* 这个接口会间歇性连接重置：实测同一标的连测两次一次 FAIL 一次 OK，
+           30 个标的整体只有 13 个能一次拿到。所以必须重试，不能一次失败就放弃。 */
+        let bars = [];
+        let lastErr = null;
+        for (let attempt = 0; attempt < KLINE_RETRY && !bars.length; attempt++) {
+          try {
+            const res = await fetch(url);
+            if (!res.ok) throw new Error(`东方财富 K 线接口异常 (${meta.code}, HTTP ${res.status})`);
+            const json = await res.json();
+            bars = cleanKlineStrings(json?.data?.klines);
+          } catch (e) {
+            lastErr = e;
+          }
+          if (!bars.length && attempt < KLINE_RETRY - 1) {
+            await new Promise((r) => setTimeout(r, 700 + attempt * 600));
+          }
+        }
+
+        // 联网拿不到时退回内嵌基线（fetch/fetch-quant.mjs 抓的那份），保证页面有图可看。
+        if (!bars.length) {
+          const fallback = readQuantBaseline(meta.code);
+          if (fallback.length) {
+            bars = fallback;
+            console.warn(`[quant] ${meta.code} 在线 K 线拉取失败，已回退到内嵌基线（${bars.length} 根）`);
+          }
+        }
+        if (!bars.length) {
+          throw new Error(`未拉取到标的 ${meta.code} 的有效 K 线数据${lastErr ? '：' + lastErr.message : ''}`);
+        }
 
         const liveQuote = this._watchlistCache?.byCode?.get(meta.code);
         if (liveQuote) this._syncLiveQuoteToBars(bars, liveQuote);

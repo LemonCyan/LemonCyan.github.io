@@ -135,51 +135,15 @@
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PART 2: 12 大 Alpha 因子副图配置与量化知识库
+  // PART 2: 3 大 Alpha 因子副图配置与量化知识库
   // ═══════════════════════════════════════════════════════════════════════════
 
   const ALPHA_SUB_FACTORS = {
-    roc_34: {
-      name: 'ROC(34)',
-      color: '#38bdf8',
-      zeroCenter: true,
-      fmt: (v) => fmtPct(v, 2),
-    },
-    stoch_d_21: {
-      name: 'Stoch-D(21)',
-      color: '#fbbf24',
-      zeroCenter: true,
-      fmt: (v) => fmtNum(v, 3),
-    },
     garman_klass_vol_14: {
       name: 'GK-Vol(14)',
       color: '#f43f5e',
       zeroCenter: false,
       fmt: (v) => fmtNum(v, 4),
-    },
-    realized_vol_10: {
-      name: 'Realized-Vol(10)',
-      color: '#e879f9',
-      zeroCenter: false,
-      fmt: (v) => fmtNum(v, 4),
-    },
-    boll_bandwidth_20: {
-      name: 'Bandwidth(20)',
-      color: '#c084fc',
-      zeroCenter: false,
-      fmt: (v) => fmtNum(v, 4),
-    },
-    boll_pct_b_20: {
-      name: '%B(20)',
-      color: '#818cf8',
-      zeroCenter: false,
-      fmt: (v) => fmtNum(v, 3),
-    },
-    mfi_14: {
-      name: 'MFI(14)',
-      color: '#34d399',
-      zeroCenter: false,
-      fmt: (v) => fmtNum(v, 1),
     },
     cmf_40: {
       name: 'CMF(40)',
@@ -193,55 +157,9 @@
       zeroCenter: true,
       fmt: (v) => fmtPct(v, 2),
     },
-    spread_ema_200: {
-      name: 'Bias-200',
-      color: '#2dd4bf',
-      zeroCenter: true,
-      fmt: (v) => fmtPct(v, 2),
-    },
-    ema_ratio_21_55: {
-      name: 'EMA 21/55',
-      color: '#a5b4fc',
-      zeroCenter: true,
-      fmt: (v) => fmtPct(v, 2),
-    },
-    macd_hist_slow: {
-      name: '慢速MACD柱',
-      color: '#fb923c',
-      zeroCenter: true,
-      fmt: (v) => fmtNum(v, 5),
-    },
   };
 
-  const ALPHA_FACTOR_GROUPS = [
-    { title: '1. 长动量 (ROC)', color: '#38bdf8', factors: ['roc_34', 'stoch_d_21'] },
-    { title: '2. 极值微观波动', color: '#f43f5e', factors: ['garman_klass_vol_14', 'realized_vol_10'] },
-    { title: '3. 布林通道挤压', color: '#a855f7', factors: ['boll_bandwidth_20', 'boll_pct_b_20'] },
-    { title: '4. 资金流动量', color: '#10b981', factors: ['mfi_14', 'cmf_40'] },
-    { title: '5. 趋势偏离度', color: '#14b8a6', factors: ['spread_ema_144', 'spread_ema_200'] },
-    { title: '6. 剪刀差动能', color: '#6366f1', factors: ['ema_ratio_21_55', 'macd_hist_slow'] },
-  ];
-
   const FACTOR_DOCS = (typeof window !== 'undefined' && window.QUANT_FACTOR_DOCS) || {};
-
-  function renderFactorPopoverGrid() {
-    const grid = document.getElementById('factorPopGrid');
-    if (!grid) return;
-    grid.innerHTML = ALPHA_FACTOR_GROUPS.map((group) => `
-      <div class="factor-group-card">
-        <div class="factor-group-title" style="color:${group.color};">${group.title}</div>
-        <div class="factor-chip-row">${group.factors.map((key) => {
-          const meta = ALPHA_SUB_FACTORS[key];
-          return `
-            <div class="factor-chip" data-action="toggleFactor" data-factor="${key}" id="factor_chip_${key}">
-              <span class="factor-chip-dot" style="background:${meta.color};"></span>
-              <span class="factor-chip-name">${meta.name}</span>
-            </div>
-          `;
-        }).join('')}</div>
-      </div>
-    `).join('');
-  }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // PART 3: TradingView Lightweight Charts 图表控制器
@@ -263,8 +181,6 @@
     isTimeSyncing: false,
 
     init() {
-      renderFactorPopoverGrid();
-
       const mainContainer = document.getElementById('tv_chart');
       const subContainer = document.getElementById('tv_sub1');
       if (!mainContainer || !subContainer) return;
@@ -602,6 +518,12 @@
     },
 
     toggleSubLayer(key) {
+      // Alpha 因子走独立的 series 管理，与 MACD / RSI 共用同一套按钮交互
+      if (ALPHA_SUB_FACTORS[key]) {
+        this.toggleFactor(key);
+        return;
+      }
+
       const layer = App.state.layerVisible;
       layer[key] = !layer[key];
       const chip = document.getElementById('subchip_' + key);
@@ -619,15 +541,6 @@
         }
       }
       this.updateSubChartLegend(this.lastHoverTime);
-    },
-
-    toggleFactorPopover() {
-      const pop = document.getElementById('factorSelectorPopover');
-      const trigger = document.getElementById('subchip_Factors');
-      if (!pop) return;
-      const isHidden = pop.style.display === 'none' || !pop.style.display;
-      pop.style.display = isHidden ? 'block' : 'none';
-      if (trigger) trigger.classList.toggle('open', isHidden);
     },
 
     _makeZeroCenteredAutoscale(margin = 1.15) {
@@ -703,34 +616,13 @@
       this.updateSubChartLegend(this.lastHoverTime);
     },
 
-    clearAllFactors() {
-      if (!this.subChart1) return;
-      Object.values(this.sub1FactorSeries).forEach((s) => {
-        try { this.subChart1.removeSeries(s); } catch (_) {}
-      });
-      this.sub1FactorSeries = {};
-      App.state.activeFactors = {};
-
-      this.syncFactorUIState();
-      this.updateSubChartLegend(this.lastHoverTime);
-    },
-
     syncFactorUIState() {
       const activeFactors = App.state.activeFactors;
-      const count = Object.values(activeFactors).filter(Boolean).length;
 
       Object.keys(ALPHA_SUB_FACTORS).forEach((k) => {
-        const chip = document.getElementById('factor_chip_' + k);
+        const chip = document.getElementById('subchip_' + k);
         if (chip) chip.classList.toggle('active', !!activeFactors[k]);
       });
-
-      const badge = document.getElementById('factorActiveCount');
-      if (badge) badge.textContent = count;
-      const trigger = document.getElementById('subchip_Factors');
-      if (trigger) {
-        trigger.classList.toggle('has-active', count > 0);
-        trigger.classList.toggle('active', count > 0);
-      }
     },
 
     updateSubChartLegend(time) {
@@ -1015,7 +907,6 @@
         colValPb: document.getElementById('colValPb'),
         colValIopv: document.getElementById('colValIopv'),
         colValPremium: document.getElementById('colValPremium'),
-        indAlphaBadge: document.getElementById('indAlphaBadge'),
         emaBadge: document.getElementById('emaBadge'),
         donchianBadge: document.getElementById('donchianBadge'),
       };
@@ -1079,6 +970,21 @@
       row.hidden = !(hasIopv || hasPremium || hasPe || hasPb);
     },
 
+    // 取同一标的上一根 K 线的指标上下文（用于环比类标识，如 GK-Vol 的升降）。
+    // 依赖 rawData.candles 的时间序列顺序；找不到上一根时返回 null，调用方需兜底。
+    getPrevContext(ctx) {
+      if (!ctx || !this.rawData?.candles?.length) return null;
+      const curTime = Number(ctx.timestamp);
+      if (!Number.isFinite(curTime)) return null;
+      const candles = this.rawData.candles;
+      let idx = -1;
+      for (let i = candles.length - 1; i >= 0; i--) {
+        if (Number(candles[i].time) === curTime) { idx = i; break; }
+      }
+      if (idx <= 0) return null;
+      return this.indicatorContextsMap.get(Number(candles[idx - 1].time)) || null;
+    },
+
     renderIndicators(snapshot, valuation, isReplay = false, timeStr = '') {
       this.initIndicatorDom();
       if (!this.dom) return;
@@ -1122,38 +1028,36 @@
 
       this.updateValuation(valuation !== undefined ? valuation : this.getSymbolMeta(sym));
 
-      const [rocTxt, rocCls] = mapTriState(ctx.roc_state, ['主升加速 🟢', 'pos-text'], ['主跌加速 🔴', 'neg-text'], ['中性常态 ⚪', 'c-cyan']);
-      this.setVal('roc_state', rocTxt, rocCls);
-      this.setVal('roc_34', fmtPct(ctx.roc_34), ctx.roc_34 >= 0 ? 'pos-text' : 'neg-text');
-      this.setVal('stoch_d_21', fmtNum(ctx.stoch_d_21, 3));
+      // ── Alpha 因子：右侧红绿 emoji 标识 ──
+      // GK-Vol 是波动率量值（恒为正，无涨跌方向），故用环比上一根的升降作标识；
+      // CMF / Bias-144 有正负号，直接用零轴上下作标识。
+      const gkVal = (ctx.garman_klass_vol_14 !== undefined && ctx.garman_klass_vol_14 !== null && !isNaN(ctx.garman_klass_vol_14))
+        ? Number(ctx.garman_klass_vol_14) : null;
+      const prevCtx = this.getPrevContext(ctx);
+      const prevGk = prevCtx && prevCtx.garman_klass_vol_14 !== undefined && prevCtx.garman_klass_vol_14 !== null && !isNaN(prevCtx.garman_klass_vol_14)
+        ? Number(prevCtx.garman_klass_vol_14) : null;
+      if (gkVal !== null && prevGk !== null) {
+        const gkUp = gkVal >= prevGk;
+        this.setVal('gk_vol_14', `${fmtNum(gkVal, 4)} ${gkUp ? '🟢' : '🔴'}`, gkUp ? 'pos-text' : 'neg-text');
+      } else {
+        this.setVal('gk_vol_14', fmtNum(gkVal, 4));
+      }
 
-      this.setVal('vol_spike', ctx.vol_spike_flag === 1 ? '波动率爆发 ⚡' : '常态均衡 ⚪', ctx.vol_spike_flag === 1 ? 'c-amber' : 'c-muted');
-      this.setVal('gk_vol_14', fmtNum(ctx.garman_klass_vol_14, 4));
-      this.setVal('realized_vol_10', fmtNum(ctx.realized_vol_10, 4));
+      const cmfVal = (ctx.cmf_40 !== undefined && ctx.cmf_40 !== null && !isNaN(ctx.cmf_40)) ? Number(ctx.cmf_40) : null;
+      if (cmfVal !== null) {
+        const cmfPos = cmfVal >= 0;
+        this.setVal('cmf_40', `${fmtNum(cmfVal, 4)} ${cmfPos ? '🟢' : '🔴'}`, cmfPos ? 'pos-text' : 'neg-text');
+      } else {
+        this.setVal('cmf_40', '--');
+      }
 
-      const bollBreak = mapTriState(ctx.boll_breakout, '放量上轨突破 🚀', '下轨击穿 📉', '通道内运行');
-      this.setVal('boll_squeeze', ctx.boll_squeeze === 1 ? '通道极窄挤压 (变盘在即) ⏳' : '常态扩张 ⚪', ctx.boll_squeeze === 1 ? 'c-amber' : 'c-emerald');
-      this.setVal('boll_bandwidth_20', fmtNum(ctx.boll_bandwidth_20, 4), 'c-purple');
-      this.setVal('boll_pct_b_20', fmtNum(ctx.boll_pct_b_20, 3));
-      this.setVal('boll_breakout', `(${bollBreak})`);
-
-      const [mfiTxt, mfiCls] = mapTriState(ctx.mfi_state, ['主力持续净流入 🟢', 'pos-text'], ['主力持续净流出 🔴', 'neg-text'], ['多空均衡 ⚪', 'c-muted']);
-      this.setVal('mfi_state', mfiTxt, mfiCls);
-      this.setVal('mfi_14', fmtNum(ctx.mfi_14, 1), 'c-emerald fw-bold');
-      this.setVal('cmf_40', fmtNum(ctx.cmf_40, 4), ctx.cmf_40 >= 0 ? 'pos-text' : 'neg-text');
-
-      const [trendTxt, trendCls] = mapTriState(ctx.trend_alignment, ['长周期绝对多头 🟢', 'pos-text'], ['长周期绝对空头 🔴', 'neg-text'], ['均线纠缠胶着 ⚪', 'c-muted']);
-      this.setVal('trend_align', trendTxt, trendCls);
-      this.setVal('spread_ema_144', fmtPct(ctx.spread_ema_144), ctx.spread_ema_144 >= 0 ? 'pos-text' : 'neg-text');
-      this.setVal('spread_ema_200', fmtPct(ctx.spread_ema_200), ctx.spread_ema_200 >= 0 ? 'pos-text' : 'neg-text');
-
-      const [scisTxt, scisCls] = mapTriState(ctx.scissors_expansion, ['剪刀差加速扩张 📐', 'c-indigo'], ['空头开口扩大', 'c-muted'], ['收敛常态 ⚪', 'c-muted']);
-      this.setVal('scissors_exp', scisTxt, scisCls);
-      this.setVal('ema_ratio_21_55', fmtPct(ctx.ema_ratio_21_55), ctx.ema_ratio_21_55 >= 0 ? 'pos-text' : 'neg-text');
-      this.setVal('macd_hist_slow', fmtNum(ctx.macd_hist_slow, 5), ctx.macd_hist_slow >= 0 ? 'pos-text' : 'neg-text');
-
-      if (this.dom.indAlphaBadge) {
-        this.dom.indAlphaBadge.textContent = isReplay ? `⏳ 历史截面 (${timeStr || ctx.time_str || ''})` : '6 大核心分类';
+      const biasVal = (ctx.spread_ema_144 !== undefined && ctx.spread_ema_144 !== null && !isNaN(ctx.spread_ema_144))
+        ? Number(ctx.spread_ema_144) : null;
+      if (biasVal !== null) {
+        const biasPos = biasVal >= 0;
+        this.setVal('spread_ema_144', `${fmtPct(biasVal)} ${biasPos ? '🟢' : '🔴'}`, biasPos ? 'pos-text' : 'neg-text');
+      } else {
+        this.setVal('spread_ema_144', '--');
       }
 
       const isEmaBull = (ctx.ema_fast && ctx.ema_slow && ctx.ema_fast >= ctx.ema_slow);
@@ -1220,7 +1124,6 @@
       const dcLower = isValidNum(ctx.donchian_lower_20) ? Number(ctx.donchian_lower_20) : null;
       const dcPos = isValidNum(ctx.donchian_pos) ? Number(ctx.donchian_pos) : null;
       const dcSig = Number(ctx.donchian_signal) || 0;
-      const atr20Val = isValidNum(ctx.atr_20) ? Number(ctx.atr_20) : null;
 
       let dcOvText = '预热不足';
       let dcOvCls = 'c-muted';
@@ -1267,13 +1170,6 @@
       const dcPosCls = dcSig === 1 ? 'pos-text' : (dcSig === -1 ? 'neg-text' : (dcPos !== null ? 'c-cyan' : 'c-muted'));
       this.setVal('donchian_pos', dcPosText, dcPosCls);
       this.setVal('donchian_sig', dcSigText, dcSigCls);
-
-      if (atr20Val !== null && atr20Val > 0 && isValidNum(latestPrice)) {
-        const stopRef = Math.max(0, Number(latestPrice) - 2.0 * atr20Val);
-        this.setVal('donchian_atr', `${formatPrice(atr20Val)} / ${formatPrice(stopRef)}`);
-      } else {
-        this.setVal('donchian_atr', '--');
-      }
     },
 
     replayAllIndicators(time, timeStr = '') {
@@ -1503,7 +1399,9 @@
 
   const App = {
     state: {
-      symbol: 'GC=F',
+      // 默认标的：沪深300ETF。必须存在于 engine.js 的 ALL_ITEMS 里，
+      // 否则首屏会抛「未定义的监控标的」。
+      symbol: '510300',
       days: 90,
       layerVisible: {
         EMA: true,
@@ -1513,7 +1411,11 @@
         MACD: true,
         RSI: true,
       },
-      activeFactors: {},
+      activeFactors: {
+        garman_klass_vol_14: true,
+        cmf_40: true,
+        spread_ema_144: true,
+      },
     },
 
     _resizeTimer: null,
@@ -1544,15 +1446,6 @@
 
     setupEventDelegation() {
       document.addEventListener('click', (e) => {
-        const factorPop = document.getElementById('factorSelectorPopover');
-        if (factorPop && factorPop.style.display !== 'none') {
-          const isInsidePop = e.target.closest('#factorSelectorPopover') || e.target.closest('#subchip_Factors');
-          if (!isInsidePop) {
-            factorPop.style.display = 'none';
-            document.getElementById('subchip_Factors')?.classList.remove('open');
-          }
-        }
-
         const target = e.target.closest('[data-action]');
         if (!target) return;
 
@@ -1567,15 +1460,6 @@
             break;
           case 'toggleSubLayer':
             ChartController.toggleSubLayer(target.dataset.layer);
-            break;
-          case 'toggleFactorPopover':
-            ChartController.toggleFactorPopover();
-            break;
-          case 'toggleFactor':
-            ChartController.toggleFactor(target.dataset.factor);
-            break;
-          case 'clearAllFactors':
-            ChartController.clearAllFactors();
             break;
           case 'setDays': {
             const days = Number(target.dataset.days);

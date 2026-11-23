@@ -2,49 +2,7 @@
 (function (global) {
   'use strict';
   global.QUANT_FACTOR_DOCS = {
-    // 1. 动量类
-    roc_state: {
-      title: '长动量综合分类状态',
-      code: 'Momentum Alignment State',
-      marketType: 'crypto',
-      marketBadge: '🪙 最适市场: CRYPTO & 🇺🇸 美股 (大周期动能方向与加速)',
-      source: '综合 ROC(34) 对数收益率 Z-Score 与 5 周期动量加速度斜率的协同判定。',
-      intro: '过滤短线高频锯齿杂波，锁定中大级别时序动量是否处于强单边推进或下行加速。',
-      distribution: '界面三态枚举：主升加速 🟢 (Z-Score>0.5 且加速度>0)、主跌加速 🔴 (Z-Score<-0.5 且加速度<0)、中性常态 ⚪。',
-      impact: '明确顺势交易方向。主升加速时顺势跟进胜率最高；若跌入主跌加速，严禁盲目逆势左侧接飞刀。',
-    },
-    roc_34: {
-      title: 'ROC(34) 长动量比率',
-      code: 'Price Rate of Change (34)',
-      marketType: 'crypto',
-      marketBadge: '🪙 最适市场: CRYPTO (7×24h 强单边趋势 / 连环爆仓惯性)',
-      source: '当前收盘价相对 34 周期前价格的变动百分比：(Close - Close[34]) / Close[34] * 100%。',
-      intro: '经典长周期收益变动率因子，捕捉高杠杆资产单边主升/主跌浪的高时序自相关性。',
-      distribution: '百分比形式展示（如 +6.11%）。常态在 -5% ~ +5% 区间震荡；突破 ±8% 确认单边趋势展开；> +20% 处于极热亢奋期。',
-      impact: 'Crypto 市场具备多空连环清算踩踏效应。顺大动量突破时时序惯性极高，顺势跟进胜率远超逆势抄底。',
-    },
-    stoch_d_21: {
-      title: '随机摆动平滑 Stoch-D(21)',
-      code: 'Stochastic %D Normalized (21)',
-      marketType: 'ashare',
-      marketBadge: '🇨🇳 A股 & 🇺🇸 美股 (波段超买超卖与箱体阻力)',
-      source: '21 周期极值空间收盘价相对位置 %K 经 3 周期平滑后，以 50 为中轴归一化：(Stoch_D - 50) / 50。',
-      intro: '中长周期标准化随机摆动因子，评估价格在过去 21 根 K 线极值空间内的相对高低水位。',
-      distribution: '归一化区间 [-1.0, +1.0]，界面显示 3 位小数。0.0 为多空中轴；> +0.60 对应波段超买(原值>80)；< -0.60 对应波段超卖(原值<20)。',
-      impact: '辅助动量反证。当动量指标显示做多但 Stoch-D 攀升至 +0.70 以上并走平时，警惕短线买盘动能衰竭与回踩风险。',
-    },
-
-    // 2. 波动率类
-    vol_spike: {
-      title: '极值微观波动脉冲状态',
-      code: 'Garman-Klass Volatility Spike',
-      marketType: 'ashare',
-      marketBadge: '🇨🇳 最适市场: A股 & 🪙 CRYPTO (游资放量启动 / 突发异动)',
-      source: 'Garman-Klass 极值微观方差相比 60 周期基线滚动均值的跃迁倍数判定 (倍数 ≥ 1.35)。',
-      intro: '实时甄别市场波动率是处于静止压缩期还是正在发生突发性波动率脉冲（Vol Spike）。',
-      distribution: '界面二态枚举：波动率爆发 ⚡ (倍数 ≥ 1.35 显著异动)、常态均衡 ⚪ (常态波动)。',
-      impact: '波动率脉冲伴随价格放量拉升是主升浪启动的极强先兆；若发生在高位长上影处，则预示筹码激烈派发。',
-    },
+    // 1. 波动率类
     gk_vol_14: {
       title: 'Garman-Klass 微观极值方差(14)',
       code: 'Garman-Klass Micro-Variance (14)',
@@ -55,70 +13,7 @@
       distribution: '年化纯小数形式显示（如 0.2562 即年化波动率 25.62%）。日常震荡在 0.15~0.35；变盘爆发时飙升至 0.60 以上。',
       impact: '当 A 股个股由地量静止（< 0.18）突然剧烈抬头放大，往往是主力/游资大单点火入场、即将开启主升连板的先行哨。',
     },
-    realized_vol_10: {
-      title: '滚动实现波动率 Realized-Vol(10)',
-      code: 'Rolling Realized Volatility (10)',
-      marketType: 'universal',
-      marketBadge: '🌐 全市场通用 (宏观基准波动率 / 波动率状态基线)',
-      source: '10 周期对数收益率的滚动标准差年化：Std(ln(C_t / C_{t-1})) * sqrt(252)。',
-      intro: '经典金融工程波动率，反映过去 10 根 K 线的已实现收益率总体离散程度。',
-      distribution: '年化纯小数形式显示（如 0.2566 即 25.66%）。美股指数常态 0.12~0.20；A股个股 0.25~0.45；Crypto 0.50~1.20。',
-      impact: '作为波动率基线。当 GK 微观波动率远超 Realized-Vol 时，预示内部微观结构异动加剧，变盘正在加速。',
-    },
-
-    // 3. 通道挤压类
-    boll_squeeze: {
-      title: '通道极致挤压 (TTM Carter Squeeze)',
-      code: 'Carter TTM Volatility Squeeze',
-      marketType: 'universal',
-      marketBadge: '🌐 全市场通用 / 尤其 🇨🇳 A股 (缩量蓄势横盘 ➔ 单边爆发突破)',
-      source: '布林通道 (20, 2.0σ) 完全收敛收缩进入肯特纳通道 (20, 1.5 ATR) 内部。',
-      intro: '基于物理学“弹簧压缩与能量释放”原理。当布林带完全落入肯特纳通道内部时，代表市场极度静止、动能紧绷蓄势。',
-      distribution: '界面二态枚举：通道极窄挤压 (变盘在即) ⏳ (Squeeze On)、常态扩张 ⚪ (Squeeze Off)。',
-      impact: '横有多长，竖有多高。挤压时间越久，解除挤压向外突破释放的单边趋势越猛烈，是捕捉大牛股启动的核心开关。',
-    },
-    boll_bandwidth_20: {
-      title: '布林通道带宽 Bandwidth(20)',
-      code: 'Bollinger Bandwidth (20)',
-      marketType: 'us',
-      marketBadge: '🇺🇸 最适市场: 美股 / 🌐 全市场 (波动率均值回归周期)',
-      source: '(Upper Band - Lower Band) / Middle Band。',
-      intro: '通道归一化宽度测度，纯粹量化价格分布的标准差相对离散度。',
-      distribution: '以 4 位小数形式显示（如 0.0684 即带宽 6.84%）。美股蓝筹低于 0.04~0.05 为历史极低压缩区；高于 0.18 为通道极致张口。',
-      impact: '带宽处于历史极低分位时预示大变盘在即；若带宽向上陡峭走阔且价格贴上轨运行，为极佳的趋势顺势推升。',
-    },
-    boll_pct_b_20: {
-      title: '布林相对位置 %B(20) 与突破状态',
-      code: 'Bollinger %B & Breakout State',
-      marketType: 'universal',
-      marketBadge: '🌐 全市场通用 (动态超买超卖与通道突破度量)',
-      source: '(Price - Lower Band) / (Upper Band - Lower Band)，右侧辅以动态通道破位判定。',
-      intro: '将最新价格线性映射在动态自适应布林通道内的相对百分比坐标，并提示突破状态。',
-      distribution: '数值常态在 [0.0, 1.0]（0.5 为中轨）。状态枚举：放量上轨突破 🚀 (%B>1.0且带走阔)、下轨击穿 📉 (%B<0.0)、通道内运行。',
-      impact: '若呈现“放量上轨突破 🚀”，说明多头处于突破加速单边市；若连续触及上轨但带宽走平甚至萎缩，则预示冲高假突破竭尽。',
-    },
-
-    // 4. 资金流类
-    mfi_state: {
-      title: '真实资金流综合多空状态',
-      code: 'Composite Money Flow State',
-      marketType: 'ashare',
-      marketBadge: '🇨🇳 A股 & 🇺🇸 美股 (主力真金白银动向)',
-      source: '综合 MFI(14) 短周期量价重心与 CMF(40) 长周期资金沉淀状态共同判定。',
-      intro: '判断主力机构是在大举建仓抢筹还是暗中清仓出逃。',
-      distribution: '界面三态枚举：主力持续净流入 🟢 (MFI>58 且 CMF>0.03)、主力持续净流出 🔴 (MFI<42 且 CMF<-0.03)、多空均衡 ⚪。',
-      impact: '价格上涨必须伴随“主力持续净流入”；若价格上涨但资金流呈现“主力持续净流出”，属于典型的无量空涨与诱多派发。',
-    },
-    mfi_14: {
-      title: 'MFI(14) 资金流量指标',
-      code: 'Money Flow Index (14)',
-      marketType: 'ashare',
-      marketBadge: '🇨🇳 最适市场: A股 (散户机构强博弈 / 主升浪资金脉冲)',
-      source: '14 周期典型价 TP=(H+L+C)/3 结合实时成交量，计算正负资金流强度比。',
-      intro: '量价双重加权震荡因子，被誉为“带成交量的强化版 RSI”。识破缩量诱多与无量空涨。',
-      distribution: '绝对区间 [0, 100]，正态中轴 50。< 20 极端筹码衰竭超卖；> 80 极度流动性过热超买。',
-      impact: 'A股没有做空机制且散户多，主升浪必须有持续真金白银注入。MFI 突破 60 上行往往对应主升浪启动；若价格创新高而 MFI 钝化下拐（顶背离），预示主力暗中出逃。',
-    },
+    // 2. 资金流类
     cmf_40: {
       title: 'CMF(40) 佳庆资金流指标',
       code: 'Chaikin Money Flow (40)',
@@ -130,17 +25,7 @@
       impact: '美股为机构长牛市，当股价因突发事件大跌砸出深坑，但 CMF 维持在 0 轴上方或触及 -0.2 极端缩量后迅速反向拐头（反向神针），是华尔街大资金“Buy the dip”胜率最高的均值回归反转信号。',
     },
 
-    // 5. 长趋势偏离类
-    trend_align: {
-      title: '长周期趋势排列状态',
-      code: 'Long-term Trend Alignment',
-      marketType: 'crypto',
-      marketBadge: '🪙 CRYPTO & 🇺🇸 美股 (大周期多空层级裁决)',
-      source: '根据价格相对斐波那契 EMA144 及 EMA200 的相互相对位置与层级排列综合裁定。',
-      intro: '宏观时序过滤器，用于判定市场整体处于单边推升、下行破位还是均线交织的震荡市。',
-      distribution: '界面三态枚举：长周期绝对多头 🟢 (Price > EMA144 > EMA200)、长周期绝对空头 🔴 (Price < EMA144 < EMA200)、均线纠缠胶着 ⚪。',
-      impact: '长周期绝对多头时只做多或逢低买入；绝对空头时严禁抄底或采取严格防守策略。',
-    },
+    // 3. 长趋势偏离类
     spread_ema_144: {
       title: 'EMA144 长趋势偏离度',
       code: 'Trend Distance from EMA144',
@@ -151,50 +36,8 @@
       distribution: '百分比形式展示（如 +8.62%）。常规波动于 [-20%, +25%]。',
       impact: '在强趋势牛市中，EMA144 是极具弹性的二次上车回踩支撑线；偏离度过大时往往产生均值回归修复。',
     },
-    spread_ema_200: {
-      title: 'EMA200 牛熊线偏离度',
-      code: 'Trend Distance from EMA200',
-      marketType: 'universal',
-      marketBadge: '🌐 全市场通用基石 (跨资产大周期多空分水岭 / 机构配置底线)',
-      source: '(Price - EMA200) / EMA200 * 100%。',
-      intro: '全球量化对冲基金与主权投资机构的核心战略生命线。决定大周期宏观环境。',
-      distribution: '百分比形式展示（如 +8.43%）。通常在 [-15%, +15%]。处于 0 轴之上为牛市多头生态，之下为熊市空头生态。',
-      impact: '无论 A股、美股还是 Crypto，当价格位于 EMA200 下方时，任何突破做多信号的期望收益均大幅折损；站上 EMA200 则确立宏观右侧交易安全垫。',
-    },
 
-    // 6. 跨周期剪刀差类
-    scissors_exp: {
-      title: '跨周期剪刀差发散/收敛状态',
-      code: 'Multi-Cycle Scissors Expansion State',
-      marketType: 'crypto',
-      marketBadge: '🪙 CRYPTO / 🇺🇸 美股 (顺大势周期共振)',
-      source: '综合 EMA(21/55) 剪刀差张角变率与其一阶差分的协同状态判断。',
-      intro: '追踪快慢均线剪刀差与慢周期动量是否处于顺向加速扩张或减速收敛。',
-      distribution: '界面三态枚举：剪刀差加速扩张 📐 (剪刀差>0且持续扩大)、空头开口扩大 (剪刀差<0且扩大)、收敛常态 ⚪。',
-      impact: '处于加速扩张时表明行情处于主升浪高速推升期；收敛常态时预示趋势将发生衰竭或进入整理。',
-    },
-    ema_ratio_21_55: {
-      title: 'EMA(21/55) 剪刀差比率',
-      code: 'EMA Fibonacci Scissors Ratio (21/55)',
-      marketType: 'crypto',
-      marketBadge: '🪙 最适市场: CRYPTO (斐波那契双均线波段加速)',
-      source: '(EMA21 - EMA55) / EMA55 * 100%。',
-      intro: '结合斐波那契 21 与 55 均线的动态剪刀差比率，量化中短期与中期趋势的张角速度。',
-      distribution: '百分比形式展示（如 +3.57%）。> 0% 为多头发散，张角越大代表单边爆发越猛。',
-      impact: '剪刀差张角持续扩大代表趋势动量极其充沛；张角开始收窄或走平则提示锁定浮盈。',
-    },
-    macd_hist_slow: {
-      title: '慢速 MACD 柱比率(19/39/9)',
-      code: 'Slow-Period MACD Histogram (ATR-Normalized)',
-      marketType: 'us',
-      marketBadge: '🇺🇸 美股 & 🪙 CRYPTO (过滤高频噪声 / 跨周期大动量)',
-      source: '基于 (19, 39, 9) 慢周期参数构建的 MACD 柱体，并经 ATR(20) 真实波幅归一化：(DIF_slow - DEA_slow) / ATR。',
-      intro: '以真实波幅 ATR 为单位度量慢周期动量，过滤日内杂波，专注捕捉宏观大动量发散。',
-      distribution: '显示 5 位纯小数（如 -0.22880 或 +0.09616），代表慢速柱占当前 ATR 的倍数。常态在 [-0.5, +0.5] 波动。',
-      impact: '慢速 MACD 柱翻红且数值持续放大（> +0.20 ATR），是长线大资金主升浪的铁证，杜绝短线频繁开平仓磨损。',
-    },
-
-    // 7. 经典指标类
+    // 4. 经典指标类
     td9: {
       title: '狄马克 TD9 序列',
       code: 'Tom DeMark Sequential 9',
@@ -296,7 +139,7 @@
       impact: '高溢价（如 > 3%）代表散户非理性抢筹，极易遭遇做市商套利砸盘与停牌核查，切忌高溢价接盘；折价时买入具有安全边际。',
     },
 
-    // 8. Donchian 唐奇安通道 (55入 / 20出)
+    // 5. Donchian 唐奇安通道 (55入 / 20出)
     donchian: {
       title: 'Donchian 唐奇安通道 (55入 / 20出)',
       code: 'Donchian Channel Breakout (55 / 20)',
@@ -316,16 +159,6 @@
       intro: '明确给出当前交易日的右侧追涨突破门槛（上轨）与趋势持仓防守底线（下轨）。',
       distribution: '绝对价格区间；主图以青绿虚线（上轨）与玫红虚线（下轨）实时渲染。',
       impact: '价格长期沿着 55 日上轨推升为最强主升结构；若收盘跌破 20 日下轨，代表中期趋势破坏，应警惕转弱风险。',
-    },
-    donchian_atr: {
-      title: 'ATR(20) 与 2N 止损参考价',
-      code: 'Turtle N (ATR20) & 2N Stop Reference',
-      marketType: 'universal',
-      marketBadge: '🌐 全市场通用 (海龟波动率度量与动态止损参考)',
-      source: 'N = ATR(20)（alpha=1/20 Wilder 平滑）；2N 止损参考价 = 最新收盘价 - 2 × ATR(20)。',
-      intro: '独立于仓位计算的纯波动率风控锚点，用于衡量当前标的日均真实波幅与合理止损容忍度。',
-      distribution: '绝对价格数值。波动率越高，2N 止损参考价距离现价越远，避免被正常日内震荡洗出局。',
-      impact: '在跌破 20 日唐奇安下轨之前，若行情突发急跌击穿 2N 止损参考位，可用于辅助提前控制单笔回撤风险。',
     },
   };
 })(typeof window !== 'undefined' ? window : globalThis);
