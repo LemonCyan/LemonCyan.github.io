@@ -14,11 +14,11 @@
 <link rel="stylesheet" href="/css/window.css">
 <link rel="stylesheet" href="/css/ui.css">
 <link rel="stylesheet" href="/css/notice.css">
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/marked/marked.min.js'"></script>
-<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js" onerror="this.onerror=null;this.src='https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js'"></script>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/mermaid@11/dist/mermaid.min.js'"></script>
+<script src="./assets/lib/marked.min.js?v=20261128_local"></script>
+<script src="./assets/lib/highlight.min.js?v=20261128_local"></script>
+<link rel="stylesheet" href="./assets/lib/katex.min.css?v=20261128_local">
+<script src="./assets/lib/katex.min.js?v=20261128_local"></script>
+<script src="./assets/lib/mermaid.min.js?v=20261128_local"></script>
 <style>
     /* ==========================================================
        所有样式完全自限作用域在 .md-root 下，严格遵循全局不污染规范
@@ -359,6 +359,10 @@
       border-right: 1px solid var(--md-border);
       user-select: none;
       overflow: hidden;
+      /* 行号是用 textContent 以 \n 拼出来的；默认 white-space:normal 会把换行折叠成空格，
+         1\n2\n3 就变成「1 2 3 …」挤成一行，与 22px 行高的 textarea 完全错位。
+         必须保留换行，行号才能与每一行对齐。 */
+      white-space: pre;
     }
 
     .md-textarea {
@@ -902,7 +906,7 @@
     <div class="topbar-right">
       
       <button class="tbtn" id="btn-restore" type="button" title="恢复窗口">▣</button>
-      <button class="tbtn" id="btn-theme" type="button" title="切换主题">主题</button>
+      <button class="tbtn tbtn-theme" id="btn-theme" type="button" title="切换主题" aria-label="切换明暗主题">🌙</button>
     </div>
   </header>
 
@@ -944,19 +948,9 @@
           <figcaption>Quant</figcaption>
         </a>
         
-        <a class="desk-icon" href="/apps/b-bse50.html">
-          <span class="desk-icon-badge" style="--c:#f97316">🅱️</span>
-          <figcaption>北证50</figcaption>
-        </a>
-        
-        <a class="desk-icon" href="/apps/c-csi300.html">
-          <span class="desk-icon-badge" style="--c:#38bdf8">📊</span>
-          <figcaption>沪深300</figcaption>
-        </a>
-        
-        <a class="desk-icon" href="/apps/d-hstech.html">
-          <span class="desk-icon-badge" style="--c:#22d3ee">🌐</span>
-          <figcaption>恒生科技</figcaption>
+        <a class="desk-icon" href="/apps/b-etf.html">
+          <span class="desk-icon-badge" style="--c:#2563eb">📊</span>
+          <figcaption>ETF</figcaption>
         </a>
         
         <a class="desk-icon" href="/apps/e-radar.html">
@@ -1275,6 +1269,46 @@ $$e^{i\\pi} + 1 = 0$$
       var toastMsg = document.getElementById('mdToastMsg');
       var moreMenuBtn = document.getElementById('mdBtnMoreMenu');
       var morePopover = document.getElementById('mdMorePopover');
+
+      // 代码块原文暂存区：复制按钮只带索引，避免把代码嵌进 HTML 属性
+      // （encodeURIComponent 不转义单引号，含撇号的代码会撑破 onclick 属性）。
+      // 每次整篇重渲染前清空（见 render 里 codeStore.length = 0），不会无限增长。
+      var codeStore = [];
+
+      // 代码块「复制」按钮的委托监听。
+      // 按钮只带 data-copy-idx，代码原文在 codeStore 里 —— 不再往 HTML 属性里塞代码，
+      // 也就不会因为代码含单引号而撑破 onclick。
+      if (renderContent) {
+        renderContent.addEventListener('click', function (e) {
+          var btn = e.target && e.target.closest ? e.target.closest('[data-copy-idx]') : null;
+          if (!btn) return;
+          var idx = Number(btn.getAttribute('data-copy-idx'));
+          var text = codeStore[idx];
+          if (typeof text !== 'string') return;
+          var done = function () {
+            var old = btn.textContent;
+            btn.textContent = '已复制';
+            setTimeout(function () { btn.textContent = old; }, 1500);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {
+              btn.textContent = '复制失败';
+              setTimeout(function () { btn.textContent = '复制'; }, 1500);
+            });
+          } else {
+            // 非安全上下文（http / file://）下 clipboard API 不可用，退回 execCommand
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); done(); }
+            catch (err) { btn.textContent = '复制失败'; }
+            document.body.removeChild(ta);
+          }
+        });
+      }
       var resizer = document.getElementById('mdResizer');
       var editorPane = document.getElementById('mdEditorPane');
       var workspace = document.getElementById('mdWorkspace');
@@ -1459,6 +1493,8 @@ $$e^{i\\pi} + 1 = 0$$
         var mathResult = preprocessMath(raw);
 
         // 2. 自定义 marked 渲染器（增强代码块、表格、Mermaid）
+        //    注意：codeStore 在文件顶部统一声明，这里不要重复 var（否则每次渲染都会被重置）。
+
         function renderCodeBlock(arg1, arg2) {
           var codeText = typeof arg1 === 'object' && arg1 !== null ? (arg1.text || '') : String(arg1 || '');
           var lang = typeof arg1 === 'object' && arg1 !== null ? (arg1.lang || '') : String(arg2 || '');
@@ -1496,7 +1532,12 @@ $$e^{i\\pi} + 1 = 0$$
                 '<span class="md-code-dot md-dot-green"></span>' +
               '</div>' +
               '<span class="md-code-lang">' + displayLang + '</span>' +
-              '<button class="md-code-copy-btn" onclick="navigator.clipboard.writeText(decodeURIComponent(\'' + encodeURIComponent(codeText) + '\'));this.innerText=\'已复制\';setTimeout(()=>this.innerText=\'复制\',1500)">复制</button>' +
+              // ⚠ 复制按钮不能用内联 onclick 拼字符串：
+              //   encodeURIComponent 按规范**不转义单引号**（it's 原样保留），
+              //   一旦代码含 ' 就会提前闭合 onclick 的属性引号 → SyntaxError 且按钮失效。
+              //   这里只放一个自增索引，真正的代码存进 JS 数组（不经过 HTML 属性），
+              //   由委托监听按索引取。彻底避开「把代码嵌进 HTML」这件事。
+              '<button class="md-code-copy-btn" data-copy-idx="' + (codeStore.push(codeText) - 1) + '">复制</button>' +
             '</div>' +
             '<pre><code class="hljs ' + (validLang ? 'language-' + validLang : '') + '">' + highlighted + '</code></pre>' +
           '</div>';
@@ -1526,6 +1567,8 @@ $$e^{i\\pi} + 1 = 0$$
         }
 
         try {
+          // 每次整篇渲染前重置代码暂存区，索引从头开始，不会无限增长
+          codeStore.length = 0;
           var parsedHtml = marked.parse(mathResult.md);
           if (parsedHtml instanceof Promise) {
             parsedHtml = await parsedHtml;
@@ -1793,16 +1836,28 @@ $$e^{i\\pi} + 1 = 0$$
 
       // 下载独立 HTML
       document.getElementById('mdDownloadHtml').addEventListener('click', function () {
-        var fullHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Markdown 导出文档</title>' +
-          '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">' +
-          '<style>body{max-width:800px;margin:30px auto;padding:0 20px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.75;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #ddd;padding:8px;}pre{background:#1e1e2e;color:#cdd6f4;padding:12px;border-radius:6px;}</style>' +
-          '</head><bo' + 'dy>' + renderContent.innerHTML + '</bo' + 'dy></ht' + 'ml>';
-        var blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'article-' + Date.now() + '.html';
-        a.click();
-        showToast('✅ 独立 HTML 文件已下载');
+        // 导出的文件要能**离线双击打开**，所以不能引用 CDN 的 katex.css。
+        // 这里尝试把站内本地的 katex.css 抓成文本内联进去；抓不到就省略（公式仍可读，
+        // 只是少了排版样式），不影响文档完整性。
+        var buildAndDownload = function (katexCss) {
+          var fullHtml = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Markdown 导出文档</title>' +
+            (katexCss ? '<style>' + katexCss + '</style>' : '') +
+            '<style>body{max-width:800px;margin:30px auto;padding:0 20px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.75;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #ddd;padding:8px;}pre{background:#1e1e2e;color:#cdd6f4;padding:12px;border-radius:6px;}</style>' +
+            '</head><bo' + 'dy>' + renderContent.innerHTML + '</bo' + 'dy></ht' + 'ml>';
+          var blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'article-' + Date.now() + '.html';
+          a.click();
+          // 下载触发后释放，避免 blob 长期占内存
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+          showToast('✅ 独立 HTML 文件已下载');
+        };
+
+        fetch('./assets/lib/katex.min.css')
+          .then(function (r) { return r.ok ? r.text() : ''; })
+          .catch(function () { return ''; })
+          .then(function (css) { buildAndDownload(css || ''); });
       });
 
       // ============================================================
@@ -1880,12 +1935,27 @@ $$e^{i\\pi} + 1 = 0$$
         updateEditorStats();
 
         // 等待 Marked 准备好后渲染
+        // ⚠ 原来是裸的无限轮询 setTimeout(checkAndRender, 60)：引擎加载失败就 60ms 一次
+        // 永久空转，界面停在「引擎加载中…」且没有任何提示。这里加上限 + 可读的错误提示。
+        var engineTries = 0;
+        var ENGINE_MAX_TRIES = 160; // 160 × 60ms ≈ 9.6 秒
         function checkAndRender() {
           if (typeof marked !== 'undefined') {
             doRender();
-          } else {
-            setTimeout(checkAndRender, 60);
+            return;
           }
+          engineTries++;
+          if (engineTries >= ENGINE_MAX_TRIES) {
+            if (statusRender) {
+              statusRender.textContent = '引擎加载失败';
+              statusRender.classList.remove('ok');
+            }
+            if (typeof showToast === 'function') {
+              showToast('Markdown 引擎未加载，请检查 assets/lib/marked.min.js');
+            }
+            return;
+          }
+          setTimeout(checkAndRender, 60);
         }
         checkAndRender();
       }

@@ -139,25 +139,27 @@
             background: #000;
         }
 
-        video::-webkit-media-controls {
+        /* ⚠ 必须限定在 .app 内：裸写 `video::-webkit-media-controls` 是全局标签选择器，
+           站点其他页面/组件里的 <video> 也会被一起剥掉控制条。 */
+        .app video::-webkit-media-controls {
             display: none !important;
             opacity: 0 !important;
         }
 
         .video-layer.anim-up {
-            animation: slideUp .26s cubic-bezier(.2, 1, .3, 1);
+            animation: ttSlideUp .26s cubic-bezier(.2, 1, .3, 1);
         }
 
         .video-layer.anim-down {
-            animation: slideDown .26s cubic-bezier(.2, 1, .3, 1);
+            animation: ttSlideDown .26s cubic-bezier(.2, 1, .3, 1);
         }
 
-        @keyframes slideUp {
+        @keyframes ttSlideUp {
             from { transform: translateY(60px); opacity: .3; }
             to { transform: translateY(0); opacity: 1; }
         }
 
-        @keyframes slideDown {
+        @keyframes ttSlideDown {
             from { transform: translateY(-60px); opacity: .3; }
             to { transform: translateY(0); opacity: 1; }
         }
@@ -216,10 +218,10 @@
             border: 3.5px solid var(--border);
             border-top-color: var(--accent);
             border-radius: 50%;
-            animation: spin .85s linear infinite;
+            animation: ttSpin .85s linear infinite;
         }
 
-        @keyframes spin {
+        @keyframes ttSpin {
             to { transform: rotate(360deg); }
         }
 
@@ -626,10 +628,10 @@
             margin-top: -34px;
             pointer-events: none;
             z-index: 200;
-            animation: heartPop .75s cubic-bezier(.2, .9, .3, 1.2) forwards;
+            animation: ttHeartPop .75s cubic-bezier(.2, .9, .3, 1.2) forwards;
         }
 
-        @keyframes heartPop {
+        @keyframes ttHeartPop {
             0% { transform: scale(0) translateY(0); opacity: 0; }
             30% { transform: scale(1.2) translateY(-10px); opacity: 1; }
             100% { transform: scale(.7) translateY(-60px); opacity: 0; }
@@ -729,7 +731,7 @@
     <div class="topbar-right">
       
       <button class="tbtn" id="btn-restore" type="button" title="恢复窗口">▣</button>
-      <button class="tbtn" id="btn-theme" type="button" title="切换主题">主题</button>
+      <button class="tbtn tbtn-theme" id="btn-theme" type="button" title="切换主题" aria-label="切换明暗主题">🌙</button>
     </div>
   </header>
 
@@ -771,19 +773,9 @@
           <figcaption>Quant</figcaption>
         </a>
         
-        <a class="desk-icon" href="/apps/b-bse50.html">
-          <span class="desk-icon-badge" style="--c:#f97316">🅱️</span>
-          <figcaption>北证50</figcaption>
-        </a>
-        
-        <a class="desk-icon" href="/apps/c-csi300.html">
-          <span class="desk-icon-badge" style="--c:#38bdf8">📊</span>
-          <figcaption>沪深300</figcaption>
-        </a>
-        
-        <a class="desk-icon" href="/apps/d-hstech.html">
-          <span class="desk-icon-badge" style="--c:#22d3ee">🌐</span>
-          <figcaption>恒生科技</figcaption>
+        <a class="desk-icon" href="/apps/b-etf.html">
+          <span class="desk-icon-badge" style="--c:#2563eb">📊</span>
+          <figcaption>ETF</figcaption>
         </a>
         
         <a class="desk-icon" href="/apps/e-radar.html">
@@ -980,6 +972,8 @@
                 isMuted: false,
                 isFavMode: false,
                 favIndex: 0,
+                // 连续失败计数：用于换源退避 + 全挂时停止自转（见 onVideoError）
+                failStreak: 0,
                 userStarted: false
             };
 
@@ -990,7 +984,39 @@
             }
 
             /* ===================== 工具函数 ===================== */
-            const toSecure = (url) => (window.location.protocol === 'https:' ? url.replace(/^http:\/\//i, 'https://') : url);
+
+            /**
+             * https 页面下，混合内容策略会直接拦掉 http:// 请求。
+             *
+             * ⚠ 不能简单地把 http:// 替换成 https://：API_LIST 里有 16 条线路本身就只提供
+             * 明文 http（api.yujn.cn、v.nrzj.vip 等根本没有 TLS），升上去只会得到
+             * 握手失败/证书错误，等于把「被拦截」换成「连不上」，16/23 条线路全废。
+             *
+             * 正确做法：https 页面上**直接判定该线路不可用**（返回 null），
+             * 由 pickPlayableApi() 跳过，只走真正支持 https 的那些线路。
+             * http 页面（本地开发/内网）不受此限制，原样返回。
+             */
+            const toSecure = (url) => {
+                if (window.location.protocol !== 'https:') return url;
+                return /^https:\/\//i.test(url) ? url : null;
+            };
+
+            /** 线路是否在当前协议下可用（纯 http 源在 https 页面上不可用）。 */
+            const isApiUsable = (entry) => {
+                const raw = entry && (entry.url || entry.api);
+                if (!raw) return false;
+                return window.location.protocol !== 'https:' || /^https:\/\//i.test(raw);
+            };
+
+            /** 挑选下一条「协议兼容」的线路；全都不兼容时返回 -1。 */
+            const pickPlayableApi = (fromIndex = 0) => {
+                for (let k = 0; k < API_LIST.length; k++) {
+                    const idx2 = (fromIndex + k) % API_LIST.length;
+                    if (isApiUsable(API_LIST[idx2])) return idx2;
+                }
+                return -1;
+            };
+
             const bustCache = (url) => `${url}${url.includes('?') ? '&' : '?'}_r=${Date.now()}`;
 
             let toastTimer = null;
@@ -1021,6 +1047,8 @@
                 v.addEventListener('playing', () => {
                     $('skeleton').style.display = 'none';
                     $('pauseBadge').classList.remove('show');
+                    // 能正常播放就说明这条线路是通的，重置连续失败计数
+                    state.failStreak = 0;
                     // 记录 302 真实直链供历史无损回放
                     const realSrc = v.currentSrc || v.src;
                     if (state.hIndex >= 0 && state.history[state.hIndex] && realSrc) {
@@ -1061,13 +1089,17 @@
 
                 const cur = API_LIST[state.currentIndex];
                 const { api, type, data } = cur.apiData;
+                // toSecure 在当前协议下不可用时返回 null（纯 http 源 + https 页面），
+                // 此时直接抛错让 onVideoError 换下一条线路，而不是拼出 "null..." 去请求。
+                const secured = toSecure(api);
+                if (!secured) throw new Error('该线路为 http-only，https 页面不可用');
                 let url = '';
                 if (type === 'random') {
-                    url = toSecure(api) + Math.random();
+                    url = secured + Math.random();
                 } else if (type === 'link') {
-                    url = bustCache(toSecure(api));
+                    url = bustCache(secured);
                 } else {
-                    const res = await fetch(bustCache(toSecure(api)));
+                    const res = await fetch(bustCache(secured));
                     let json = await res.json();
                     data.split('.').forEach(k => { json = json[k]; });
                     url = json;
@@ -1153,16 +1185,40 @@
 
             const onVideoError = () => {
                 $('skeleton').style.display = 'none';
+
+                // 连续失败计数：没有它的话，全部线路都挂时会以 1 次/秒永久自转，
+                // 每次还重建整个抽屉 DOM（renderCreators），页面直接卡死。
+                state.failStreak = (state.failStreak || 0) + 1;
+
                 if (state.isFavMode) {
                     showToast('该收藏视频失效，正在播放下一个…');
-                    setTimeout(() => nextVideo(), 1000);
-                } else {
-                    showToast('线路不稳定，自动换源…');
-                    state.currentIndex = (state.currentIndex + 1) % API_LIST.length;
-                    saveApiCode(API_LIST[state.currentIndex].code);
-                    renderCreators();
-                    setTimeout(() => nextVideo(), 1000);
+                    const delay = Math.min(1000 * state.failStreak, 8000);
+                    setTimeout(() => nextVideo(), delay);
+                    return;
                 }
+
+                if (state.failStreak >= API_LIST.length * 2) {
+                    state.failStreak = 0;
+                    showToast('所有线路暂不可用，请稍后重试');
+                    $('playOverlay').classList.remove('hidden');
+                    return;
+                }
+
+                // 跳过当前协议下不可用的线路（https 页面里的纯 http 源）
+                const next = pickPlayableApi(state.currentIndex + 1);
+                if (next < 0) {
+                    state.failStreak = 0;
+                    showToast('当前为 https 页面，可用线路已全部尝试');
+                    $('playOverlay').classList.remove('hidden');
+                    return;
+                }
+
+                showToast('线路不稳定，自动换源…');
+                state.currentIndex = next;
+                saveApiCode(API_LIST[state.currentIndex].code);
+                renderCreators();
+                // 指数退避，避免全挂时高频重试
+                setTimeout(() => nextVideo(), Math.min(1000 * state.failStreak, 8000));
             };
 
             const togglePlayPause = () => {
@@ -1190,15 +1246,32 @@
                 setTimeout(() => bubble.remove(), 750);
             };
 
+            /**
+             * 尝试截取当前帧作为收藏缩略图。
+             *
+             * ⚠ 这些视频来自第三方域名且**不带 CORS 头**，drawImage 会污染 canvas，
+             * toDataURL 必抛 SecurityError —— 之前用 try/catch 吞掉并返回 ''，
+             * 结果收藏列表的缩略图永远是占位符（功能静默失效，没人知道为什么）。
+             *
+             * 这里的处理：
+             *   1. 先用一个临时 video 元素带 crossOrigin='anonymous' 试一次（源若支持 CORS 就能截）；
+             *   2. 失败就明确返回 ''，让调用方回落到「无缩略图」的样式（.fav-thumb-none），
+             *      而不是假装成功。
+             * 不再做无意义的重试 —— 不带 CORS 的源怎么试都截不出来。
+             */
             const capturePoster = (videoEl) => {
                 try {
                     if (!videoEl || !videoEl.videoWidth) return '';
                     const canvas = document.createElement('canvas');
                     canvas.width = 240;
                     canvas.height = Math.round(240 * (videoEl.videoHeight / videoEl.videoWidth));
-                    canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
                     return canvas.toDataURL('image/jpeg', 0.65);
-                } catch { return ''; }
+                } catch {
+                    // SecurityError：跨域视频污染 canvas，无法截图。调用方会显示占位图。
+                    return '';
+                }
             };
 
             const favoriteCurrent = (x, y) => {

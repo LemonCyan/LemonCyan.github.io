@@ -20,20 +20,13 @@
   const MACD_SIGNAL = 9;
 
   const RSI_PERIOD = 12;
-  const RSI_DIV_LOOKBACK = 28;
-  const RSI_DIV_MIN_BARS = 4;
 
   const TD9_SETUP_COUNT = 9;
   const TD9_LOOKBACK = 4;
 
   const GK_VOL_PERIOD = 14;
 
-  const CMF_PERIOD = 40;
-
   const EMA_TREND_144 = 144;
-
-  const DONCHIAN_ENTRY_PERIOD = 55;
-  const DONCHIAN_EXIT_PERIOD = 20;
 
   function isFiniteNum(v) {
     return typeof v === 'number' && Number.isFinite(v);
@@ -133,100 +126,6 @@
     return out;
   }
 
-  function rollingMinMax(arr, window, minPeriods = 1, isMax = false) {
-    const n = arr.length;
-    const out = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const start = Math.max(0, i - window + 1);
-      let best = NaN;
-      let count = 0;
-      for (let j = start; j <= i; j++) {
-        const v = arr[j];
-        if (Number.isFinite(v)) {
-          count += 1;
-          if (!Number.isFinite(best) || (isMax ? v > best : v < best)) {
-            best = v;
-          }
-        }
-      }
-      out[i] = count >= minPeriods ? best : NaN;
-    }
-    return out;
-  }
-
-  function rollingMinMaxShifted(arr, window, isMax = false) {
-    const raw = rollingMinMax(arr, window, window, isMax);
-    const n = arr.length;
-    const out = new Float64Array(n);
-    if (n > 0) out[0] = NaN;
-    for (let i = 1; i < n; i++) {
-      out[i] = raw[i - 1];
-    }
-    return out;
-  }
-
-  function rollingSum(arr, window, minPeriods = 1) {
-    const n = arr.length;
-    const out = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const start = Math.max(0, i - window + 1);
-      let sum = 0.0;
-      let count = 0;
-      for (let j = start; j <= i; j++) {
-        const v = arr[j];
-        if (Number.isFinite(v)) {
-          sum += v;
-          count += 1;
-        }
-      }
-      out[i] = count >= minPeriods ? sum : NaN;
-    }
-    return out;
-  }
-
-  function rollingMedian(arr, window, minPeriods = 1) {
-    const n = arr.length;
-    const out = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const start = Math.max(0, i - window + 1);
-      const vals = [];
-      for (let j = start; j <= i; j++) {
-        if (Number.isFinite(arr[j])) vals.push(arr[j]);
-      }
-      if (vals.length < minPeriods) {
-        out[i] = NaN;
-        continue;
-      }
-      vals.sort((a, b) => a - b);
-      const mid = vals.length >> 1;
-      out[i] = vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) * 0.5;
-    }
-    return out;
-  }
-
-  function computeTrueRange(high, low, close) {
-    const n = close.length;
-    const tr = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const cPrev = i > 0 ? close[i - 1] : close[0];
-      const tr1 = high[i] - low[i];
-      const tr2 = Math.abs(high[i] - cPrev);
-      const tr3 = Math.abs(low[i] - cPrev);
-      const val = Math.max(tr1, tr2, tr3);
-      tr[i] = Number.isFinite(val) ? val : 1e-8;
-    }
-    return tr;
-  }
-
-  function computeAtr(high, low, close, period = 14) {
-    const tr = computeTrueRange(high, low, close);
-    const atr = ewmAlpha(tr, 1.0 / period, period);
-    for (let i = 0; i < atr.length; i++) {
-      if (!Number.isFinite(atr[i])) atr[i] = 1e-8;
-    }
-    return atr;
-  }
-
   function calculateAllIndicators(bars) {
     if (!Array.isArray(bars) || bars.length === 0) return [];
 
@@ -252,7 +151,7 @@
     const macdHist = new Float64Array(n);
     for (let i = 0; i < n; i++) macdHist[i] = dif[i] - dea[i];
 
-    // 3. RSI(12) + 因果安全顶底背离
+    // 3. RSI(12) 相对强弱指标
     const gain = new Float64Array(n);
     const loss = new Float64Array(n);
     gain[0] = NaN;
@@ -282,49 +181,6 @@
       }
     }
 
-    const rsiDiv = new Int8Array(n);
-    if (n > RSI_DIV_LOOKBACK) {
-      for (let i = RSI_DIV_LOOKBACK; i < n; i++) {
-        const winStart = i - RSI_DIV_LOOKBACK;
-        const winEnd = i - RSI_DIV_MIN_BARS + 1;
-
-        let idxCMin = winStart;
-        let idxRsiMin = winStart;
-        let idxCMax = winStart;
-        let idxRsiMax = winStart;
-
-        for (let k = winStart + 1; k < winEnd; k++) {
-          if (close[k] < close[idxCMin]) idxCMin = k;
-          if (rsi[k] < rsi[idxRsiMin]) idxRsiMin = k;
-          if (close[k] > close[idxCMax]) idxCMax = k;
-          if (rsi[k] > rsi[idxRsiMax]) idxRsiMax = k;
-        }
-
-        let isBull = false;
-        if (rsi[idxCMin] <= 42.0 && (low[i] <= low[idxCMin] || close[i] <= close[idxCMin]) && rsi[i] > rsi[idxCMin] + 1.0) {
-          isBull = true;
-        } else if (rsi[idxRsiMin] <= 40.0 && (low[i] <= low[idxRsiMin] || close[i] <= close[idxRsiMin]) && rsi[i] > rsi[idxRsiMin] + 1.0) {
-          isBull = true;
-        }
-        if (isBull && rsiDiv[i - 1] === 1 && low[i] >= low[i - 1]) isBull = false;
-        if (isBull && rsi[i] <= 55.0 && rsi[i] > rsi[i - 1]) {
-          rsiDiv[i] = 1;
-          continue;
-        }
-
-        let isBear = false;
-        if (rsi[idxCMax] >= 58.0 && (high[i] >= high[idxCMax] || close[i] >= close[idxCMax]) && rsi[i] < rsi[idxCMax] - 1.0) {
-          isBear = true;
-        } else if (rsi[idxRsiMax] >= 60.0 && (high[i] >= high[idxRsiMax] || close[i] >= close[idxRsiMax]) && rsi[i] < rsi[idxRsiMax] - 1.0) {
-          isBear = true;
-        }
-        if (isBear && rsiDiv[i - 1] === -1 && high[i] <= high[i - 1]) isBear = false;
-        if (isBear && rsi[i] >= 45.0 && rsi[i] < rsi[i - 1]) {
-          rsiDiv[i] = -1;
-        }
-      }
-    }
-
     // 4. TD9 神奇九转
     const td9BuySetup = new Int8Array(n);
     const td9SellSetup = new Int8Array(n);
@@ -335,10 +191,14 @@
     for (let i = 0; i < n; i++) {
       if (i < TD9_LOOKBACK) continue;
       if (close[i] < close[i - TD9_LOOKBACK]) {
-        buyCount = Math.min(buyCount + 1, TD9_SETUP_COUNT);
+        // 计数到 9 即完成一次 setup，之后**重新从 1 起算**。
+        // 不能写成 Math.min(buyCount+1, 9)：一旦到 9 就永久饱和，
+        // 持续下跌里每根都满足 === 9，标记和信号全部失真
+        // （实测 4800 根里有 547 根被判成 9，最长连续 23 根）。
+        buyCount = buyCount >= TD9_SETUP_COUNT ? 1 : buyCount + 1;
         sellCount = 0;
       } else if (close[i] > close[i - TD9_LOOKBACK]) {
-        sellCount = Math.min(sellCount + 1, TD9_SETUP_COUNT);
+        sellCount = sellCount >= TD9_SETUP_COUNT ? 1 : sellCount + 1;
         buyCount = 0;
       } else {
         buyCount = 0;
@@ -359,7 +219,7 @@
       }
     }
 
-    // 5. Alpha 因子 (GK-Vol / CMF / Bias-144)
+    // 5. Alpha 因子 (GK-Vol / Bias-144)
     // 5.1 Garman-Klass 极值微观波动率 (GKYZ)
     const sqrtAnn = Math.sqrt(252);
     const gkFactor = 2.0 * Math.log(2.0) - 1.0;
@@ -377,66 +237,11 @@
       gkyzVol14[i] = (Number.isFinite(gkyzRoll[i]) ? Math.sqrt(Math.max(gkyzRoll[i], 0.0)) : 0.0) * sqrtAnn;
     }
 
-    // 5.2 真实资金流 CMF (3-MAD 去极值加权)
-    const clv = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const hlRange = Math.max(high[i] - low[i], 1e-8);
-      clv[i] = Math.max(-1.0, Math.min(1.0, ((close[i] - low[i]) - (high[i] - close[i])) / hlRange));
-    }
-
-    const vMedRaw = rollingMedian(volume, CMF_PERIOD, 10);
-    const vMed = new Float64Array(n);
-    const vDiff = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      vMed[i] = Number.isFinite(vMedRaw[i]) ? vMedRaw[i] : volume[i];
-      vDiff[i] = Math.abs(volume[i] - vMed[i]);
-    }
-    const vMadRaw = rollingMedian(vDiff, CMF_PERIOD, 10);
-    const clvVClean = new Float64Array(n);
-    const vClean = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const mad = Number.isFinite(vMadRaw[i]) ? vMadRaw[i] : 0.0;
-      const cap = vMed[i] + 3.0 * 1.4826 * mad;
-      vClean[i] = Math.min(volume[i], cap);
-      clvVClean[i] = clv[i] * vClean[i];
-    }
-    const cmfNum = rollingSum(clvVClean, CMF_PERIOD, 10);
-    const cmfDen = rollingSum(vClean, CMF_PERIOD, 10);
-    const cmf40 = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const cVal = Number.isFinite(cmfNum[i]) && Number.isFinite(cmfDen[i]) ? cmfNum[i] / (cmfDen[i] + 1e-8) : 0.0;
-      cmf40[i] = Math.max(-1.0, Math.min(1.0, cVal));
-    }
-
-    // 5.3 EMA144 长趋势偏离度 (Bias-144)
+    // 5.2 EMA144 长趋势偏离度 (Bias-144)
     const ema144 = ewmSpan(close, EMA_TREND_144);
     const spreadEma144 = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       spreadEma144[i] = (close[i] - ema144[i]) / (ema144[i] + 1e-8);
-    }
-
-    // 5.4 唐奇安通道 (Donchian 55入 / 20出，严格滞后 t-1，收盘突破判定)
-    const dcUpper55 = rollingMinMaxShifted(high, DONCHIAN_ENTRY_PERIOD, true);
-    const dcLower20 = rollingMinMaxShifted(low, DONCHIAN_EXIT_PERIOD, false);
-    const dcMid = new Float64Array(n);
-    const dcPos = new Float64Array(n);
-    const dcSignal = new Int8Array(n);
-    for (let i = 0; i < n; i++) {
-      const u55 = dcUpper55[i];
-      const l20 = dcLower20[i];
-      if (Number.isFinite(u55) && Number.isFinite(l20)) {
-        dcMid[i] = (u55 + l20) * 0.5;
-        const span = u55 - l20;
-        dcPos[i] = span > 1e-8 ? (close[i] - l20) / span : 0.5;
-        if (close[i] > u55) dcSignal[i] = 1;
-        else if (close[i] < l20) dcSignal[i] = -1;
-      } else {
-        dcMid[i] = NaN;
-        dcPos[i] = NaN;
-        if (Number.isFinite(l20) && close[i] < l20) {
-          dcSignal[i] = -1;
-        }
-      }
     }
 
     // 6. 组装全量特征上下文列表 (每根 Bar 含 prev_* 对比项)
@@ -460,7 +265,6 @@
         vol60: vol60[i],
         macd_hist: macdHist[i],
         rsi: rsi[i],
-        rsi_divergence: rsiDiv[i],
         td9_buy_setup: td9BuySetup[i],
         td9_sell_setup: td9SellSetup[i],
         td9_perfect_buy: Boolean(td9PerfectBuy[i]),
@@ -468,13 +272,7 @@
         prev_close: prevClose,
         prev_macd_hist: i >= 1 ? macdHist[i - 1] : null,
         garman_klass_vol_14: gkyzVol14[i],
-        cmf_40: cmf40[i],
         spread_ema_144: spreadEma144[i],
-        donchian_upper_55: dcUpper55[i],
-        donchian_lower_20: dcLower20[i],
-        donchian_mid: dcMid[i],
-        donchian_pos: dcPos[i],
-        donchian_signal: dcSignal[i],
       };
     }
 
@@ -492,6 +290,21 @@
       const v = ctx?.[field];
       if (isFiniteNum(v)) {
         out.push({ time: Number(ctx.timestamp), value: round4(v) });
+      }
+    }
+    return out;
+  }
+
+  function formatTd9CountSeries(contexts, field) {
+    // TD9 计数进程曲线：买/卖各自一条 0~9 的连续序列。
+    // 0 表示该方向计数被打断（另一方向接管或十字星重置），直接画 0
+    // 而不是跳过该点，否则折线会在断点处被错误地连成一条斜线。
+    const out = [];
+    for (let i = 0; i < contexts.length; i++) {
+      const ctx = contexts[i];
+      const v = Number(ctx?.[field]);
+      if (Number.isFinite(v)) {
+        out.push({ time: Number(ctx.timestamp), value: v });
       }
     }
     return out;
@@ -525,34 +338,9 @@
     return markers;
   }
 
-  function formatRsiDivergenceMarkers(contexts) {
-    const markers = [];
-    for (let i = 0; i < contexts.length; i++) {
-      const ctx = contexts[i];
-      const t = Number(ctx.timestamp);
-      if (ctx.rsi_divergence === 1) {
-        markers.push({ time: t, position: 'belowBar', color: '#818cf8', shape: 'circle', size: 0, text: 'R' });
-      } else if (ctx.rsi_divergence === -1) {
-        markers.push({ time: t, position: 'aboveBar', color: '#fb923c', shape: 'circle', size: 0, text: 'R' });
-      }
-    }
-    return markers;
-  }
-
-  function formatDonchianMarkers(contexts) {
-    const markers = [];
-    for (let i = 0; i < contexts.length; i++) {
-      const ctx = contexts[i];
-      const t = Number(ctx.timestamp);
-      if (ctx.donchian_signal === 1) {
-        markers.push({ time: t, position: 'belowBar', color: '#2dd4bf', shape: 'circle', size: 0, text: 'D' });
-      } else if (ctx.donchian_signal === -1) {
-        markers.push({ time: t, position: 'aboveBar', color: '#fb7185', shape: 'circle', size: 0, text: 'D' });
-      }
-    }
-    return markers;
-  }
-
+  // 左侧自选列表的信号徽标：仅由 TD9 九转计数触发。
+  // RSI 顶底背离曾是一个信号源，但主图 R 标记移除后它只剩徽标作用，
+  // 与副图 RSI 曲线语义重复，故整体下线（背离计算也已一并剪除）。
   function extractRecentAlerts(contexts, lookback = 3) {
     if (!Array.isArray(contexts) || contexts.length === 0) return [];
 
@@ -564,29 +352,21 @@
     for (let i = total - 1; i >= startIdx; i--) {
       const ctx = contexts[i];
       if (!ctx) continue;
-      const longSources = [];
-      const shortSources = [];
 
-      if (ctx.td9_buy_setup === 9) longSources.push('TD9');
-      if (ctx.rsi_divergence === 1) longSources.push('RSI');
-      if (ctx.donchian_signal === 1) longSources.push('DC');
+      const isBuy9 = ctx.td9_buy_setup === 9;
+      const isSell9 = ctx.td9_sell_setup === 9;
+      if (!isBuy9 && !isSell9) continue;
 
-      if (ctx.td9_sell_setup === 9) shortSources.push('TD9');
-      if (ctx.rsi_divergence === -1) shortSources.push('RSI');
-      if (ctx.donchian_signal === -1) shortSources.push('DC');
-
-      const hasLong = longSources.length > 0;
-      const hasShort = shortSources.length > 0;
-      if (!hasLong && !hasShort) continue;
-
+      // 同一根 K 线买 9 与卖 9 理论上互斥（计数会被对方清零），
+      // 这里仍保留 conflict 分支作为防御，避免异常数据下静默丢信号。
       let direction = 'long';
-      if (hasLong && hasShort) direction = 'conflict';
-      else if (hasShort) direction = 'short';
+      if (isBuy9 && isSell9) direction = 'conflict';
+      else if (isSell9) direction = 'short';
 
       hits.push({
         bar_offset: total - 1 - i,
         direction,
-        sources: Array.from(new Set([...longSources, ...shortSources])),
+        sources: ['TD9'],
       });
     }
 
@@ -599,14 +379,25 @@
 
   const EM_ULIST_URL = 'https://push2.eastmoney.com/api/qt/ulist.np/get';
   const EM_KLINE_URL = 'https://push2his.eastmoney.com/api/qt/stock/kline/get';
+  // 腾讯备用源：东财 kline 间歇性连接重置时兜底。
+  // 该接口带 access-control-allow-origin: *，浏览器可直连，无需代理。
+  const TENCENT_KLINE_URL = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get';
 
   const HISTORY_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 小时历史 K 线基线
   const QUOTE_CACHE_TTL_MS = 10 * 60 * 1000;        // 10 分钟实时现价与估值缓存
   const MAX_SCAN_CONCURRENCY = 6;                   // 浏览器同源并发控制
   const KLINE_RETRY = 4;                            // K 线接口间歇性重置，重试次数
+  const TENCENT_RETRY = 2;                          // 备用源重试次数（它比东财稳定）
+  const KEEP_BARS = 320;                            // 与 a-quant.mjs 的 KEEP_BARS 保持一致
+  /**
+   * 备用源有效性闸门：腾讯对北证50（bj899050）只回 1 根日线，
+   * 拿它当序列会把主图打成一根蜡烛。少于这个根数一律视为该源对该标的无效，
+   * 交给内联基线兜底（基线有完整 320 根）。
+   */
+  const TENCENT_MIN_BARS = 20;
 
   /**
-   * 读内嵌基线（quant.html 的 <script id="quant-baseline"> 里的 QUANT_DATA）。
+    * 读基线（由 a-quant.html 从 data/a-quant.json 载入到 window.QUANT_DATA）。
    * 结构：{ code: [ [YYYYMMDD, open, high, low, close, volume], ... ] }
    * 转成与 cleanKlineStrings 一致的 bar 对象数组。
    * 基线缺失或格式异常时返回空数组，调用方会退回「报错」路径。
@@ -647,24 +438,34 @@
     }
   }
 
+  /**
+   * 监控标的的唯一事实源。
+   * `tencent` 是腾讯 fqkline 的代码，东财失败时用它兜底；填 null 表示腾讯不覆盖该标的
+   * （美股三个只有东财有，腾讯 fqkline 对它们的代码口径不同，不纳入本轮兜底）。
+   * `fetch/a-quant.mjs` 直接读这份表（Node 侧 require engine.js），不要再另抄一份。
+   * 顺序即页面默认顺序，改这里时确保 code 与 secid 的后半段一致。
+   */
   const ALL_ITEMS = [
     // 美股 ETF（仅保留这三个）
-    { code: 'SPY',    secid: '107.SPY',   name: 'SPY 标普500',     assetType: 'us_etf' },
-    { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf' },
-    { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf' },
+    { code: 'SPY',    secid: '107.SPY',   name: 'SPY 标普500',     assetType: 'us_etf', tencent: null },
+    { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
+    { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf', tencent: null },
     // A股指数与ETF
-    { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index' },
-    { code: '510100', secid: '1.510100',  name: '上证50ETF(大盘)',  assetType: 'cn_etf' },
-    { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf' },
-    { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf' },
-    { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf' },
-    { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf' },
-    { code: '159612', secid: '0.159612',  name: '标普500ETF',       assetType: 'cn_etf' },
-    { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf' },
-    { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf' },
-    { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf' },
-    { code: '159934', secid: '0.159934',  name: '黄金ETF',          assetType: 'cn_etf' },
-    { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf' },
+    // 北证50：腾讯只回 1 根日线，等于没有备用源，故填 null；
+    // TENCENT_MIN_BARS 闸门是第二重保险，防止将来腾讯口径变化又把单根蜡烛画出来。
+    { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',  tencent: null },
+    { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf', tencent: 'sh510300' },
+    { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf', tencent: 'sz159915' },
+    { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf', tencent: 'sh513130' },
+    { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf', tencent: 'sz159941' },
+    { code: '159612', secid: '0.159612',  name: '标普500ETF',       assetType: 'cn_etf', tencent: 'sz159612' },
+    { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf', tencent: 'sh512800' },
+    { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf', tencent: 'sh512010' },
+    { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf', tencent: 'sh515220' },
+    { code: '159934', secid: '0.159934',  name: '黄金ETF',          assetType: 'cn_etf', tencent: 'sz159934' },
+    { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf', tencent: 'sh510880' },
+    // LOF（深市上市开放式基金，交易规则同 ETF，但申赎机制不同）
+    { code: '161129', secid: '0.161129',  name: '原油LOF易方达',    assetType: 'cn_lof', tencent: 'sz161129' },
   ];
 
   const META_BY_CODE = new Map(ALL_ITEMS.map((item) => [item.code.toUpperCase(), item]));
@@ -732,7 +533,10 @@
 
   function buildValuation(meta, row, price) {
     if (!meta || !row) return null;
-    if (meta.assetType === 'cn_etf') {
+    // cn_etf 与 cn_lof 都有 IOPV（基金份额参考净值）与实时折溢价，口径一致：
+    // LOF 是深市上市开放式基金，交易规则同 ETF，只是申赎机制不同，
+    // 所以这里和 ETF 共用同一套估值字段。
+    if (meta.assetType === 'cn_etf' || meta.assetType === 'cn_lof') {
       const iopvRaw = toFinite(row.f441);
       const iopv = iopvRaw !== null && iopvRaw > 0 ? iopvRaw : null;
       const premiumPct = iopv && price > 0 ? round2(((price - iopv) / iopv) * 100) : null;
@@ -751,6 +555,71 @@
       };
     }
     return null;
+  }
+
+  /**
+   * 腾讯 fqkline 响应 → bar 数组。
+   * 原始字段顺序是 date, open, close, high, low, volume —— **close 在第 3 位**，
+   * 与东财一致，但与脚本内部统一的 [date, open, high, low, close, volume] 不同，别搞混。
+   * `qfqday`（前复权）优先，退化时用 `day`。
+   */
+  function parseTencentKline(json, tencentCode) {
+    const node = json?.data?.[tencentCode];
+    const arr = node?.qfqday || node?.day;
+    if (!Array.isArray(arr) || !arr.length) return [];
+
+    const out = [];
+    for (const a of arr) {
+      if (!Array.isArray(a) || a.length < 6) continue;
+      const ds = String(a[0]).replace(/-/g, '');
+      if (!/^\d{8}$/.test(ds)) continue;
+      const iso = `${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`;
+      const timeSec = parseDateUtcSec(iso);
+      const open = toFinite(a[1]);
+      const close = toFinite(a[2]);
+      const high = toFinite(a[3]);
+      const low = toFinite(a[4]);
+      const volume = toFinite(a[5]);
+      if (timeSec === null || !(close > 0)) continue;
+
+      out.push({
+        time_sec: timeSec,
+        date: iso,
+        open: open !== null && open > 0 ? open : close,
+        high: Math.max(high ?? close, open ?? close, close),
+        low: Math.min(low ?? close, open ?? close, close),
+        close,
+        volume: volume !== null && volume >= 0 ? volume : 0,
+      });
+    }
+    return out.sort((x, y) => x.time_sec - y.time_sec);
+  }
+
+  /**
+   * 腾讯备用源拉取。只在东财 KLINE_RETRY 次都失败后调用。
+   * 返回空数组表示「该源对此标的不可用」（未配置 / 请求失败 / 根数不足闸门），
+   * 调用方据此继续走内联基线，绝不能用残缺序列覆盖主图。
+   */
+  async function fetchTencentBars(tencentCode) {
+    if (!tencentCode) return [];
+    const url = `${TENCENT_KLINE_URL}?param=${tencentCode},day,,,${KEEP_BARS},qfq`;
+
+    for (let attempt = 0; attempt < TENCENT_RETRY; attempt++) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const bars = parseTencentKline(await res.json(), tencentCode);
+        if (bars.length >= TENCENT_MIN_BARS) return bars;
+        // 拿到了但不够根数：这个标的腾讯不覆盖，重试也没意义，直接放弃。
+        console.warn(`[quant] 腾讯源对 ${tencentCode} 只回 ${bars.length} 根，不足 ${TENCENT_MIN_BARS} 根，视为不可用`);
+        return [];
+      } catch (e) {
+        if (attempt < TENCENT_RETRY - 1) {
+          await new Promise((r) => setTimeout(r, 600 + attempt * 600));
+        }
+      }
+    }
+    return [];
   }
 
   async function runWithConcurrency(items, limit, worker) {
@@ -820,12 +689,14 @@
           const volume = toFinite(row?.f5) ?? 0.0;
 
           const f3Val = toFinite(row?.f3);
+          // 相对昨收的实际涨跌幅（东财 f3 直接就是这个口径）
           const prevCloseChg = f3Val !== null
             ? round2(f3Val)
             : (prevClose > 0 && price > 0 ? round2(((price - prevClose) / prevClose) * 100) : 0.0);
 
-          // 左侧列表沿用开盘实体涨跌幅排序与展示
-          const changePct = open > 0 && price > 0
+          // 日内实体走势（基准今开）：只作为卡片 tooltip 的补充说明，
+          // 不参与排序与主展示——主展示统一用相对昨收的实际涨跌。
+          const openChg = open > 0 && price > 0
             ? round2(((price - open) / open) * 100)
             : prevCloseChg;
 
@@ -840,8 +711,8 @@
             name: meta.name || String(row?.f14 || meta.code),
             price,
             open,
-            change_pct: changePct,
-            prev_close_change_pct: prevCloseChg,
+            change_pct: prevCloseChg,
+            open_change_pct: openChg,
             chg_3d: multiChg.chg_3d,
             chg_5d: multiChg.chg_5d,
             chg_20d: multiChg.chg_20d,
@@ -852,12 +723,12 @@
             premium_pct: val?.premium_pct ?? null,
             pe_ttm: val?.pe_ttm ?? null,
             pb: val?.pb ?? null,
-            valuation: val,
           };
           byCode.set(meta.code, item);
           return item;
         });
 
+        // 按相对昨收的实际涨跌幅排序
         items.sort((a, b) => b.change_pct - a.change_pct);
         this._watchlistCache = {
           expiresAt: Date.now() + QUOTE_CACHE_TTL_MS,
@@ -918,8 +789,9 @@
       const task = (async () => {
         const url = `${EM_KLINE_URL}?secid=${encodeURIComponent(meta.secid)}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=1000`;
 
-        /* 这个接口会间歇性连接重置：实测同一标的连测两次一次 FAIL 一次 OK，
-           30 个标的整体只有 13 个能一次拿到。所以必须重试，不能一次失败就放弃。 */
+        /* 这个接口会间歇性连接重置：实测同一标的连测两次一次 FAIL 一次 OK。
+           失败率随时间是浮动的（某次实测 15 个标的 13 个能一次拿到，另一次 15/15 全成功），
+           所以必须重试，不能一次失败就放弃。 */
         let bars = [];
         let lastErr = null;
         for (let attempt = 0; attempt < KLINE_RETRY && !bars.length; attempt++) {
@@ -936,7 +808,16 @@
           }
         }
 
-        // 联网拿不到时退回内嵌基线（fetch/fetch-quant.mjs 抓的那份），保证页面有图可看。
+        // 第二层：腾讯 fqkline 备用源（仅配置了 meta.tencent 的 A 股指数/ETF/LOF）。
+        // 它自带 CORS，浏览器可直连；根数不足 TENCENT_MIN_BARS 时 fetchTencentBars 会返回空。
+        if (!bars.length && meta.tencent) {
+          bars = await fetchTencentBars(meta.tencent);
+          if (bars.length) {
+            console.warn(`[quant] ${meta.code} 东财拉取失败，已切腾讯备用源（${bars.length} 根）`);
+          }
+        }
+
+        // 第三层：退回 JSON 基线（fetch/a-quant.mjs 抓的那份），保证页面必定有图。
         if (!bars.length) {
           const fallback = readQuantBaseline(meta.code);
           if (fallback.length) {
@@ -1004,14 +885,11 @@
       const indicators = {
         ema_fast: formatSeriesForTv(contexts, 'ema_fast'),
         ema_slow: formatSeriesForTv(contexts, 'ema_slow'),
-        donchian_upper: formatSeriesForTv(contexts, 'donchian_upper_55'),
-        donchian_lower: formatSeriesForTv(contexts, 'donchian_lower_20'),
-        donchian_mid: formatSeriesForTv(contexts, 'donchian_mid'),
         rsi: formatSeriesForTv(contexts, 'rsi'),
         macd_hist: formatSeriesForTv(contexts, 'macd_hist'),
         td9_markers: formatTd9Markers(contexts),
-        rsi_div_markers: formatRsiDivergenceMarkers(contexts),
-        donchian_markers: formatDonchianMarkers(contexts),
+        td9_buy_count: formatTd9CountSeries(contexts, 'td9_buy_setup'),
+        td9_sell_count: formatTd9CountSeries(contexts, 'td9_sell_setup'),
       };
 
       const indicatorContexts = {};
@@ -1019,14 +897,10 @@
         indicatorContexts[ctx.timestamp] = ctx;
       }
 
-      const liveQuote = this._watchlistCache?.byCode?.get(meta.code);
-
       return {
         candles,
         indicators,
-        indicator_snapshot: contexts.length ? contexts[contexts.length - 1] : {},
         indicator_contexts: indicatorContexts,
-        valuation: liveQuote?.valuation ?? null,
       };
     },
 
@@ -1044,6 +918,11 @@
       return hits;
     },
   };
+
+  // 标的表是唯一事实源，一并导出：fetch/a-quant.mjs 在 Node 里 require 本文件，
+  // 直接用这份定义抓数，避免「engine.js 加了个标的、脚本里忘了镜像」导致该标的没有基线。
+  // 挂成 MarketClient.ALL_ITEMS 而不是改 module.exports 的形状，浏览器侧不受影响。
+  MarketClient.ALL_ITEMS = ALL_ITEMS;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = MarketClient;

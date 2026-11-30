@@ -20,17 +20,6 @@
     return n.toFixed(Math.abs(n) >= 100 ? 2 : (Math.abs(n) >= 1 ? 3 : 4));
   }
 
-  function fmtVol(v) {
-    if (v === null || v === undefined || isNaN(v) || Number(v) === 0) return '--';
-    const n = Number(v);
-    const abs = Math.abs(n);
-    if (abs >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
-    if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
-    if (abs >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
-    if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-    return n.toFixed(1);
-  }
-
   function escapeHtml(str) {
     return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
@@ -56,29 +45,8 @@
     return Number.isFinite(n) ? n : 0;
   }
 
-  function toNumOrNaN(v) {
-    if (v === null || v === undefined || v === '') return NaN;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : NaN;
-  }
-
   function fmtNum(v, p = 4) {
     return (v !== null && v !== undefined && !isNaN(v)) ? Number(v).toFixed(p) : '--';
-  }
-
-  function fmtHistSlope(v) {
-    if (v === null || v === undefined || isNaN(v)) return { t: '--', pos: false };
-    const n = Number(v);
-    const abs = Math.abs(n);
-    let p = 2;
-    if (abs < 0.001) p = 5;
-    else if (abs < 0.05) p = 4;
-    else if (abs < 1.0) p = 3;
-    return { t: `${n >= 0 ? '+' : ''}${n.toFixed(p)}`, pos: n >= 0 };
-  }
-
-  function mapTriState(val, pos, neg, mid) {
-    return val === 1 ? pos : (val === -1 ? neg : mid);
   }
 
   function formatAxisDate(time) {
@@ -120,22 +88,14 @@
     return `${yy}/${month}/${day}`;
   }
 
-  const isValidNum = (v) => v !== null && v !== undefined && v !== '' && !isNaN(Number(v));
-
   function premiumClass(prem) {
     if (prem >= 5.0) return 'c-rose';
     if (prem >= 2.5) return 'c-amber';
     return prem < 0 ? 'c-emerald' : 'c-muted';
   }
 
-  function premiumTone(prem) {
-    if (prem >= 2.5) return { cls: 'c-amber', tag: ' ⚠️溢' };
-    if (prem <= -1.0) return { cls: 'c-emerald', tag: ' 🏷️折' };
-    return { cls: '', tag: '' };
-  }
-
   // ═══════════════════════════════════════════════════════════════════════════
-  // PART 2: 3 大 Alpha 因子副图配置与量化知识库
+  // PART 2: 2 大 Alpha 因子副图配置
   // ═══════════════════════════════════════════════════════════════════════════
 
   const ALPHA_SUB_FACTORS = {
@@ -145,12 +105,6 @@
       zeroCenter: false,
       fmt: (v) => fmtNum(v, 4),
     },
-    cmf_40: {
-      name: 'CMF(40)',
-      color: '#22d3ee',
-      zeroCenter: true,
-      fmt: (v) => fmtNum(v, 4),
-    },
     spread_ema_144: {
       name: 'Bias-144',
       color: '#4ade80',
@@ -158,8 +112,6 @@
       fmt: (v) => fmtPct(v, 2),
     },
   };
-
-  const FACTOR_DOCS = (typeof window !== 'undefined' && window.QUANT_FACTOR_DOCS) || {};
 
   // ═══════════════════════════════════════════════════════════════════════════
   // PART 3: TradingView Lightweight Charts 图表控制器
@@ -178,7 +130,8 @@
     rawData: null,
     lastHoverTime: null,
     isCrosshairSyncing: false,
-    isTimeSyncing: false,
+    /** 时间轴同步的自赋值抑制表：{ main: {from,to}|null, sub: {from,to}|null } */
+    _suppress: { main: null, sub: null },
 
     init() {
       const mainContainer = document.getElementById('tv_chart');
@@ -216,7 +169,10 @@
           borderColor: '#232b3b',
           timeVisible: false,
           secondsVisible: false,
-          rightOffset: 6,
+          // rightOffset 必须是 0：两张图各自保留 N 根空白时，主图 fitContent 得到
+          // [-6, 199]、副图同样的区间却因为初始化时机不同而错位，表现就是「上下不对称」。
+          // 归零后两图区间语义一致，同步逻辑才可靠。
+          rightOffset: 0,
           barSpacing: 6,
           minBarSpacing: 0.5,
           tickMarkFormatter: (time) => formatAxisDate(time),
@@ -263,19 +219,53 @@
       this.setupResizeObserver();
     },
 
+    /**
+     * 双图时间轴双向同步。
+     *
+     * 防回环用「自赋值抑制」而不是简单布尔锁：
+     *   布尔锁在 rAF 里释放，但 LWC 的区间回调可能在 rAF 之后才触发，
+     *   那时锁已释放、又收到自己刚写进去的区间 → 再往回调 → 抖动。
+     * 这里改成：写入前记下目标图应有的区间，回调里发现收到的区间与它一致就忽略。
+     *
+     * ⚠ 这里**不做任何区间夹取**：两张图数据根数完全相同，原样同步即可。
+     * 夹取会让 to 被钉死在 max 上，导致「主图平移、副图缩放」。
+     */
+    applyRange(target, range, key) {
+      if (!target || !range) return;
+      this._suppress[key] = { from: range.from, to: range.to };
+      target.timeScale().setVisibleLogicalRange({ from: range.from, to: range.to });
+      requestAnimationFrame(() => { this._suppress[key] = null; });
+    },
+
+    /**
+     * 收到的区间是否就是「我们刚写进去的」。
+     *
+     * 容差不能用 1e-6：LWC 的 from/to 由「宽度 / barSpacing」推导，
+     * 两图时间轴宽度差 1 像素就会差到 1e-3 量级，1e-6 等于精确相等，抑制形同虚设。
+     * 也不能用跨度百分比（如 1%）：那会宽到能吞掉用户真实的「拖动 1 根」。
+     * 取「跨度的 0.2%，上限 0.35 根」——下限吸收像素级误差，上限严格小于 1 根。
+     */
+    _isSelfEcho(sup, range) {
+      if (!sup) return false;
+      const span = Math.max(Math.abs(range.to - range.from), 1);
+      const tol = Math.min(Math.max(span * 0.002, 1e-3), 0.35);
+      return Math.abs(sup.from - range.from) <= tol && Math.abs(sup.to - range.to) <= tol;
+    },
+
     setupTimeSync() {
-      const syncRange = (source, target) => {
-        source.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-          if (this.isTimeSyncing || !range) return;
-          this.isTimeSyncing = true;
-          target.timeScale().setVisibleLogicalRange(range);
-          requestAnimationFrame(() => {
-            this.isTimeSyncing = false;
-          });
-        });
-      };
-      syncRange(this.mainChart, this.subChart1);
-      syncRange(this.subChart1, this.mainChart);
+      // 主图 → 副图
+      this.mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+        if (!range) return;
+        if (this._isSelfEcho(this._suppress.main, range)) return;
+        this.applyRange(this.subChart1, range, 'sub');
+      });
+
+      // 副图 → 主图
+      this.subChart1.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+        if (!range) return;
+        if (this._isSelfEcho(this._suppress.sub, range)) return;
+        this.applyRange(this.mainChart, range, 'main');
+      });
     },
 
     setupCrosshair() {
@@ -299,14 +289,12 @@
             }
 
             if (time && this.candleCloseMap.has(time)) {
-              MarketController.replayAllIndicators(time, formatAxisDate(time));
               this.updateSubChartLegend(time);
             } else if (!time) {
               const candles = this.rawData?.candles;
               if (candles?.length) {
                 this.updateSubChartLegend(candles[candles.length - 1].time);
               }
-              MarketController.restoreLiveIndicators();
             }
           } catch (e) {
             console.warn('Crosshair sync error:', e);
@@ -328,7 +316,6 @@
           if (candles?.length) {
             this.updateSubChartLegend(candles[candles.length - 1].time);
           }
-          MarketController.restoreLiveIndicators();
         });
       });
     },
@@ -358,10 +345,15 @@
       this.renderSubIndicators(data.indicators);
 
       this.mainChart.timeScale().fitContent();
-      const range = this.mainChart.timeScale().getVisibleLogicalRange();
-      if (range && this.subChart1) {
-        this.subChart1.timeScale().setVisibleLogicalRange(range);
-      }
+      // fitContent 的区间要等一帧才稳定。同步读 getVisibleLogicalRange() 拿到的可能是
+      // 尚未收敛的脏值，直接喂给副图会让两图错位（表现就是「上下不对称」）。
+      // ⚠ 必须走 applyRange（带 _suppress 登记），不能裸调 setVisibleLogicalRange：
+      // 否则这次写入会触发副图回调、又反向写回主图，防回环在最关键的路径上失效。
+      requestAnimationFrame(() => {
+        if (!this.mainChart || !this.subChart1) return;
+        const range = this.mainChart.timeScale().getVisibleLogicalRange();
+        this.applyRange(this.subChart1, range, 'sub');
+      });
 
       this.refreshMarkers();
     },
@@ -392,23 +384,6 @@
       if (layer.EMA !== false) {
         addLine('ema_fast', indicators.ema_fast, '#ffb74d');
         addLine('ema_slow', indicators.ema_slow, '#e040fb');
-      }
-
-      const dashedStyle = LightweightCharts.LineStyle?.Dashed ?? 2;
-      const dottedStyle = LightweightCharts.LineStyle?.Dotted ?? 1;
-      if (layer.Donchian !== false) {
-        addLine('donchian_upper', indicators.donchian_upper, '#2dd4bf', {
-          lineWidth: 1.5,
-          lineStyle: dashedStyle,
-        });
-        addLine('donchian_mid', indicators.donchian_mid, 'rgba(148, 163, 184, 0.65)', {
-          lineWidth: 1,
-          lineStyle: dottedStyle,
-        });
-        addLine('donchian_lower', indicators.donchian_lower, '#fb7185', {
-          lineWidth: 1.5,
-          lineStyle: dashedStyle,
-        });
       }
     },
 
@@ -474,6 +449,40 @@
         this.sub1SeriesMap.macd_hist = hist;
       }
 
+      // ── TD9 计数进程曲线 (买 1~9 / 卖 1~9) ──
+      // 计数是 0~9 的整数阶梯，与 RSI(0~100) 量纲不同，必须独立价格轴，
+      // 否则会被 RSI 的 0~100 自动缩放压成贴地的一条直线。
+      if (layer.td9_count !== false && indicators
+        && indicators.td9_buy_count && indicators.td9_buy_count.length) {
+        const stepType = LightweightCharts.LineType?.WithSteps ?? 1;
+        const addCountLine = (key, data, color) => {
+          if (!data || !data.length) return;
+          const s = this.subChart1.addLineSeries({
+            priceScaleId: 'td9_count_scale',
+            color,
+            lineWidth: 1,
+            lineType: stepType,
+            visible: true,
+            lastValueVisible: false,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+            priceFormat: { type: 'price', precision: 0, minMove: 1 },
+            autoscaleInfoProvider: () => ({
+              priceRange: { minValue: 0, maxValue: 9.5 },
+            }),
+          });
+          s.setData(data);
+          this.sub1SeriesMap[key] = s;
+        };
+        this.subChart1.priceScale('td9_count_scale').applyOptions({
+          visible: false,
+          autoScale: true,
+          scaleMargins: { top: 0.05, bottom: 0.05 },
+        });
+        addCountLine('td9_buy_count', indicators.td9_buy_count, 'rgba(168, 85, 247, 0.85)');
+        addCountLine('td9_sell_count', indicators.td9_sell_count, 'rgba(245, 158, 11, 0.85)');
+      }
+
       Object.entries(App.state.activeFactors).forEach(([factorKey, isActive]) => {
         if (isActive) this._createFactorSeries(factorKey);
       });
@@ -492,8 +501,6 @@
       const layer = App.state.layerVisible;
       const markers = [
         ...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : []),
-        ...(layer.RSIDiv !== false && inds?.rsi_div_markers ? inds.rsi_div_markers : []),
-        ...(layer.Donchian !== false && inds?.donchian_markers ? inds.donchian_markers : []),
       ].sort((a, b) => Number(a.time) - Number(b.time));
       this.candleSeries.setMarkers(markers);
     },
@@ -504,16 +511,13 @@
       const chip = document.getElementById('chip_' + key);
       if (chip) chip.classList.toggle('active', layer[key]);
 
-      if (key === 'TD9' || key === 'RSIDiv') {
+      if (key === 'TD9') {
         this.refreshMarkers();
         return;
       }
 
       if (this.rawData && this.rawData.indicators) {
         this.renderMainLines(this.rawData.indicators);
-      }
-      if (key === 'Donchian') {
-        this.refreshMarkers();
       }
     },
 
@@ -539,6 +543,11 @@
         if (this.sub1SeriesMap.rsi) {
           this.sub1SeriesMap.rsi.applyOptions({ visible: vis, lastValueVisible: vis });
         }
+      } else if (key === 'td9_count') {
+        const vis = layer.td9_count !== false;
+        ['td9_buy_count', 'td9_sell_count'].forEach((k) => {
+          if (this.sub1SeriesMap[k]) this.sub1SeriesMap[k].applyOptions({ visible: vis });
+        });
       }
       this.updateSubChartLegend(this.lastHoverTime);
     },
@@ -664,6 +673,23 @@
         }
       }
 
+      if (layer.td9_count !== false && ctx) {
+        const buyN = Number(ctx.td9_buy_setup) || 0;
+        const sellN = Number(ctx.td9_sell_setup) || 0;
+        const perfectBuy = !!ctx.td9_perfect_buy;
+        const perfectSell = !!ctx.td9_perfect_sell;
+        let td9Txt = '无计数 ⚪';
+        let td9Col = '#8492a6';
+        if (buyN > 0) {
+          td9Txt = `${perfectBuy ? '完美' : ''}买 ${buyN}${buyN === 9 ? ' ★' : ''} 🟢`;
+          td9Col = '#a855f7';
+        } else if (sellN > 0) {
+          td9Txt = `${perfectSell ? '完美' : ''}卖 ${sellN}${sellN === 9 ? ' ★' : ''} 🔴`;
+          td9Col = '#f59e0b';
+        }
+        items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${td9Col};"></span><span class="sub-leg-lbl">TD9:</span><span class="sub-leg-val font-mono" style="color:${td9Col};">${td9Txt}</span></span>`);
+      }
+
       Object.entries(App.state.activeFactors).forEach(([k, isActive]) => {
         if (!isActive) return;
         const meta = ALPHA_SUB_FACTORS[k];
@@ -681,11 +707,26 @@
       const subEl = document.getElementById('tv_sub1');
       // 宽高都要 > 0 才重排：容器被折叠/隐藏时 applyOptions(0) 会让图表彻底塌掉，
       // 而不会在下次显示时自动恢复。
+      let resized = false;
       if (this.mainChart && mainEl && mainEl.clientWidth > 0 && mainEl.clientHeight > 0) {
         this.mainChart.applyOptions({ width: mainEl.clientWidth, height: mainEl.clientHeight });
+        resized = true;
       }
       if (this.subChart1 && subEl && subEl.clientWidth > 0 && subEl.clientHeight > 0) {
         this.subChart1.applyOptions({ width: subEl.clientWidth, height: subEl.clientHeight });
+        resized = true;
+      }
+
+      // 尺寸变了就重新对齐一次两图。
+      // `lockVisibleTimeRangeOnResize` 默认 false，applyOptions 改宽高会改变可见跨度；
+      // 两张图各自独立重算（右轴最小宽度 78 + 容器宽度，哪怕只差 1px 就会算出不同区间）。
+      // 之前没有任何兜底，靠「两容器都是 width:100%」恰好一致才没露馅，属于巧合性正确。
+      if (resized) {
+        requestAnimationFrame(() => {
+          if (!this.mainChart || !this.subChart1) return;
+          const range = this.mainChart.timeScale().getVisibleLogicalRange();
+          this.applyRange(this.subChart1, range, 'sub');
+        });
       }
     },
 
@@ -738,7 +779,7 @@
   };
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PART 4: 行情列表、右侧指标雷达与因子说明浮窗控制器
+  // PART 4: 行情列表控制器
   // ═══════════════════════════════════════════════════════════════════════════
 
   const MarketController = {
@@ -746,23 +787,10 @@
     watchlistPollingTimer: null,
     _isScanning: false,
     signalMap: {},
-    domCached: false,
-    dom: null,
-    indicatorContexts: {},
-    lastLiveSnapshot: null,
-    lastLiveValuation: null,
-    isReplaying: false,
-    lastReplayedTime: null,
 
     async init() {
       await this.loadWatchlistQuotes();
       this.startWatchlistPolling();
-    },
-
-    getSymbolMeta(symbol) {
-      if (!symbol) return null;
-      const clean = symbol.trim().toUpperCase();
-      return this.watchlistItems.find((i) => i.code && i.code.toUpperCase() === clean) || null;
     },
 
     async loadWatchlistQuotes() {
@@ -796,10 +824,12 @@
         const priceText = formatPrice(num(item.price));
         const fmtChg = fmtPctDirect(chgVal);
         const displayName = item.name || symStr;
-        const prevChgVal = toNumOrNaN(item.prev_close_change_pct);
-        const pillTip = !isNaN(prevChgVal)
-          ? `日内实体走势 (基准今开): ${fmtChg}&#10;相对昨收实际涨跌: ${fmtPctDirect(prevChgVal)}`
-          : `日内实体走势 (基准今开): ${fmtChg}`;
+
+        // 主展示为「相对昨收实际涨跌」；tooltip 额外给出「基准今开的日内实体走势」作补充。
+        const openChgVal = item.open_change_pct;
+        const hasOpenChg = openChgVal !== null && openChgVal !== undefined && !isNaN(Number(openChgVal));
+        const pillTip = `相对昨收实际涨跌: ${fmtChg}`
+          + (hasOpenChg ? `&#10;日内实体走势 (基准今开): ${fmtPctDirect(Number(openChgVal))}` : '');
 
         let extraTag = '';
         if (item.premium_pct !== null && item.premium_pct !== undefined) {
@@ -807,7 +837,7 @@
           if (!isNaN(prem) && Math.abs(prem) >= 0.05) {
             extraTag = `<span class="card-tag ${premiumClass(prem)}">${fmtPctDirect(prem)}溢</span>`;
           }
-        } else if (isValidNum(item.pe_ttm) && num(item.pe_ttm) > 0) {
+        } else if (Number.isFinite(Number(item.pe_ttm)) && Number(item.pe_ttm) > 0) {
           extraTag = `<span class="card-tag c-cyan">PE ${fmtV(item.pe_ttm, 1)}</span>`;
         }
 
@@ -879,319 +909,11 @@
         if (seq !== this._klineSeq || sym !== App.state.symbol) return;
 
         ChartController.render(data);
-        this.indicatorContexts = data.indicator_contexts || {};
-        this.lastLiveSnapshot = data.indicator_snapshot;
-        this.lastLiveValuation = data.valuation || null;
-        this.isReplaying = false;
-        this.lastReplayedTime = null;
-        this.renderIndicators(data.indicator_snapshot, data.valuation || null);
       } catch (e) {
         console.error('获取 K 线渲染异常:', e);
       }
     },
     _klineSeq: 0,
-
-    initIndicatorDom() {
-      if (this.domCached) return;
-      const body = document.getElementById('indicatorsBody');
-      if (!body) return;
-      this.dom = {
-        emptyTip: document.getElementById('indEmptyTip'),
-        inds: Object.fromEntries(
-          [...body.querySelectorAll('[data-ind]')].map((el) => [el.dataset.ind, el])
-        ),
-        sym: document.getElementById('indSymbol'),
-        modeBadge: document.getElementById('indModeBadge'),
-        rowValuation: document.getElementById('rowOverviewValuation'),
-        colValPe: document.getElementById('colValPe'),
-        colValPb: document.getElementById('colValPb'),
-        colValIopv: document.getElementById('colValIopv'),
-        colValPremium: document.getElementById('colValPremium'),
-        emaBadge: document.getElementById('emaBadge'),
-        donchianBadge: document.getElementById('donchianBadge'),
-      };
-      this.domCached = true;
-    },
-
-    setVal(key, text, colorClass = null) {
-      const el = this.dom?.inds[key];
-      if (!el) return;
-      el.textContent = text ?? '--';
-      if (colorClass !== null) {
-        el.className = `ind-val font-mono ${colorClass}`;
-      }
-    },
-
-    _renderValCell(colEl, valKey, hasVal, text, colorClass) {
-      if (!colEl) return;
-      colEl.hidden = !hasVal;
-      if (hasVal) {
-        this.setVal(valKey, text, colorClass);
-      } else {
-        this.setVal(valKey, '--');
-      }
-    },
-
-    updateValuation(val) {
-      this.initIndicatorDom();
-      const row = this.dom?.rowValuation;
-      if (!row) return;
-
-      const hasIopv = Boolean(val && isValidNum(val.iopv));
-      const hasPremium = Boolean(val && isValidNum(val.premium_pct));
-      const hasPe = Boolean(val && isValidNum(val.pe_ttm));
-      const hasPb = Boolean(val && isValidNum(val.pb));
-
-      this._renderValCell(
-        this.dom.colValIopv, 'val_iopv', hasIopv,
-        hasIopv ? fmtNum(val.iopv, 4) : '', 'c-cyan fw-bold'
-      );
-
-      let premText = '';
-      let premCls = '';
-      if (hasPremium) {
-        const prem = num(val.premium_pct);
-        const tone = premiumTone(prem);
-        premText = `${fmtPctDirect(prem)}${tone.tag}`;
-        premCls = `fw-heavy ${tone.cls}`;
-      }
-      this._renderValCell(this.dom.colValPremium, 'val_premium', hasPremium, premText, premCls);
-
-      this._renderValCell(
-        this.dom.colValPe, 'val_pe', hasPe,
-        hasPe ? fmtV(val.pe_ttm, 2) : '', 'c-cyan fw-bold'
-      );
-
-      this._renderValCell(
-        this.dom.colValPb, 'val_pb', hasPb,
-        hasPb ? fmtV(val.pb, 2) : '', 'c-purple fw-bold'
-      );
-
-      row.hidden = !(hasIopv || hasPremium || hasPe || hasPb);
-    },
-
-    // 取同一标的上一根 K 线的指标上下文（用于环比类标识，如 GK-Vol 的升降）。
-    // 依赖 rawData.candles 的时间序列顺序；找不到上一根时返回 null，调用方需兜底。
-    getPrevContext(ctx) {
-      if (!ctx || !this.rawData?.candles?.length) return null;
-      const curTime = Number(ctx.timestamp);
-      if (!Number.isFinite(curTime)) return null;
-      const candles = this.rawData.candles;
-      let idx = -1;
-      for (let i = candles.length - 1; i >= 0; i--) {
-        if (Number(candles[i].time) === curTime) { idx = i; break; }
-      }
-      if (idx <= 0) return null;
-      return this.indicatorContextsMap.get(Number(candles[idx - 1].time)) || null;
-    },
-
-    renderIndicators(snapshot, valuation, isReplay = false, timeStr = '') {
-      this.initIndicatorDom();
-      if (!this.dom) return;
-
-      const ctx = snapshot || null;
-      if (!isReplay) {
-        this.lastLiveSnapshot = snapshot;
-        this.lastLiveValuation = valuation;
-      }
-
-      if (!ctx) {
-        if (this.dom.emptyTip) this.dom.emptyTip.hidden = false;
-        return;
-      }
-      if (this.dom.emptyTip) this.dom.emptyTip.hidden = true;
-
-      const sym = App.state.symbol || '--';
-
-      const closedPrice = ctx.prev_close || ctx.close;
-      const latestPrice = ctx.close;
-      let chgPct = (latestPrice !== null && closedPrice !== null && Number(closedPrice) > 0)
-        ? ((Number(latestPrice) - Number(closedPrice)) / Number(closedPrice)) * 100
-        : (ctx.change_pct !== undefined && ctx.change_pct !== null && !isNaN(ctx.change_pct) ? Number(ctx.change_pct) : null);
-
-      const qItem = (!isReplay && this.watchlistItems)
-        ? this.watchlistItems.find((i) => i.code === sym)
-        : null;
-      if (qItem && !isNaN(toNumOrNaN(qItem.prev_close_change_pct))) {
-        chgPct = toNumOrNaN(qItem.prev_close_change_pct);
-      }
-
-      const chgPos = chgPct !== null && !isNaN(chgPct) && chgPct >= 0;
-      const chgStr = (chgPct !== null && !isNaN(chgPct)) ? fmtPctDirect(chgPct) : '--';
-
-      if (this.dom.sym) this.dom.sym.textContent = sym;
-      this.setVal('chg_pct', chgStr, chgPos ? 'pos-text' : 'neg-text');
-      if (this.dom.modeBadge) {
-        this.dom.modeBadge.textContent = isReplay ? `⏳ 时序回放 (${timeStr || ctx.time_str || ''})` : '⚡ 实时指标';
-        this.dom.modeBadge.className = `ind-card-badge ${isReplay ? 'is-replay' : 'bull'}`;
-      }
-
-      this.updateValuation(valuation !== undefined ? valuation : this.getSymbolMeta(sym));
-
-      // ── Alpha 因子：右侧红绿 emoji 标识 ──
-      // GK-Vol 是波动率量值（恒为正，无涨跌方向），故用环比上一根的升降作标识；
-      // CMF / Bias-144 有正负号，直接用零轴上下作标识。
-      const gkVal = (ctx.garman_klass_vol_14 !== undefined && ctx.garman_klass_vol_14 !== null && !isNaN(ctx.garman_klass_vol_14))
-        ? Number(ctx.garman_klass_vol_14) : null;
-      const prevCtx = this.getPrevContext(ctx);
-      const prevGk = prevCtx && prevCtx.garman_klass_vol_14 !== undefined && prevCtx.garman_klass_vol_14 !== null && !isNaN(prevCtx.garman_klass_vol_14)
-        ? Number(prevCtx.garman_klass_vol_14) : null;
-      if (gkVal !== null && prevGk !== null) {
-        const gkUp = gkVal >= prevGk;
-        this.setVal('gk_vol_14', `${fmtNum(gkVal, 4)} ${gkUp ? '🟢' : '🔴'}`, gkUp ? 'pos-text' : 'neg-text');
-      } else {
-        this.setVal('gk_vol_14', fmtNum(gkVal, 4));
-      }
-
-      const cmfVal = (ctx.cmf_40 !== undefined && ctx.cmf_40 !== null && !isNaN(ctx.cmf_40)) ? Number(ctx.cmf_40) : null;
-      if (cmfVal !== null) {
-        const cmfPos = cmfVal >= 0;
-        this.setVal('cmf_40', `${fmtNum(cmfVal, 4)} ${cmfPos ? '🟢' : '🔴'}`, cmfPos ? 'pos-text' : 'neg-text');
-      } else {
-        this.setVal('cmf_40', '--');
-      }
-
-      const biasVal = (ctx.spread_ema_144 !== undefined && ctx.spread_ema_144 !== null && !isNaN(ctx.spread_ema_144))
-        ? Number(ctx.spread_ema_144) : null;
-      if (biasVal !== null) {
-        const biasPos = biasVal >= 0;
-        this.setVal('spread_ema_144', `${fmtPct(biasVal)} ${biasPos ? '🟢' : '🔴'}`, biasPos ? 'pos-text' : 'neg-text');
-      } else {
-        this.setVal('spread_ema_144', '--');
-      }
-
-      const isEmaBull = (ctx.ema_fast && ctx.ema_slow && ctx.ema_fast >= ctx.ema_slow);
-      if (this.dom.emaBadge) {
-        this.dom.emaBadge.textContent = isEmaBull ? '多头排列' : '空头排列';
-        this.dom.emaBadge.className = `ind-card-badge ${isEmaBull ? 'bull' : 'bear'}`;
-      }
-      const fastVal = (ctx.ema_fast !== undefined && ctx.ema_fast !== null) ? Number(ctx.ema_fast) : null;
-      const slowVal = (ctx.ema_slow !== undefined && ctx.ema_slow !== null) ? Number(ctx.ema_slow) : null;
-      let emaText = '--', emaEmoji = '', isEmaHigher = false;
-      if (fastVal !== null && slowVal !== null && slowVal > 0) {
-        const emaChgPct = ((fastVal - slowVal) / slowVal) * 100;
-        isEmaHigher = emaChgPct >= 0;
-        emaText = isEmaHigher ? `上涨 ${fmtNum(Math.abs(emaChgPct), 2)}%` : `下跌 ${fmtNum(Math.abs(emaChgPct), 2)}%`;
-        emaEmoji = isEmaHigher ? '🟢' : '🔴';
-      }
-
-      this.setVal('ema_20_60', `${fmtV(fastVal)} / ${fmtV(slowVal)}`);
-      this.setVal('ema_change', emaText !== '--' ? `(${emaText} ${emaEmoji})` : '--', isEmaHigher ? 'pos-text' : 'neg-text');
-
-      const v5 = ctx.vol5 !== undefined && ctx.vol5 !== null ? Number(ctx.vol5) : null;
-      const v60 = ctx.vol60 !== undefined && ctx.vol60 !== null ? Number(ctx.vol60) : null;
-      let volText = '--', volEmoji = '', isVolAmp = false;
-      if (v5 !== null && v60 !== null && v60 > 0) {
-        const volChgPct = ((v5 - v60) / v60) * 100;
-        isVolAmp = volChgPct >= 0;
-        volText = isVolAmp ? `放量 ${fmtNum(Math.abs(volChgPct), 1)}%` : `缩量 ${fmtNum(Math.abs(volChgPct), 1)}%`;
-        volEmoji = isVolAmp ? '🟢' : '🔴';
-      }
-      this.setVal('vol_5_60', `${fmtVol(v5)} / ${fmtVol(v60)}`);
-      this.setVal('vol_change', volText !== '--' ? `(${volText} ${volEmoji})` : '--', isVolAmp ? 'pos-text' : 'neg-text');
-
-      const buy9 = ctx.td9_buy_setup || 0;
-      const sell9 = ctx.td9_sell_setup || 0;
-      const perfectBuy = !!ctx.td9_perfect_buy;
-      const perfectSell = !!ctx.td9_perfect_sell;
-      const td9Tag = perfectBuy ? `完美买 ${buy9} ★🟢` : (perfectSell ? `完美卖 ${sell9} ★🔴` : (buy9 > 0 ? `买 ${buy9} 🟢` : (sell9 > 0 ? `卖 ${sell9} 🔴` : '无计数 ⚪')));
-      this.setVal('td9', td9Tag);
-
-      const rsiVal = (ctx.rsi !== undefined && ctx.rsi !== null && !isNaN(ctx.rsi)) ? Number(ctx.rsi) : null;
-      const rsiDiv = ctx.rsi_divergence;
-      let rsiBadge = '--';
-      if (rsiDiv === 1) {
-        rsiBadge = '底背离 🚀';
-      } else if (rsiDiv === -1) {
-        rsiBadge = '顶背离 ⚠️';
-      } else if (rsiVal !== null) {
-        rsiBadge = (rsiVal >= 70 ? '超买 🔴' : (rsiVal <= 30 ? '超卖 🟢' : (rsiVal >= 50 ? '偏强 🟢' : '偏弱 🔴')));
-      }
-      this.setVal('rsi', rsiVal !== null ? fmtV(rsiVal, 1) : '--');
-      this.setVal('rsi_badge', `(${rsiBadge})`);
-
-      const histVal = (ctx.macd_hist !== undefined && ctx.macd_hist !== null && !isNaN(ctx.macd_hist)) ? Number(ctx.macd_hist) : null;
-      const prevHist = (ctx.prev_macd_hist !== undefined && ctx.prev_macd_hist !== null && !isNaN(ctx.prev_macd_hist)) ? Number(ctx.prev_macd_hist) : null;
-      if (histVal !== null && prevHist !== null) {
-        const slopeVal = histVal - prevHist;
-        const slopeObj = fmtHistSlope(slopeVal);
-        this.setVal('macd_hist_slope', `${slopeObj.t} ${slopeObj.pos ? '🟢' : '🔴'}`, slopeObj.pos ? 'pos-text' : 'neg-text');
-      } else {
-        this.setVal('macd_hist_slope', '--');
-      }
-
-      const dcUpper = isValidNum(ctx.donchian_upper_55) ? Number(ctx.donchian_upper_55) : null;
-      const dcLower = isValidNum(ctx.donchian_lower_20) ? Number(ctx.donchian_lower_20) : null;
-      const dcPos = isValidNum(ctx.donchian_pos) ? Number(ctx.donchian_pos) : null;
-      const dcSig = Number(ctx.donchian_signal) || 0;
-
-      let dcOvText = '预热不足';
-      let dcOvCls = 'c-muted';
-      let dcBadgeText = '通道预热';
-      let dcBadgeCls = 'neutral';
-      let dcSigText = '(通道内)';
-      let dcSigCls = 'c-muted';
-
-      if (dcSig === 1) {
-        dcOvText = '突破55上轨 🚀';
-        dcOvCls = 'pos-text';
-        dcBadgeText = '突破上轨 🚀';
-        dcBadgeCls = 'bull';
-        dcSigText = '(突破55入 D 🚀)';
-        dcSigCls = 'pos-text';
-      } else if (dcSig === -1) {
-        dcOvText = '跌破20下轨 ⚠️';
-        dcOvCls = 'neg-text';
-        dcBadgeText = '跌破下轨 ⚠️';
-        dcBadgeCls = 'bear';
-        dcSigText = '(跌破20出 D ⚠️)';
-        dcSigCls = 'neg-text';
-      } else if (dcPos !== null) {
-        dcOvText = `通道内 ${(dcPos * 100).toFixed(0)}%`;
-        dcOvCls = 'c-cyan';
-        dcBadgeText = '通道内运行';
-        dcBadgeCls = 'neutral';
-        dcSigText = '(通道内运行)';
-        dcSigCls = 'c-muted';
-      }
-
-      this.setVal('donchian_ov', dcOvText, dcOvCls);
-      if (this.dom.donchianBadge) {
-        this.dom.donchianBadge.textContent = dcBadgeText;
-        this.dom.donchianBadge.className = `ind-card-badge ${dcBadgeCls}`;
-      }
-
-      const dcBandsText = (dcUpper !== null || dcLower !== null)
-        ? `${dcUpper !== null ? formatPrice(dcUpper) : '--'} / ${dcLower !== null ? formatPrice(dcLower) : '--'}`
-        : '--';
-      this.setVal('donchian_bands', dcBandsText);
-
-      const dcPosText = dcPos !== null ? `${(dcPos * 100).toFixed(1)}%` : '--';
-      const dcPosCls = dcSig === 1 ? 'pos-text' : (dcSig === -1 ? 'neg-text' : (dcPos !== null ? 'c-cyan' : 'c-muted'));
-      this.setVal('donchian_pos', dcPosText, dcPosCls);
-      this.setVal('donchian_sig', dcSigText, dcSigCls);
-    },
-
-    replayAllIndicators(time, timeStr = '') {
-      if (!time || !this.indicatorContexts) return;
-      if (this.lastReplayedTime === time) return;
-
-      const ctx = this.indicatorContexts[time] || this.indicatorContexts[String(time)];
-      if (!ctx) return;
-
-      this.lastReplayedTime = time;
-      this.isReplaying = true;
-      this.renderIndicators(ctx, this.lastLiveValuation, true, timeStr || ctx.time_str || '');
-    },
-
-    restoreLiveIndicators() {
-      if (!this.isReplaying) return;
-      this.isReplaying = false;
-      this.lastReplayedTime = null;
-      if (this.lastLiveSnapshot) {
-        this.renderIndicators(this.lastLiveSnapshot, this.lastLiveValuation, false, '');
-      }
-    },
 
     setDays(days) {
       const nextDays = Number(days) === 300 ? 300 : 90;
@@ -1235,164 +957,6 @@
     },
   };
 
-  // ── Alpha 因子与指标量化知识深度浮窗 ──────────────────────────────────────────
-  function setupFactorDetailTooltip() {
-    let factorTipEl = null;
-    let enterTimer = null;
-    let leaveTimer = null;
-
-    function hideFactorTooltip() {
-      if (enterTimer) {
-        clearTimeout(enterTimer);
-        enterTimer = null;
-      }
-      leaveTimer = setTimeout(() => {
-        if (factorTipEl) factorTipEl.style.display = 'none';
-      }, 120);
-    }
-
-    // 浮窗的可用边界：优先 app 窗口，其次 app 宿主，最后回退到视口
-    function getTooltipBounds(tip) {
-      const winEl = tip.closest('.app-window');
-      if (winEl) {
-        const r = winEl.getBoundingClientRect();
-        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-      }
-      const hostEl = tip.closest('.app-host');
-      if (hostEl) {
-        const r = hostEl.getBoundingClientRect();
-        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-      }
-      return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-    }
-
-    // position:fixed 的坐标原点取决于最近的「建立包含块的祖先」：
-    // .app-window 带 transform，会把 fixed 坐标系改写到窗口自身（最大化时 transform:none 又变回视口），
-    // 这里用一个零尺寸探针实测原点，保证 clamp 与窗口 rect 始终在同一坐标系。
-    function getFixedOrigin(mountEl) {
-      const probe = document.createElement('div');
-      probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;visibility:hidden;';
-      (mountEl || document.body).appendChild(probe);
-      const r = probe.getBoundingClientRect();
-      if (probe.parentNode) probe.parentNode.removeChild(probe);
-      return { x: r.left, y: r.top };
-    }
-
-    function getFactorTip() {
-      if (!factorTipEl) {
-        factorTipEl = document.createElement('div');
-        factorTipEl.id = 'factorDetailTooltip';
-        factorTipEl.className = 'alpha-factor-tooltip';
-        // 挂到本 app 自己的内容宿主上，跟随窗口（窗口化/最大化时不会脱离窗口边框）。
-        // 从本 app 的宿主容器往上找，避免多窗口时拿到别的 app 的 .app-host。
-        const anchorEl = document.getElementById('indicatorsBody');
-        const mountEl =
-          (anchorEl && anchorEl.closest('.app-host')) ||
-          document.querySelector('.app-host') ||
-          document.body;
-        mountEl.appendChild(factorTipEl);
-
-        factorTipEl.addEventListener('mouseenter', () => {
-          if (leaveTimer) {
-            clearTimeout(leaveTimer);
-            leaveTimer = null;
-          }
-        });
-        factorTipEl.addEventListener('mouseleave', hideFactorTooltip);
-      }
-      return factorTipEl;
-    }
-
-    function showFactorTooltip(targetEl, doc) {
-      if (!doc) return;
-      const tip = getFactorTip();
-      tip.innerHTML = `
-        <div class="ft-header">
-          <div class="ft-market-badge ${doc.marketType || 'universal'}">
-            ${doc.marketBadge}
-          </div>
-          <div class="ft-title">
-            <span>${doc.title}</span>
-            <span class="ft-title-code">${doc.code || ''}</span>
-          </div>
-        </div>
-        <div class="ft-body">
-          <div class="ft-row">
-            <div class="ft-lbl"><span class="ft-icon">📐</span>数据来源与公式</div>
-            <div class="ft-content ft-formula">${doc.source}</div>
-          </div>
-          <div class="ft-row">
-            <div class="ft-lbl"><span class="ft-icon">💡</span>数据介绍与原理</div>
-            <div class="ft-content">${doc.intro}</div>
-          </div>
-          <div class="ft-row">
-            <div class="ft-lbl"><span class="ft-icon">📊</span>数据分布与基准</div>
-            <div class="ft-content">${doc.distribution}</div>
-          </div>
-          <div class="ft-row">
-            <div class="ft-lbl"><span class="ft-icon">🎯</span>实战影响与研判</div>
-            <div class="ft-content">${doc.impact}</div>
-          </div>
-        </div>
-      `;
-
-      tip.style.display = 'block';
-
-      // 定位基准：用 app 窗口的 bounding rect 做 clamp，保证浮窗不越出窗口边框
-      const rect = targetEl.getBoundingClientRect();
-      const bounds = getTooltipBounds(tip);
-      const origin = getFixedOrigin(tip.parentNode);
-      const pad = 10;
-      const tipW = tip.offsetWidth || 350;
-      let left = rect.left - tipW - 12;
-      if (left < bounds.left + pad) {
-        left = Math.max(bounds.left + pad, rect.right + 12);
-        if (left + tipW > bounds.right - pad) {
-          left = bounds.right - tipW - pad;
-        }
-      }
-      left = Math.min(Math.max(left, bounds.left + pad), Math.max(bounds.left + pad, bounds.right - tipW - pad));
-
-      requestAnimationFrame(() => {
-        const tipH = tip.offsetHeight;
-        let top = rect.top + (rect.height / 2) - (tipH / 2);
-        if (top < bounds.top + pad) top = bounds.top + pad;
-        if (top + tipH > bounds.bottom - pad) {
-          top = Math.max(bounds.top + pad, bounds.bottom - tipH - pad);
-        }
-        // fixed 坐标减去实测原点，适配「窗口内部坐标系」与「视口坐标系」两种情况
-        tip.style.left = `${Math.round(left - origin.x)}px`;
-        tip.style.top = `${Math.round(top - origin.y)}px`;
-      });
-    }
-
-    const container = document.getElementById('indicatorsBody') || document.body;
-    container.addEventListener('mouseover', (e) => {
-      const target = e.target.closest('[data-factor-key]');
-      if (!target) return;
-      const factorKey = target.dataset.factorKey;
-      if (!factorKey) return;
-
-      if (leaveTimer) {
-        clearTimeout(leaveTimer);
-        leaveTimer = null;
-      }
-      if (enterTimer) clearTimeout(enterTimer);
-      enterTimer = setTimeout(() => {
-        const doc = FACTOR_DOCS[factorKey];
-        if (doc && target.matches(':hover')) {
-          showFactorTooltip(target, doc);
-        }
-      }, 90);
-    });
-
-    container.addEventListener('mouseout', (e) => {
-      if (e.target.closest('[data-factor-key]')) {
-        hideFactorTooltip();
-      }
-    });
-  }
-
   // ═══════════════════════════════════════════════════════════════════════════
   // PART 5: 应用全局状态与统一事件生命周期调度
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1406,14 +970,12 @@
       layerVisible: {
         EMA: true,
         TD9: true,
-        RSIDiv: true,
-        Donchian: true,
         MACD: true,
         RSI: true,
+        td9_count: true,
       },
       activeFactors: {
         garman_klass_vol_14: true,
-        cmf_40: true,
         spread_ema_144: true,
       },
     },
@@ -1431,14 +993,6 @@
     async switchSymbol(symbol) {
       if (!symbol) return;
       this.state.symbol = symbol;
-
-      const meta = MarketController.getSymbolMeta(symbol);
-      MarketController.lastLiveSnapshot = null;
-      MarketController.lastLiveValuation = null;
-      MarketController.indicatorContexts = {};
-      MarketController.isReplaying = false;
-      MarketController.lastReplayedTime = null;
-      MarketController.updateValuation(meta);
 
       MarketController.renderSidebarList();
       await MarketController.fetchKlineAndRender();
@@ -1492,13 +1046,16 @@
       this.setupEventDelegation();
       this.syncLayerButtonStates();
       this.syncDaysButtonStates();
-      setupFactorDetailTooltip();
 
       ChartController.init();
 
       window.addEventListener('resize', () => {
         this.triggerChartResize(60);
       });
+
+      if (window.__quantDataReady) {
+        try { await window.__quantDataReady; } catch (_) { /* 基线缺失时走原有的兜底/报错路径 */ }
+      }
 
       await MarketController.init();
       await this.switchSymbol(this.state.symbol);

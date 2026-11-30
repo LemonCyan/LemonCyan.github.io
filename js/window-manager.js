@@ -317,11 +317,23 @@
   const themeBtn = document.getElementById('btn-theme');
   const saved = localStorage.getItem('site-scheme');
   if (saved) document.body.dataset.scheme = saved;
+
+  // 按钮显示「点一下会变成什么」：暗色时显示太阳（点了就变亮），亮色时显示月亮。
+  // 图标和 body[data-scheme] 必须时刻一致，所以统一从这个函数出。
+  function syncThemeIcon() {
+    if (!themeBtn) return;
+    const dark = document.body.dataset.scheme === 'dark';
+    themeBtn.textContent = dark ? '☀️' : '🌙';
+    themeBtn.title = dark ? '切换到亮色主题' : '切换到暗色主题';
+  }
+  syncThemeIcon();
+
   if (themeBtn) {
     themeBtn.addEventListener('click', () => {
       const next = document.body.dataset.scheme === 'dark' ? 'light' : 'dark';
       document.body.dataset.scheme = next;
       localStorage.setItem('site-scheme', next);
+      syncThemeIcon();
     });
   }
 
