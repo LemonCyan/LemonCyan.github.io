@@ -103,6 +103,11 @@
       .catch(function () { host.innerHTML = '<p class="search-hint">目录加载失败</p>'; });
   }
 
+  // 窄屏时侧栏是 translateX(-101%) 的抽屉，元素在视口外，
+  // IntersectionObserver 永远不会认为它「可见」，目录就一直是「加载目录…」。
+  // 所以抽屉被打开时由 window-manager.js 派发这个事件，这里补一次加载。
+  document.addEventListener('sidebar:open', load);
+
   // 侧栏在视口内才加载
   if ('IntersectionObserver' in window) {
     var io = new IntersectionObserver(function (es) {

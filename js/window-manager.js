@@ -6,6 +6,13 @@
   let zTop = 10;
   let lastFocused = null;
 
+  // 窄屏（手机）判定：与 CSS 的 900px 断点保持一致。
+  // 手机上窗口一律整屏、没有拖拽缩放，红黄绿圆点也被 CSS 收起来了，
+  // 所以交互必须换一套「能点得到」的做法，见下面各处注释。
+  function isNarrow() {
+    return window.matchMedia('(max-width: 900px)').matches;
+  }
+
   function windows() {
     return Array.from(list.querySelectorAll('.app-window'));
   }
@@ -31,6 +38,17 @@
     win.classList.add('app-window--hidden');
     win.dataset.minimized = 'false';
     syncMaxState();
+  }
+
+  // 手机上关掉一个窗口后要能回到内容上：如果关掉的是浮层（搜索），
+  // 就把焦点还给仍然可见的那个窗口，而不是留一片空白。
+  function closeAppSmart(win) {
+    closeApp(win);
+    if (!isNarrow()) return;
+    const stillVisible = windows().filter(
+      (w) => !w.classList.contains('app-window--hidden') && w.dataset.minimized !== 'true'
+    );
+    if (stillVisible.length) focus(stillVisible[stillVisible.length - 1]);
   }
 
   function toggleExpand(win) {
@@ -85,6 +103,17 @@
         w.dataset.minimized !== 'true'
     );
     document.body.dataset.winMax = anyMax ? 'true' : 'false';
+    syncEmptyState();
+  }
+
+  // 窄屏上关掉最后一个窗口后，桌面会变成一片空白、没有任何入口
+  // （图标栏在手机上默认隐藏）。这里把「一个窗口都不剩」标到 body 上，
+  // 由 CSS 把图标栏作为启动器显示出来，用户不至于卡死在空白页。
+  function syncEmptyState() {
+    const anyVisible = windows().some(
+      (w) => !w.classList.contains('app-window--hidden') && w.dataset.minimized !== 'true'
+    );
+    document.body.dataset.winEmpty = anyVisible ? 'false' : 'true';
   }
 
   // 关键：win.style.left/top 的参照是最近的定位祖先 .window-list 的 padding box，
@@ -132,6 +161,7 @@
   }
 
   function startDrag(win, ev) {
+    if (isNarrow()) return; // 手机上窗口就是整屏，没有可拖的余地
     if (win.dataset.expanded === 'true') return;
     if (ev.button !== 0) return;
     if (ev.target.closest('button')) return;
@@ -199,6 +229,7 @@
   }
 
   function startResize(win, dir, ev) {
+    if (isNarrow()) return; // 手机上窗口就是整屏，没有可缩的余地
     if (win.dataset.expanded === 'true') return;
     if (ev.button !== 0) return;
     ev.stopPropagation();
@@ -270,6 +301,16 @@
 
     const close = win.querySelector('.wdot-close');
     if (close) close.addEventListener('click', (ev) => { ev.stopPropagation(); closeApp(win); });
+
+    // 窄屏专用关闭按钮（红黄绿圆点在手机上被 CSS 隐藏了）。
+    // 用 click 而不是 pointerdown：要兼容键盘 / 辅助技术触发。
+    const closeTouch = win.querySelector('.wbtn-close-touch');
+    if (closeTouch) {
+      closeTouch.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeAppSmart(win);
+      });
+    }
 
     const min = win.querySelector('.wdot-min');
     if (min) min.addEventListener('click', (ev) => { ev.stopPropagation(); win.dataset.minimized = 'true'; syncMaxState(); });
@@ -371,6 +412,10 @@
     });
   }
 
+  // 阅读窗口的视图容器与顶栏目录按钮，搜索与抽屉逻辑都要用，先取好
+  const navBtn = document.getElementById('btn-nav');
+  const readerView = document.querySelector('.reader-view');
+
   const sidebarSearch = document.getElementById('sidebar-search-input');
   if (sidebarSearch) {
     sidebarSearch.addEventListener('focus', () => {
@@ -380,7 +425,50 @@
         input.value = sidebarSearch.value;
         input.focus();
       }
+      // 搜索窗口盖上来之后抽屉要收起，否则关掉搜索又看到半开的抽屉
+      if (readerView && readerView.dataset.navOpen === 'true') setNavOpen(false);
     });
+  }
+
+  /* ---------- 窄屏目录抽屉 ----------
+     侧栏在 ≤1100px 变成 translateX(-101%) 的抽屉，由顶栏 ☰ 控制。
+     抽屉里的链接点了要自动收起，否则点完还盖在正文上。 */
+  function setNavOpen(open) {
+    if (!readerView) return;
+    readerView.dataset.navOpen = open ? 'true' : 'false';
+    if (navBtn) navBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // 抽屉是 transform 到屏幕外的，IntersectionObserver 看不见它，
+    // 所以目录树要在这里主动触发加载（见 tree.js 的 sidebar:open 监听）。
+    if (open) document.dispatchEvent(new CustomEvent('sidebar:open'));
+  }
+
+  if (navBtn && readerView) {
+    navBtn.addEventListener('click', () => {
+      setNavOpen(readerView.dataset.navOpen !== 'true');
+    });
+
+    // 点遮罩关闭（遮罩是 .reader-view::after，命中 .reader-view 本身）
+    readerView.addEventListener('click', (ev) => {
+      if (ev.target === readerView && readerView.dataset.navOpen === 'true') setNavOpen(false);
+    });
+
+    // 点了目录里的条目就收起抽屉
+    readerView.addEventListener('click', (ev) => {
+      if (ev.target.closest('.reader-sidebar a')) setNavOpen(false);
+    });
+
+    // 抽屉打开时 Esc 先收抽屉（捕获阶段，优先于搜索窗口那条 Esc 逻辑）
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && readerView.dataset.navOpen === 'true') {
+        ev.stopPropagation();
+        setNavOpen(false);
+      }
+    }, true);
+
+    // 转回宽屏时把抽屉状态清掉，否则桌面布局会残留一个「打开」标记
+    window.addEventListener('resize', () => {
+      if (!window.matchMedia('(max-width: 1100px)').matches) setNavOpen(false);
+    }, { passive: true });
   }
 
   // 键盘：/ 或 Ctrl+K 打开搜索（仅当页面存在搜索窗口）；Esc 关闭最上层搜索

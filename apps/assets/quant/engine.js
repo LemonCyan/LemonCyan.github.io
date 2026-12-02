@@ -24,8 +24,6 @@
   const TD9_SETUP_COUNT = 9;
   const TD9_LOOKBACK = 4;
 
-  const GK_VOL_PERIOD = 14;
-
   const EMA_TREND_144 = 144;
 
   function isFiniteNum(v) {
@@ -89,39 +87,6 @@
         }
       }
       out[i] = count >= minPeriods ? sum / count : NaN;
-    }
-    return out;
-  }
-
-  function rollingStd(arr, window, minPeriods = 2) {
-    const n = arr.length;
-    const out = new Float64Array(n);
-    const effMin = Math.max(1, minPeriods);
-    for (let i = 0; i < n; i++) {
-      const start = Math.max(0, i - window + 1);
-      let sum = 0.0;
-      let count = 0;
-      for (let j = start; j <= i; j++) {
-        const v = arr[j];
-        if (Number.isFinite(v)) {
-          sum += v;
-          count += 1;
-        }
-      }
-      if (count < effMin || count < 2) {
-        out[i] = NaN;
-        continue;
-      }
-      const mean = sum / count;
-      let sq = 0.0;
-      for (let j = start; j <= i; j++) {
-        const v = arr[j];
-        if (Number.isFinite(v)) {
-          const d = v - mean;
-          sq += d * d;
-        }
-      }
-      out[i] = Math.sqrt(sq / (count - 1));
     }
     return out;
   }
@@ -219,25 +184,8 @@
       }
     }
 
-    // 5. Alpha 因子 (GK-Vol / Bias-144)
-    // 5.1 Garman-Klass 极值微观波动率 (GKYZ)
-    const sqrtAnn = Math.sqrt(252);
-    const gkFactor = 2.0 * Math.log(2.0) - 1.0;
-    const gkyzInstant = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const cPrev = i > 0 ? close[i - 1] : open[0];
-      const ov = Math.log(open[i] / (cPrev + 1e-8));
-      const hl = Math.log(high[i] / (low[i] + 1e-8));
-      const co = Math.log(close[i] / (open[i] + 1e-8));
-      gkyzInstant[i] = ov * ov + 0.5 * hl * hl - gkFactor * co * co;
-    }
-    const gkyzRoll = rollingMean(gkyzInstant, GK_VOL_PERIOD, 3);
-    const gkyzVol14 = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      gkyzVol14[i] = (Number.isFinite(gkyzRoll[i]) ? Math.sqrt(Math.max(gkyzRoll[i], 0.0)) : 0.0) * sqrtAnn;
-    }
-
-    // 5.2 EMA144 长趋势偏离度 (Bias-144)
+    // 5. Alpha 因子 (Bias-144)
+    // 5.1 EMA144 长趋势偏离度 (Bias-144)
     const ema144 = ewmSpan(close, EMA_TREND_144);
     const spreadEma144 = new Float64Array(n);
     for (let i = 0; i < n; i++) {
@@ -271,7 +219,6 @@
         td9_perfect_sell: Boolean(td9PerfectSell[i]),
         prev_close: prevClose,
         prev_macd_hist: i >= 1 ? macdHist[i - 1] : null,
-        garman_klass_vol_14: gkyzVol14[i],
         spread_ema_144: spreadEma144[i],
       };
     }
@@ -441,15 +388,13 @@
   /**
    * 监控标的的唯一事实源。
    * `tencent` 是腾讯 fqkline 的代码，东财失败时用它兜底；填 null 表示腾讯不覆盖该标的
-   * （美股三个只有东财有，腾讯 fqkline 对它们的代码口径不同，不纳入本轮兜底）。
+   * （美股 ETF 只有东财有，腾讯 fqkline 对它们的代码口径不同，不纳入本轮兜底）。
    * `fetch/a-quant.mjs` 直接读这份表（Node 侧 require engine.js），不要再另抄一份。
    * 顺序即页面默认顺序，改这里时确保 code 与 secid 的后半段一致。
    */
   const ALL_ITEMS = [
-    // 美股 ETF（仅保留这三个）
-    { code: 'SPY',    secid: '107.SPY',   name: 'SPY 标普500',     assetType: 'us_etf', tencent: null },
+    // 美股 ETF（仅保留 TQQQ；SPY / SQQQ 已于 2026-12 按用户要求移除）
     { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
-    { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf', tencent: null },
     // A股指数与ETF
     // 北证50：腾讯只回 1 根日线，等于没有备用源，故填 null；
     // TENCENT_MIN_BARS 闸门是第二重保险，防止将来腾讯口径变化又把单根蜡烛画出来。
@@ -458,7 +403,6 @@
     { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf', tencent: 'sz159915' },
     { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf', tencent: 'sh513130' },
     { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf', tencent: 'sz159941' },
-    { code: '159612', secid: '0.159612',  name: '标普500ETF',       assetType: 'cn_etf', tencent: 'sz159612' },
     { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf', tencent: 'sh512800' },
     { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf', tencent: 'sh512010' },
     { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf', tencent: 'sh515220' },

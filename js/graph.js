@@ -2,6 +2,12 @@
 (function () {
   'use strict';
 
+  // 窄屏判定与 CSS 的 900px 断点保持一致。
+  // 手机上要让出触摸手势给页面滚动，见 setupCanvasGraph 里的 filter 注释。
+  function isNarrowScreen() {
+    return window.matchMedia('(max-width: 900px)').matches;
+  }
+
   // ---------- 1. 局部关系图谱 (文章页右侧栏 SVG 渲染) ----------
   function initLocalGraph() {
     var rawData = window.__GRAPH_DATA__;
@@ -28,6 +34,12 @@
 
     var zoom = d3.zoom()
       .scaleExtent([0.2, 4])
+      // 手机上的右侧栏本来就被收进抽屉，这张图主要给桌面看；
+      // 但窄屏偶尔可见时同样不能让 d3 拦掉触摸滚动。
+      .filter(function (event) {
+        if (isNarrowScreen() && event.type.indexOf('touch') === 0) return false;
+        return !event.ctrlKey || event.type === 'wheel';
+      })
       .on('zoom', function (event) {
         g.attr('transform', event.transform);
       });
@@ -65,6 +77,8 @@
         return 'graph-node graph-node--' + d.type;
       })
       .call(d3.drag()
+        // 触摸不接管，理由同 setupCanvasGraph
+        .filter(function (event) { return event.type !== 'touchstart'; })
         .on('start', function (event, d) {
           if (!event.active) simulation.alphaTarget(0.3).restart();
           d.fx = d.x; d.fy = d.y;
@@ -222,6 +236,14 @@
 
     var zoom = d3.zoom()
       .scaleExtent([0.08, 6])
+      // 手机上不让 d3 接管触摸：d3-zoom / d3-drag 都会在 touchstart 里
+      // preventDefault()，那等于关掉浏览器滚动。图谱在窄屏占掉首屏大半，
+      // 一旦被拦，页面看起来就是「卡死」。
+      // 缩放改用下面那几个 +/-/重置 按钮，滚动与整页缩放交回浏览器。
+      .filter(function (event) {
+        if (isNarrowScreen() && event.type.indexOf('touch') === 0) return false;
+        return !event.ctrlKey || event.type === 'wheel';
+      })
       .on('zoom', function (event) {
         transform = event.transform;
         draw();
@@ -239,6 +261,11 @@
 
     d3.select(canvasEl).call(d3.drag()
       .container(canvasEl)
+      // 触摸不交给拖拽：d3.drag 在 touchstart 里会调 preventDefault()，
+      // 那是浏览器滚动的开关 —— 一旦被拦，手指在图谱上划动整页就滚不动，
+      // 而手机首屏几乎全被这张图占着，用户会以为页面死了。
+      // 拖拽节点是桌面的锦上添花，手机上让位给「能正常滚动」。
+      .filter(function (event) { return event.type !== 'touchstart'; })
       .subject(function (event) {
         var p = transform.invert([event.x, event.y]);
         return sim.find(p[0], p[1], 15 / transform.k);
