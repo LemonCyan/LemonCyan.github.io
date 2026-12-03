@@ -424,6 +424,30 @@
     return Math.round(v * 100) / 100;
   }
 
+  /* 行情时间戳 f124（秒）→ 该笔报价所属的「交易日」YYYYMMDD。
+     空串表示接口没给（老数据源 / 停牌），调用方应回退到本地日期。
+
+     为什么必须用 f124 而不是日历日：
+       收盘价是「一个交易日一份」，但北京日历日和交易日的边界不重合——
+       A股 15:00 收盘后 f124 停在当日 15:00；美股要到北京**次日凌晨** 05:00 才收盘。
+       用本地日期做去重 key，同一个收盘价在跨过北京零点后会被当成新行情再发一次
+       （2026-12-03 05:44 那条「原油LOF +4.03%」就是这么重复出来的）。
+
+     为什么按资产类型分两种取法：
+       A股/港股/指数：+8h 后用 UTC 字段读，等价于北京墙钟日期，正确。
+       美股：直接用 UTC 日期。美股 16:00 ET 收盘落在 UTC 当日 20~21 点，
+             换成北京已是次日凌晨；若按北京日期取，同一根收盘会被拆成两天。 */
+  function tradeDateFromQuote(tsSec, assetType) {
+    const sec = Number(tsSec);
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+
+    const isUs = String(assetType || '').indexOf('us_') === 0;
+    const d = new Date(sec * 1000 + (isUs ? 0 : 8 * 3600 * 1000));
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return d.getUTCFullYear() + m + day;
+  }
+
   function parseDateUtcSec(dateStr) {
     const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(dateStr || '').trim());
     if (!m) return null;
@@ -601,7 +625,9 @@
 
       const task = (async () => {
         const secids = ALL_ITEMS.map((it) => it.secid).join(',');
-        const fields = 'f2,f3,f5,f12,f14,f15,f16,f17,f18,f23,f115,f441';
+        // f124 = 该标的最近一笔报价的时间戳（秒）。取它是为了拿到「这笔行情属于哪个交易日」，
+        // 通知去重必须按交易日而不是日历日，理由见 tradeDateFromQuote 的注释。
+        const fields = 'f2,f3,f5,f12,f14,f15,f16,f17,f18,f23,f115,f124,f441';
         const url = `${EM_ULIST_URL}?fltt=2&fields=${fields}&secids=${encodeURIComponent(secids)}`;
 
         const res = await fetch(url);
@@ -663,6 +689,11 @@
             high,
             low,
             volume,
+            /* 这笔行情所属的交易日 YYYYMMDD（由 f124 换算），拿不到时为 ''。
+               通知去重用它而不是本地日期：收盘后跨过北京零点，
+               f124 不变、日历日却变了，用日历日会把同一根收盘再发一次。 */
+            trade_date: tradeDateFromQuote(row?.f124, meta.assetType),
+            quote_time: toFinite(row?.f124),
             iopv: val?.iopv ?? null,
             premium_pct: val?.premium_pct ?? null,
             pe_ttm: val?.pe_ttm ?? null,

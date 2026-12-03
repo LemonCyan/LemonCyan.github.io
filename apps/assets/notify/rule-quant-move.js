@@ -51,14 +51,26 @@
     return n >= 100 ? n.toFixed(2) : n.toFixed(3);
   }
 
-  /* 今天日期 YYYYMMDD，用作去重维度。
-     不能用行情里的日期字段——那张表里没有统一的交易日字段，
-     而「同一天只提醒一次」用本地日期就够了。 */
+  /* 今天日期 YYYYMMDD —— 仅作为「行情没给交易日」时的兜底。 */
   function today() {
     var d = new Date();
     var m = d.getMonth() + 1;
     var day = d.getDate();
     return '' + d.getFullYear() + (m < 10 ? '0' + m : m) + (day < 10 ? '0' + day : day);
+  }
+
+  /* 去重维度用**行情自己的交易日**（engine.js 由 f124 换算的 trade_date），
+     拿不到才退回本地日历日。
+
+     为什么不能一直用日历日：收盘价是一个交易日一份，而北京日历日和交易日
+     的边界不重合——美股要等到北京次日凌晨才收盘。用日历日做 key，
+     同一根收盘跨过零点就会被当成新行情重发一次。
+     2026-12-03 05:44 那条「原油LOF +4.03%」正是这么重复出来的：
+     它与前一天 23:48 那条数值完全相同（现价 1.909、日内 1.880~1.916），
+     只因日期从 20261202 变成 20261203 就又发了一遍。 */
+  function tradeDate(item) {
+    var d = String((item && item.trade_date) || '');
+    return /^\d{8}$/.test(d) ? d : today();
   }
 
   /**
@@ -79,7 +91,6 @@
       .then(function (items) {
         if (!Array.isArray(items) || !items.length) return [];
 
-        var date = today();
         var jobs = [];
 
         items.forEach(function (it) {
@@ -91,6 +102,7 @@
           var code = String(it.code || '');
           if (!code) return;
           var up = pct > 0;
+          var date = tradeDate(it);
 
           var lines = [
             (it.name || code) + '（' + code + '）',

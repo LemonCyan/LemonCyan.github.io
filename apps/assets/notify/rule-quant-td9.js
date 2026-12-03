@@ -118,7 +118,12 @@
 
       hits.forEach(function (hit) {
         var perfect = hit.n === 9 && hit.perfect;
+        /* 标题带上数据日期：TD9 判定的是**日线收盘**，不是盘中实时值。
+            不带日期的话，半夜收到「TD9 卖出 4」无法判断是今天的还是补发的——
+            2026-12-03 05:44 那批就是这么让人以为出了新信号（其实是 12-02 收盘）。
+            正文里本来就有日期，但手机锁屏上只显示标题，所以标题必须自带。 */
         var title = 'TD9 ' + dirLabel(hit.dir) + ' ' + hit.n +
+          (dateStr ? ' · ' + dateStr : '') +
           (perfect ? ' · 完美' : '');
 
         var lines = [
