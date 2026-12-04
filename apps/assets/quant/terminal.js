@@ -792,13 +792,6 @@
         this.watchlistItems = await window.MarketClient.fetchWatchlistQuotes();
         this.renderSidebarList();
         this.fetchSignalsInBackground();
-
-        /* 涨跌幅提醒：与 TD9 分开跑。
-           fetchWatchlistQuotes 有 10 分钟缓存，这里不会额外发请求。
-           不 await：通知耗时不该拖慢行情刷新。 */
-        if (window.NtfyRules && window.NtfyRules.quantMove) {
-          window.NtfyRules.quantMove.run(window.MarketClient);
-        }
       } catch (e) {
         console.warn('Watchlist 行情更新异常:', e);
       }
@@ -950,15 +943,6 @@
         });
 
         this.renderSidebarList();
-
-        /* TD9 推送：4/7/9 三个点位各发一条。
-           放在 renderSidebarList 之后，先保证界面已经画出来——
-           通知是附带动作，绝不能挡住或拖慢首屏。
-           不 await：推送失败与耗时都不该影响行情刷新节奏。
-           run() 内部自己读 _klineCache，只处理已缓存的标的，不会再发网络请求。 */
-        if (window.NtfyRules && window.NtfyRules.quantTd9) {
-          window.NtfyRules.quantTd9.run(window.MarketClient);
-        }
       } catch (e) {
         console.debug('批量信号扫描异常:', e);
       } finally {

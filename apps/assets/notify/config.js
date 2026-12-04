@@ -1,5 +1,5 @@
 /* ==========================================================================
- * ntfy 连接配置 —— 前端与 GitHub Actions 共用的唯一事实源
+ * ntfy 连接配置 —— GitHub Actions 通知脚本（3.app/fetch/notify.mjs）的配置源
  *
  * 为什么要单独一个文件：
  *   之前 topic 存在浏览器的 localStorage 里，只有「这台机器的这个浏览器」知道。
@@ -7,17 +7,16 @@
  *   于是必须有一份**跟着仓库走**的配置，两端才能发到同一个 topic。
  *
  * 为什么可以直接明文写在这里：
- *   这个仓库是公开的，3.app 下的源码会被原样发布到 Pages。
- *   topic 名本身在前端就是可见的（能订阅就能读全部通知），
+ *   这个仓库是公开的，config.js 会被一并发布/可见。
+ *   能拿到 topic 就能订阅、读取全部通知，
  *   所以把它藏进 Secret 并不能提高安全性，只是让 Actions 多一步配置。
  *   真正的防护是：用 32 位随机串当 topic，别人猜不到。
  *
  *   如果你的通知内容敏感，改成走 GitHub Secret：
  *   在这个文件里把 topic 留空，Actions 用 env NTFY_TOPIC 覆盖即可
- *   （scripts/notify-actions.mjs 已支持该覆盖）。
+ *   （3.app/fetch/notify.mjs 已支持该覆盖）。
  *
  * 引入方式：
- *   浏览器  <script src="./assets/notify/config.js"></script>
  *   Node    require('./assets/notify/config.js')  → UMD，同 engine.js
  * ========================================================================== */
 (function (root, factory) {
