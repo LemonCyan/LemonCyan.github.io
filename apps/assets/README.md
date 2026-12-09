@@ -14,11 +14,11 @@
 | `i-md/` | `i-md.html` 专用：`i-md.css` + `marked.min.js` / `highlight.min.js` / `katex.min.*` |
 | `j-mermaid/` | `j-mermaid.html` 专用：`j-mermaid.css` |
 | `lib/` | 跨 app 第三方库：`mermaid.min.js`（i-md + j-mermaid 共用） |
-| `shared/` | 自研跨 app 模块：`num.js` / `stats.js` / `share.js` / `theme.js` |
+| `shared/` | 自研跨 app 模块：`num.js` / `share.js` / `theme.js` |
 
 ## 规则
 
 1. 新增 app 时，建同名资源目录：`x-foo.html` ↔ `assets/x-foo/`。
 2. **只被一个 app 用的东西放它自己的目录**；确实跨 app 复用的才放 `lib/`（第三方）或 `shared/`（自研）。
 3. `g-car/` 内部文件路径由 `car.js` 里的 `./assets/g-car/...` 前缀解析；改目录名时先改这两处再改 HTML。
-4. 构建时 `1.site/src/site/assets.js` 会整体复制本目录到 `dist/apps/assets/`，所以这里的子目录结构会原样出现在产物里。
+4. 构建时 `1.site/build.js` 会整体复制本目录到 `dist/apps/assets/`，所以这里的子目录结构会原样出现在产物里。
