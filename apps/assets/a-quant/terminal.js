@@ -1,15 +1,5 @@
-/**
- * LemonCyan Quant Terminal - 终端交互与渲染控制核心 (terminal.js)
- * 收拢工具函数、Alpha 因子配置与文档、TradingView 图表引擎、行情雷达控制及应用生命周期。
- */
-
 (function () {
   'use strict';
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PART 1: 内部格式化与判定工具函数
-  // ═══════════════════════════════════════════════════════════════════════════
-
   function formatPrice(val) {
     if (val === null || val === undefined || val === '') return '--';
     const n = Number(val);
@@ -19,37 +9,27 @@
     }
     return n.toFixed(Math.abs(n) >= 100 ? 2 : (Math.abs(n) >= 1 ? 3 : 4));
   }
-
   function escapeHtml(str) {
     return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   }
-
   function fmtV(v, p = 2) {
     return (v !== null && v !== undefined && !isNaN(v)) ? Number(v).toFixed(p) : '--';
   }
-
   function fmtPct(v, p = 2) {
     if (v === null || v === undefined || isNaN(v)) return '--';
     const n = Number(v) * 100;
     return `${n >= 0 ? '+' : ''}${n.toFixed(p)}%`;
   }
-
   function fmtPctDirect(v, p = 2) {
     if (v === null || v === undefined || isNaN(v)) return '--';
     const n = Number(v);
     return `${n > 0 ? '+' : ''}${n.toFixed(p)}%`;
   }
-
   function num(v) {
     const n = Number(v);
     return Number.isFinite(n) ? n : 0;
   }
-
-  function fmtNum(v, p = 4) {
-    return (v !== null && v !== undefined && !isNaN(v)) ? Number(v).toFixed(p) : '--';
-  }
-
-  function formatAxisDate(time) {
+function formatAxisDate(time) {
     if (time === null || time === undefined || time === '') return '--';
     let year, month, day;
     if (typeof time === 'number') {
@@ -87,17 +67,11 @@
     const yy = String(year).slice(-2);
     return `${yy}/${month}/${day}`;
   }
-
   function premiumClass(prem) {
     if (prem >= 5.0) return 'c-rose';
     if (prem >= 2.5) return 'c-amber';
     return prem < 0 ? 'c-emerald' : 'c-muted';
   }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PART 2: Alpha 因子副图配置
-  // ═══════════════════════════════════════════════════════════════════════════
-
   const ALPHA_SUB_FACTORS = {
     spread_ema_144: {
       name: 'Bias-144',
@@ -106,11 +80,6 @@
       fmt: (v) => fmtPct(v, 2),
     },
   };
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PART 3: TradingView Lightweight Charts 图表控制器
-  // ═══════════════════════════════════════════════════════════════════════════
-
   const ChartController = {
     mainChart: null,
     subChart1: null,
@@ -124,14 +93,11 @@
     rawData: null,
     lastHoverTime: null,
     isCrosshairSyncing: false,
-    /** 时间轴同步的自赋值抑制表：{ main: {from,to}|null, sub: {from,to}|null } */
     _suppress: { main: null, sub: null },
-
     init() {
       const mainContainer = document.getElementById('tv_chart');
       const subContainer = document.getElementById('tv_sub1');
       if (!mainContainer || !subContainer) return;
-
       const commonOptions = {
         layout: {
           background: { color: '#0b0e14' },
@@ -163,16 +129,12 @@
           borderColor: '#232b3b',
           timeVisible: false,
           secondsVisible: false,
-          // rightOffset 必须是 0：两张图各自保留 N 根空白时，主图 fitContent 得到
-          // [-6, 199]、副图同样的区间却因为初始化时机不同而错位，表现就是「上下不对称」。
-          // 归零后两图区间语义一致，同步逻辑才可靠。
           rightOffset: 0,
           barSpacing: 6,
           minBarSpacing: 0.5,
           tickMarkFormatter: (time) => formatAxisDate(time),
         },
       };
-
       this.mainChart = LightweightCharts.createChart(mainContainer, {
         ...commonOptions,
         rightPriceScale: {
@@ -181,7 +143,6 @@
           autoScale: true,
         },
       });
-
       this.candleSeries = this.mainChart.addCandlestickSeries({
         upColor: '#089981',
         downColor: '#f23645',
@@ -190,7 +151,6 @@
         wickUpColor: '#089981',
         wickDownColor: '#f23645',
       });
-
       this.subChart1 = LightweightCharts.createChart(subContainer, {
         ...commonOptions,
         rightPriceScale: {
@@ -198,7 +158,6 @@
           scaleMargins: { top: 0.1, bottom: 0.1 },
         },
       });
-
       this.sub1BaseSeries = this.subChart1.addLineSeries({
         color: 'rgba(0, 0, 0, 0)',
         lineWidth: 1,
@@ -207,61 +166,34 @@
         crosshairMarkerVisible: false,
         autoscaleInfoProvider: () => null,
       });
-
       this.setupTimeSync();
       this.setupCrosshair();
       this.setupResizeObserver();
     },
-
-    /**
-     * 双图时间轴双向同步。
-     *
-     * 防回环用「自赋值抑制」而不是简单布尔锁：
-     *   布尔锁在 rAF 里释放，但 LWC 的区间回调可能在 rAF 之后才触发，
-     *   那时锁已释放、又收到自己刚写进去的区间 → 再往回调 → 抖动。
-     * 这里改成：写入前记下目标图应有的区间，回调里发现收到的区间与它一致就忽略。
-     *
-     * ⚠ 这里**不做任何区间夹取**：两张图数据根数完全相同，原样同步即可。
-     * 夹取会让 to 被钉死在 max 上，导致「主图平移、副图缩放」。
-     */
     applyRange(target, range, key) {
       if (!target || !range) return;
       this._suppress[key] = { from: range.from, to: range.to };
       target.timeScale().setVisibleLogicalRange({ from: range.from, to: range.to });
       requestAnimationFrame(() => { this._suppress[key] = null; });
     },
-
-    /**
-     * 收到的区间是否就是「我们刚写进去的」。
-     *
-     * 容差不能用 1e-6：LWC 的 from/to 由「宽度 / barSpacing」推导，
-     * 两图时间轴宽度差 1 像素就会差到 1e-3 量级，1e-6 等于精确相等，抑制形同虚设。
-     * 也不能用跨度百分比（如 1%）：那会宽到能吞掉用户真实的「拖动 1 根」。
-     * 取「跨度的 0.2%，上限 0.35 根」——下限吸收像素级误差，上限严格小于 1 根。
-     */
     _isSelfEcho(sup, range) {
       if (!sup) return false;
       const span = Math.max(Math.abs(range.to - range.from), 1);
       const tol = Math.min(Math.max(span * 0.002, 1e-3), 0.35);
       return Math.abs(sup.from - range.from) <= tol && Math.abs(sup.to - range.to) <= tol;
     },
-
     setupTimeSync() {
-      // 主图 → 副图
       this.mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         if (!range) return;
         if (this._isSelfEcho(this._suppress.main, range)) return;
         this.applyRange(this.subChart1, range, 'sub');
       });
-
-      // 副图 → 主图
       this.subChart1.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         if (!range) return;
         if (this._isSelfEcho(this._suppress.sub, range)) return;
         this.applyRange(this.mainChart, range, 'main');
       });
     },
-
     setupCrosshair() {
       const syncCross = (src, tgt, isSrcMain) => {
         src.subscribeCrosshairMove((param) => {
@@ -281,7 +213,6 @@
                 tgt.setCrosshairPosition(price, time, targetSeries);
               }
             }
-
             if (time && this.candleCloseMap.has(time)) {
               this.updateSubChartLegend(time);
             } else if (!time) {
@@ -297,10 +228,8 @@
           }
         });
       };
-
       syncCross(this.mainChart, this.subChart1, true);
       syncCross(this.subChart1, this.mainChart, false);
-
       [document.getElementById('tv_chart'), document.getElementById('tv_sub1')].forEach((w) => {
         if (!w) return;
         w.addEventListener('mouseleave', () => {
@@ -313,52 +242,39 @@
         });
       });
     },
-
     render(data) {
       if (!data || !this.mainChart) return;
       this.rawData = data;
-
       const candles = data.candles || [];
       this.candleCloseMap.clear();
       candles.forEach((c) => {
         this.candleCloseMap.set(c.time, c.close);
       });
-
       this.indicatorContextsMap.clear();
       if (data.indicator_contexts) {
         Object.entries(data.indicator_contexts).forEach(([k, ctx]) => {
           this.indicatorContextsMap.set(Number(k), ctx);
         });
       }
-
       this.candleSeries.setData(candles);
       const baseTimeline = candles.map((c) => ({ time: c.time, value: 0 }));
       if (this.sub1BaseSeries) this.sub1BaseSeries.setData(baseTimeline);
-
       this.renderMainLines(data.indicators);
       this.renderSubIndicators(data.indicators);
-
       this.mainChart.timeScale().fitContent();
-      // fitContent 的区间要等一帧才稳定。同步读 getVisibleLogicalRange() 拿到的可能是
-      // 尚未收敛的脏值，直接喂给副图会让两图错位（表现就是「上下不对称」）。
-      // ⚠ 必须走 applyRange（带 _suppress 登记），不能裸调 setVisibleLogicalRange：
-      // 否则这次写入会触发副图回调、又反向写回主图，防回环在最关键的路径上失效。
       requestAnimationFrame(() => {
         if (!this.mainChart || !this.subChart1) return;
         const range = this.mainChart.timeScale().getVisibleLogicalRange();
         this.applyRange(this.subChart1, range, 'sub');
       });
-
       this.refreshMarkers();
     },
-
     renderMainLines(indicators) {
       if (!indicators || !this.mainChart) return;
       Object.values(this.mainLineSeries).forEach((s) => {
         try { this.mainChart.removeSeries(s); } catch (_) {}
       });
       this.mainLineSeries = {};
-
       const addLine = (key, data, color, options = {}) => {
         if (!data || !data.length) return;
         const s = this.mainChart.addLineSeries({
@@ -373,38 +289,31 @@
         s.setData(data);
         this.mainLineSeries[key] = s;
       };
-
       const layer = App.state.layerVisible;
       if (layer.EMA !== false) {
         addLine('ema_fast', indicators.ema_fast, '#ffb74d');
         addLine('ema_slow', indicators.ema_slow, '#e040fb');
       }
     },
-
     renderSubIndicators(indicators) {
       if (!this.subChart1) return;
-
       Object.values(this.sub1SeriesMap).forEach((s) => {
         try { this.subChart1.removeSeries(s); } catch (_) {}
       });
       this.sub1SeriesMap = {};
-
       Object.values(this.sub1FactorSeries).forEach((s) => {
         try { this.subChart1.removeSeries(s); } catch (_) {}
       });
       this.sub1FactorSeries = {};
-
       const layer = App.state.layerVisible;
       const isMacdVisible = layer.MACD !== false;
       const isRsiVisible = layer.RSI !== false;
-
       this.subChart1.priceScale('right').applyOptions({
         scaleMargins: { top: 0.10, bottom: 0.10 },
         visible: true,
         borderVisible: true,
         borderColor: '#232b3b',
       });
-
       if (indicators && indicators.rsi && indicators.rsi.length) {
         const rsi = this.subChart1.addLineSeries({
           priceScaleId: 'right',
@@ -421,7 +330,6 @@
         rsi.setData(indicators.rsi);
         this.sub1SeriesMap.rsi = rsi;
       }
-
       if (indicators && indicators.macd_hist && indicators.macd_hist.length) {
         const hist = this.subChart1.addHistogramSeries({
           priceScaleId: 'macd_hist_scale',
@@ -442,10 +350,6 @@
         })));
         this.sub1SeriesMap.macd_hist = hist;
       }
-
-      // ── TD9 计数进程曲线 (买 1~9 / 卖 1~9) ──
-      // 计数是 0~9 的整数阶梯，与 RSI(0~100) 量纲不同，必须独立价格轴，
-      // 否则会被 RSI 的 0~100 自动缩放压成贴地的一条直线。
       if (layer.td9_count !== false && indicators
         && indicators.td9_buy_count && indicators.td9_buy_count.length) {
         const stepType = LightweightCharts.LineType?.WithSteps ?? 1;
@@ -476,19 +380,15 @@
         addCountLine('td9_buy_count', indicators.td9_buy_count, 'rgba(168, 85, 247, 0.85)');
         addCountLine('td9_sell_count', indicators.td9_sell_count, 'rgba(245, 158, 11, 0.85)');
       }
-
       Object.entries(App.state.activeFactors).forEach(([factorKey, isActive]) => {
         if (isActive) this._createFactorSeries(factorKey);
       });
-
       this.syncFactorUIState();
-
       const candles = this.rawData?.candles || [];
       if (candles.length) {
         this.updateSubChartLegend(candles[candles.length - 1].time);
       }
     },
-
     refreshMarkers() {
       if (!this.candleSeries) return;
       const inds = this.rawData?.indicators;
@@ -498,35 +398,28 @@
       ].sort((a, b) => Number(a.time) - Number(b.time));
       this.candleSeries.setMarkers(markers);
     },
-
     toggleLayer(key) {
       const layer = App.state.layerVisible;
       layer[key] = !layer[key];
       const chip = document.getElementById('chip_' + key);
       if (chip) chip.classList.toggle('active', layer[key]);
-
       if (key === 'TD9') {
         this.refreshMarkers();
         return;
       }
-
       if (this.rawData && this.rawData.indicators) {
         this.renderMainLines(this.rawData.indicators);
       }
     },
-
     toggleSubLayer(key) {
-      // Alpha 因子走独立的 series 管理，与 MACD / RSI 共用同一套按钮交互
       if (ALPHA_SUB_FACTORS[key]) {
         this.toggleFactor(key);
         return;
       }
-
       const layer = App.state.layerVisible;
       layer[key] = !layer[key];
       const chip = document.getElementById('subchip_' + key);
       if (chip) chip.classList.toggle('active', layer[key]);
-
       if (key === 'MACD') {
         const vis = layer.MACD !== false;
         if (this.sub1SeriesMap.macd_hist) {
@@ -545,7 +438,6 @@
       }
       this.updateSubChartLegend(this.lastHoverTime);
     },
-
     _makeZeroCenteredAutoscale(margin = 1.15) {
       return (original) => {
         const res = original ? original() : null;
@@ -559,16 +451,13 @@
         };
       };
     },
-
     _createFactorSeries(factorKey) {
       const meta = ALPHA_SUB_FACTORS[factorKey];
       if (!meta || !this.subChart1) return null;
-
       if (this.sub1FactorSeries[factorKey]) {
         try { this.subChart1.removeSeries(this.sub1FactorSeries[factorKey]); } catch (_) {}
         delete this.sub1FactorSeries[factorKey];
       }
-
       const candles = this.rawData?.candles || [];
       const factorData = [];
       for (let i = 0; i < candles.length; i++) {
@@ -579,7 +468,6 @@
         }
       }
       if (!factorData.length) return null;
-
       const scaleId = 'scale_' + factorKey;
       const s = this.subChart1.addLineSeries({
         priceScaleId: scaleId,
@@ -600,38 +488,30 @@
       this.sub1FactorSeries[factorKey] = s;
       return s;
     },
-
     toggleFactor(factorKey) {
       const meta = ALPHA_SUB_FACTORS[factorKey];
       if (!meta || !this.subChart1) return;
-
       const activeFactors = App.state.activeFactors;
       activeFactors[factorKey] = !activeFactors[factorKey];
-
       if (activeFactors[factorKey]) {
         this._createFactorSeries(factorKey);
       } else if (this.sub1FactorSeries[factorKey]) {
         try { this.subChart1.removeSeries(this.sub1FactorSeries[factorKey]); } catch (_) {}
         delete this.sub1FactorSeries[factorKey];
       }
-
       this.syncFactorUIState();
       this.updateSubChartLegend(this.lastHoverTime);
     },
-
     syncFactorUIState() {
       const activeFactors = App.state.activeFactors;
-
       Object.keys(ALPHA_SUB_FACTORS).forEach((k) => {
         const chip = document.getElementById('subchip_' + k);
         if (chip) chip.classList.toggle('active', !!activeFactors[k]);
       });
     },
-
     updateSubChartLegend(time) {
       const el = document.getElementById('subChartLegend');
       if (!el) return;
-
       if (time !== undefined && time !== null) {
         this.lastHoverTime = time;
       } else if (this.lastHoverTime !== null) {
@@ -640,16 +520,13 @@
         time = this.rawData.candles[this.rawData.candles.length - 1].time;
         this.lastHoverTime = time;
       }
-
       if (!time) {
         el.innerHTML = '';
         return;
       }
-
       const ctx = this.indicatorContextsMap.get(Number(time));
       const layer = App.state.layerVisible;
       const items = [];
-
       if (layer.MACD !== false) {
         const histVal = ctx ? ctx.macd_hist : null;
         if (histVal !== null && histVal !== undefined && !isNaN(histVal)) {
@@ -659,14 +536,12 @@
           items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${col};"></span><span class="sub-leg-lbl">MACD柱:</span><span class="sub-leg-val font-mono" style="color:${col};">${txt}</span></span>`);
         }
       }
-
       if (layer.RSI !== false) {
         const rsiVal = ctx ? ctx.rsi : null;
         if (rsiVal !== null && rsiVal !== undefined && !isNaN(rsiVal)) {
           items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:#e040fb;"></span><span class="sub-leg-lbl">RSI(12):</span><span class="sub-leg-val font-mono" style="color:#e040fb;">${Number(rsiVal).toFixed(1)}</span></span>`);
         }
       }
-
       if (layer.td9_count !== false && ctx) {
         const buyN = Number(ctx.td9_buy_setup) || 0;
         const sellN = Number(ctx.td9_sell_setup) || 0;
@@ -683,7 +558,6 @@
         }
         items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${td9Col};"></span><span class="sub-leg-lbl">TD9:</span><span class="sub-leg-val font-mono" style="color:${td9Col};">${td9Txt}</span></span>`);
       }
-
       Object.entries(App.state.activeFactors).forEach(([k, isActive]) => {
         if (!isActive) return;
         const meta = ALPHA_SUB_FACTORS[k];
@@ -692,15 +566,11 @@
         const txt = (v !== null && v !== undefined && !isNaN(v)) ? meta.fmt(v) : '--';
         items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${meta.color};"></span><span class="sub-leg-lbl">${meta.name}:</span><span class="sub-leg-val font-mono" style="color:${meta.color};">${txt}</span></span>`);
       });
-
       el.innerHTML = items.join('');
     },
-
     resize() {
       const mainEl = document.getElementById('tv_chart');
       const subEl = document.getElementById('tv_sub1');
-      // 宽高都要 > 0 才重排：容器被折叠/隐藏时 applyOptions(0) 会让图表彻底塌掉，
-      // 而不会在下次显示时自动恢复。
       let resized = false;
       if (this.mainChart && mainEl && mainEl.clientWidth > 0 && mainEl.clientHeight > 0) {
         this.mainChart.applyOptions({ width: mainEl.clientWidth, height: mainEl.clientHeight });
@@ -710,11 +580,6 @@
         this.subChart1.applyOptions({ width: subEl.clientWidth, height: subEl.clientHeight });
         resized = true;
       }
-
-      // 尺寸变了就重新对齐一次两图。
-      // `lockVisibleTimeRangeOnResize` 默认 false，applyOptions 改宽高会改变可见跨度；
-      // 两张图各自独立重算（右轴最小宽度 78 + 容器宽度，哪怕只差 1px 就会算出不同区间）。
-      // 之前没有任何兜底，靠「两容器都是 width:100%」恰好一致才没露馅，属于巧合性正确。
       if (resized) {
         requestAnimationFrame(() => {
           if (!this.mainChart || !this.subChart1) return;
@@ -723,34 +588,20 @@
         });
       }
     },
-
-    // 修复「拖动窗口缩放 / 点展开后 K 线主图不跟着变尺寸」：
-    // 之前只在 window.resize 上挂了一个节流回调，但 quant 是嵌在 .app-window 里的，
-    // 拖窗口右下角缩放、点展开/还原、切换最小化都只改 .app-window 的尺寸，
-    // window 本身尺寸没变 → 永远不触发 resize 事件 → 画布停在旧尺寸。
-    // 这里改用 ResizeObserver 直接盯绘图容器自己的盒子：不管是哪种原因导致容器
-    // 变胖变瘦都会通知，与触发原因完全解耦，也不会漏掉 CSS 驱动的布局变化。
     setupResizeObserver() {
       if (typeof ResizeObserver === 'undefined') return;
       if (this._sizeObserver) return;
-
       const targets = [
         document.getElementById('tv_chart'),
         document.getElementById('tv_sub1'),
       ].filter(Boolean);
       if (!targets.length) return;
-
-      // 记住上一次生效的盒子尺寸：ResizeObserver 首帧必然回调一次，
-      // 且 applyOptions 之后仍可能再来一次，靠它把「尺寸真变了」筛出来，
-      // 避免反复重排（重排会重置时间轴右侧留白，肉眼表现为图来回抖）。
       this._lastBox = new Map();
       let raf = 0;
-
       const flush = () => {
         raf = 0;
         this.resize();
       };
-
       this._sizeObserver = new ResizeObserver((entries) => {
         let changed = false;
         for (const entry of entries) {
@@ -764,27 +615,20 @@
           }
         }
         if (!changed) return;
-        // 拖拽缩放时每帧都会回调，用 rAF 合并成一帧一次重排
         if (!raf) raf = requestAnimationFrame(flush);
       });
-
       targets.forEach((el) => this._sizeObserver.observe(el));
     },
   };
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PART 4: 行情列表控制器
-  // ═══════════════════════════════════════════════════════════════════════════
-
   const MarketController = {
     watchlistItems: [],
+    watchlistPollingTimer: null,
     _isScanning: false,
     signalMap: {},
-
     async init() {
       await this.loadWatchlistQuotes();
+      this.startWatchlistPolling();
     },
-
     async loadWatchlistQuotes() {
       try {
         this.watchlistItems = await window.MarketClient.fetchWatchlistQuotes();
@@ -794,35 +638,34 @@
         console.warn('Watchlist 行情更新异常:', e);
       }
     },
-
+    startWatchlistPolling() {
+      if (this.watchlistPollingTimer) clearInterval(this.watchlistPollingTimer);
+      this.watchlistPollingTimer = setInterval(() => {
+        this.loadWatchlistQuotes();
+      }, 600000);
+    },
     renderSidebarList() {
       const container = document.getElementById('sidebarList');
       if (!container) return;
-
       const list = this.watchlistItems.slice().sort((a, b) => num(b.change_pct) - num(a.change_pct));
       if (list.length === 0) {
         container.innerHTML = '<div class="panel-empty-tip">暂无标的</div>';
         return;
       }
-
       const currentSym = (App.state.symbol || '').toUpperCase();
       container.innerHTML = list.map((item) => {
         const symStr = item.code || '';
         const symKey = symStr.toUpperCase();
         const isActive = symKey === currentSym;
-
         const chgVal = num(item.change_pct);
         const pillClass = chgVal > 0 ? 'card-change-pill pos' : (chgVal < 0 ? 'card-change-pill neg' : 'card-change-pill zero');
         const priceText = formatPrice(num(item.price));
         const fmtChg = fmtPctDirect(chgVal);
         const displayName = item.name || symStr;
-
-        // 主展示为「相对昨收实际涨跌」；tooltip 额外给出「基准今开的日内实体走势」作补充。
         const openChgVal = item.open_change_pct;
         const hasOpenChg = openChgVal !== null && openChgVal !== undefined && !isNaN(Number(openChgVal));
         const pillTip = `相对昨收实际涨跌: ${fmtChg}`
           + (hasOpenChg ? `&#10;日内实体走势 (基准今开): ${fmtPctDirect(Number(openChgVal))}` : '');
-
         let extraTag = '';
         if (item.premium_pct !== null && item.premium_pct !== undefined) {
           const prem = Number(item.premium_pct);
@@ -832,10 +675,8 @@
         } else if (Number.isFinite(Number(item.pe_ttm)) && Number(item.pe_ttm) > 0) {
           extraTag = `<span class="card-tag c-cyan">PE ${fmtV(item.pe_ttm, 1)}</span>`;
         }
-
         const symSafe = escapeHtml(symStr);
         const nameSafe = escapeHtml(displayName);
-
         const signals = this.signalMap[symKey] || [];
         let signalBadgeHtml = '';
         if (signals.length > 0) {
@@ -846,14 +687,12 @@
           let sigBadgeCls = 'card-signal-badge long';
           if (dir === 'short') { dirEmoji = '🔴'; dirLabel = '空'; sigBadgeCls = 'card-signal-badge short'; }
           else if (dir === 'conflict') { dirEmoji = '⚡'; dirLabel = '冲'; sigBadgeCls = 'card-signal-badge conflict'; }
-
           const sources = Array.isArray(latest.sources) && latest.sources.length > 0 ? latest.sources : [];
           const srcLabel = sources.length > 0 ? `(${sources.join('+')})` : '';
           const srcTitle = sources.length > 0 ? ` title="触发信号来源: ${escapeHtml(sources.join(', '))}"` : '';
           const barText = latest.bar_offset === 0 ? '最新K线' : `前${latest.bar_offset}根`;
           signalBadgeHtml = `<span class="${sigBadgeCls}"${srcTitle}>${dirEmoji}${dirLabel}${srcLabel} · ${barText}</span>`;
         }
-
         const renderPeriodTag = (val, lbl, daysText) => {
           if (val === null || val === undefined || isNaN(val)) return '';
           const n = num(val);
@@ -861,14 +700,12 @@
           const tip = `近${daysText}涨跌幅: ${fmtPctDirect(n)}`;
           return `<span class="card-period-item ${cls}" title="${tip}"><span class="p-lbl">${lbl}</span><span class="p-val">${fmtPctDirect(n, 1)}</span></span>`;
         };
-
         const tag3d = renderPeriodTag(item.chg_3d, '3d', '3日');
         const tag5d = renderPeriodTag(item.chg_5d, '5d', '5日');
         const tag20d = renderPeriodTag(item.chg_20d, '20d', '20日');
         const multiChgHtml = (tag3d || tag5d || tag20d)
           ? `<div class="card-multi-chg">${tag3d}${tag5d}${tag20d}</div>`
           : '';
-
         return `
           <div class="symbol-card ${isActive ? 'active' : ''}" data-action="selectSymbol" data-symbol="${symSafe}">
             <div class="card-top-row">
@@ -890,23 +727,19 @@
         `;
       }).join('');
     },
-
     async fetchKlineAndRender() {
       const seq = ++this._klineSeq;
       const sym = App.state.symbol;
       const days = App.state.days;
-
       try {
         const data = await window.MarketClient.getKlinePayload(sym, { days });
         if (seq !== this._klineSeq || sym !== App.state.symbol) return;
-
         ChartController.render(data);
       } catch (e) {
         console.error('获取 K 线渲染异常:', e);
       }
     },
     _klineSeq: 0,
-
     setDays(days) {
       const nextDays = Number(days) === 300 ? 300 : 90;
       if (App.state.days === nextDays) return;
@@ -914,16 +747,13 @@
       App.syncDaysButtonStates();
       this.fetchKlineAndRender();
     },
-
     async fetchSignalsInBackground() {
       if (this._isScanning) return;
       this._isScanning = true;
       try {
         const symbols = (this.watchlistItems || []).map((i) => i.code).filter(Boolean);
         if (symbols.length === 0) return;
-
         const hitMap = await window.MarketClient.scanRecentSignals({ lookback: 3 });
-
         symbols.forEach((sym) => {
           const key = sym.toUpperCase();
           if (hitMap[key]) {
@@ -932,7 +762,6 @@
             delete this.signalMap[key];
           }
         });
-
         this.renderSidebarList();
       } catch (e) {
         console.debug('批量信号扫描异常:', e);
@@ -941,15 +770,8 @@
       }
     },
   };
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PART 5: 应用全局状态与统一事件生命周期调度
-  // ═══════════════════════════════════════════════════════════════════════════
-
   const App = {
     state: {
-      // 默认标的：沪深300ETF。必须存在于 engine.js 的 ALL_ITEMS 里，
-      // 否则首屏会抛「未定义的监控标的」。
       symbol: '510300',
       days: 90,
       layerVisible: {
@@ -963,9 +785,7 @@
         spread_ema_144: true,
       },
     },
-
     _resizeTimer: null,
-
     triggerChartResize(delay = 240) {
       if (this._resizeTimer) clearTimeout(this._resizeTimer);
       this._resizeTimer = setTimeout(() => {
@@ -973,20 +793,16 @@
         ChartController.resize();
       }, delay);
     },
-
     async switchSymbol(symbol) {
       if (!symbol) return;
       this.state.symbol = symbol;
-
       MarketController.renderSidebarList();
       await MarketController.fetchKlineAndRender();
     },
-
     setupEventDelegation() {
       document.addEventListener('click', (e) => {
         const target = e.target.closest('[data-action]');
         if (!target) return;
-
         switch (target.dataset.action) {
           case 'selectSymbol': {
             const sym = target.dataset.symbol;
@@ -1009,14 +825,12 @@
         }
       });
     },
-
     syncLayerButtonStates() {
       Object.entries(this.state.layerVisible).forEach(([k, v]) => {
         const chip = document.getElementById('chip_' + k) || document.getElementById('subchip_' + k);
         if (chip) chip.classList.toggle('active', v !== false);
       });
     },
-
     syncDaysButtonStates() {
       const currentDays = this.state.days === 300 ? 300 : 90;
       document.querySelectorAll('#chartDaysSelector [data-days]').forEach((btn) => {
@@ -1025,25 +839,24 @@
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
     },
-
     async init() {
       this.setupEventDelegation();
       this.syncLayerButtonStates();
       this.syncDaysButtonStates();
-
       ChartController.init();
-
       window.addEventListener('resize', () => {
         this.triggerChartResize(60);
       });
-
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          MarketController.loadWatchlistQuotes();
+        }
+      });
       await MarketController.init();
       await this.switchSymbol(this.state.symbol);
     },
   };
-
   window.addEventListener('DOMContentLoaded', () => {
     App.init();
   });
 })();
-

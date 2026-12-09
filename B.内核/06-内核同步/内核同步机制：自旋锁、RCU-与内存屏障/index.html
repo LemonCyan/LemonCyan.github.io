@@ -1,0 +1,887 @@
+<!doctype html> <html lang="zh-CN"> <head> <meta charset="utf-8"> <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"> <title>内核同步机制：自旋锁、RCU 与内存屏障 · LemonCyan</title> <meta name="description" content="LemonCyan 的个人技术知识库：从硬件电气、固件启动、Linux 内核与操作系统接口、驱动开发，到通信协议、工程工具链、应用界面、数据智能与行业实践。"> <link rel="icon" href="/img/favicon.ico"> <link rel="icon" type="image/png" sizes="32x32" href="/img/favicon-32.png"> <link rel="icon" type="image/png" sizes="192x192" href="/img/favicon-192.png"> <link rel="apple-touch-icon" sizes="180x180" href="/img/favicon-180.png"> <link rel="stylesheet" href="/css/tokens.css"> <link rel="stylesheet" href="/css/desktop.css"> <link rel="stylesheet" href="/css/window.css"> <link rel="stylesheet" href="/css/reader.css"> <link rel="stylesheet" href="/css/callout.css"> <link rel="stylesheet" href="/css/graph.css"> <link rel="stylesheet" href="/css/ui.css"> <link rel="stylesheet" href="/css/notice.css"> <link rel="stylesheet" href="/css/hljs.css"> <link rel="stylesheet" href="/css/katex.css">  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fancyapps/ui@5.0/dist/fancybox/fancybox.css"> <link rel="stylesheet" href="/css/comments.css">  </head> <body data-wallpaper="grid" data-scheme="light">  <div class="viewport"> <header class="topbar" data-pagefind-ignore> <div class="topbar-left"> <button class="tbtn tbtn-nav" id="btn-nav" type="button" title="目录" aria-label="打开目录" aria-expanded="false" aria-controls="sidebar-tree">☰</button> <a class="brand" href="/">LemonCyan</a> <nav class="topnav">  <a href="/A.%E7%A1%AC%E4%BB%B6%E4%B8%8E%E5%9B%BA%E4%BB%B6/" class="topnav-item" style="--dot:#f44336" title="硬件与固件">硬件与固件</a>  <a href="/B.%E5%86%85%E6%A0%B8/" class="topnav-item" style="--dot:#2196f3" title="内核">内核</a>  <a href="/C.%E9%A9%B1%E5%8A%A8/" class="topnav-item" style="--dot:#00bcd4" title="驱动">驱动</a>  <a href="/D.%E6%93%8D%E4%BD%9C%E7%B3%BB%E7%BB%9F/" class="topnav-item" style="--dot:#455a64" title="操作系统">操作系统</a>  <a href="/E.%E7%BC%96%E7%A8%8B%E8%AF%AD%E8%A8%80%E4%B8%8E%E6%A1%86%E6%9E%B6/" class="topnav-item" style="--dot:#3f51b5" title="编程语言与框架">编程语言与框架</a>  <a href="/F.%E9%80%9A%E4%BF%A1%E4%B8%8E%E5%8D%8F%E8%AE%AE/" class="topnav-item" style="--dot:#009688" title="通信与协议">通信与协议</a>  <a href="/G.%E5%B7%A5%E7%A8%8B%E4%B8%8E%E5%B7%A5%E5%85%B7%E9%93%BE/" class="topnav-item" style="--dot:#607d8b" title="工程与工具链">工程与工具链</a>  <a href="/H.%E6%95%B0%E6%8D%AE%E4%B8%8E%E6%99%BA%E8%83%BD/" class="topnav-item" style="--dot:#9c27b0" title="数据与智能">数据与智能</a>  <a href="/I.%E9%A1%B9%E7%9B%AE%E4%B8%8E%E4%BA%A7%E5%87%BA/" class="topnav-item" style="--dot:#ffc107" title="项目与产出">项目与产出</a>  <a href="/Z.%E6%9D%82%E9%A1%B9/" class="topnav-item" style="--dot:#795548" title="杂项">杂项</a>  <a href="/about/" class="topnav-item" style="--dot:#607d8b" title="关于本站">关于本站</a>  </nav> </div> <div class="topbar-right"> <button class="tbtn" id="btn-search" type="button" title="搜索">搜索</button> <button class="tbtn" id="btn-restore" type="button" title="恢复窗口">▣</button> <button class="tbtn tbtn-theme" id="btn-theme" type="button" title="切换主题" aria-label="切换明暗主题">🌙</button> </div> </header> <div class="desktop-viewport"> <div class="desktop"> <div class="wallpaper" aria-hidden="true"></div> <script color="0,200,255" opacity="0.5" zIndex="0" count="80" src="https://cdn.staticfile.org/canvas-nest.js/1.0.1/canvas-nest.js"> </script> <script> (function() { function relocateNest() { var c = document.querySelector('body > canvas'); if (!c) { setTimeout(relocateNest, 100); return; } var desktop = document.querySelector('.desktop'); if (!desktop) return; c.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:0;'; desktop.insertBefore(c, desktop.querySelector('.wallpaper').nextSibling); } if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', relocateNest); } else { relocateNest(); } })(); </script> <nav class="desk-icons" aria-label="桌面图标">  <a class="desk-icon" href="/apps/a-quant.html"> <span class="desk-icon-badge" style="--c:#38bdf8">📈</span> <figcaption>Quant</figcaption> </a>  <a class="desk-icon" href="/apps/b-etf.html"> <span class="desk-icon-badge" style="--c:#2563eb">📊</span> <figcaption>ETF</figcaption> </a>  <a class="desk-icon" href="/apps/f-tiktok.html"> <span class="desk-icon-badge" style="--c:#ffd60a">💃</span> <figcaption>Tiktok</figcaption> </a>  <a class="desk-icon" href="/apps/g-car.html"> <span class="desk-icon-badge" style="--c:#f59e0b">🏎️</span> <figcaption>3D 沙盒赛车</figcaption> </a>  <a class="desk-icon" href="/apps/h-fighter.html"> <span class="desk-icon-badge" style="--c:#1b2838">✈️</span> <figcaption>像素战机</figcaption> </a>  <a class="desk-icon" href="/apps/i-md.html"> <span class="desk-icon-badge" style="--c:#10b981">✍️</span> <figcaption>Markdown 排版</figcaption> </a>  <a class="desk-icon" href="/apps/j-mermaid.html"> <span class="desk-icon-badge" style="--c:#6366f1">🧜‍♀️</span> <figcaption>Mermaid 流程图</figcaption> </a>  </nav> <div class="window-list" id="window-list"> <section class="app-window" data-app="reader" data-focused="true" data-windowed="true" data-expanded="true" data-max-default="true">  <div class="window-bar"> <div class="window-dots"> <button class="wdot wdot-close" type="button" aria-label="关闭"></button> <button class="wdot wdot-min" type="button" aria-label="最小化"></button> <button class="wdot wdot-max" type="button" aria-label="展开"></button> </div> <div class="window-title">内核同步机制：自旋锁、RCU 与内存屏障</div> <div class="window-actions"> <button class="wbtn" type="button" data-act="expand" title="全屏">⤢</button> <button class="wbtn wbtn-close-touch" type="button" data-act="close" aria-label="关闭窗口" title="关闭">✕</button> </div> </div>  <div class="window-content"> <div class="reader-view"> <aside class="reader-sidebar" data-pagefind-ignore> <div class="sidebar-search"> <input type="search" id="sidebar-search-input" placeholder="搜索知识库…" autocomplete="off"> </div> <div class="sidebar-tree" id="sidebar-tree" data-current="/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/"> <p class="search-hint">加载目录…</p> </div> </aside> <main class="reader-main" data-pagefind-body> <span class="sr-only" data-pagefind-meta="title">内核同步机制：自旋锁、RCU 与内存屏障</span> <div class="reader-content">  <header class="article-header"> <h1 class="article-title">内核同步机制：自旋锁、RCU 与内存屏障</h1> </header>  <div class="article-body"> <h2 id="一并发从哪来smp抢占中断dma" tabindex="-1">一、并发从哪来：SMP、抢占、中断、DMA <a class="header-anchor" href="#一并发从哪来smp抢占中断dma"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>并发不是多线程程序的专利。内核自己就是并发的源头。你写的每一行 C 代码，都可能同时被四个方向的东西踩到：另一颗 CPU、调度器、中断 handler、设备 DMA。</p>
+<h3 id="smp真并行" tabindex="-1">SMP：真并行 <a class="header-anchor" href="#smp真并行"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>多核上，两个 CPU 同时执行同一段内核代码。不是时间片切换，是物理上同时。<code>counter++</code> 编译成 load/add/store 三条指令，两条流水线可以交错执行。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> counter;
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">add_one</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
+{
+        counter++;
+}
+</code></pre></div></code></pre>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CPU0                          CPU1
+----------------------------  ----------------------------
+load  counter (0)
+                              load  counter (0)
+add   1
+                              add   1
+store counter (1)
+                              store counter (1)
+结果：两次加一，counter 还是 1
+</code></pre></div></code></pre>
+<p>这不是理论问题。内核里 <code>kfree</code> 的引用计数、page 的 <code>_refcount</code>、socket 统计，全是这个形状。</p>
+<h3 id="抢占单核也不安全" tabindex="-1">抢占：单核也不安全 <a class="header-anchor" href="#抢占单核也不安全"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p><code>CONFIG_PREEMPT</code> 打开后，内核代码在任何可抢占点都可能被换出。进程 A 在 read 和 write 之间被调度走，进程 B 进来改同一个变量，A 回来继续写。单 CPU 也能丢更新。</p>
+<p><code>CONFIG_PREEMPT_NONE</code> 只保证内核代码不被抢占，不保证不被中断打断。</p>
+<h3 id="中断最高优先级的插队者" tabindex="-1">中断：最高优先级的插队者 <a class="header-anchor" href="#中断最高优先级的插队者"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>硬中断可以在任何指令边界发生，包括你正握着锁的时候。中断 handler 如果去拿同一把锁，就是自死锁。softirq、tasklet、timer 回调同理，只是优先级不同。</p>
+<h3 id="dmacpu-看不见的写者" tabindex="-1">DMA：CPU 看不见的写者 <a class="header-anchor" href="#dmacpu-看不见的写者"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>设备通过 DMA 直接写内存，绕过 CPU 和 cache。CPU 读到旧值，或者 CPU 的写还没落到内存设备就读了。这类并发要靠 <code>dma_wmb()</code>、<code>dma_rmb()</code> 和正确的 <code>dma_alloc_coherent()</code> 收尾，锁管不了。</p>
+<h3 id="编译器也在重排" tabindex="-1">编译器也在重排 <a class="header-anchor" href="#编译器也在重排"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>编译器为了优化，可以把语句顺序换掉，可以把变量缓存到寄存器。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> flag;
+<span class="hljs-type">int</span> data;
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">producer</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
+{
+        data = <span class="hljs-number">42</span>;
+        flag = <span class="hljs-number">1</span>;
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">consumer</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
+{
+        <span class="hljs-keyword">if</span> (flag)
+                printk(<span class="hljs-string">&quot;%d\n&quot;</span>, data);
+}
+</code></pre></div></code></pre>
+<p><code>consumer</code> 可能打印 0，甚至 <code>data</code> 的读被提到 <code>flag</code> 前面。<code>volatile</code> 只阻止编译器缓存，不阻止 CPU 重排，也不提供原子性。别拿它当同步原语。</p>
+<h2 id="二临界区与保护对象保护数据还是保护不变量" tabindex="-1">二、临界区与保护对象：保护数据还是保护不变量 <a class="header-anchor" href="#二临界区与保护对象保护数据还是保护不变量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>新手常问「这个变量该用什么锁」。问错了。锁保护的不是某个变量，是访问这组数据时必须成立的不变量。</p>
+<h3 id="什么是不变量" tabindex="-1">什么是不变量 <a class="header-anchor" href="#什么是不变量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">cache</span> {</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">list</span>;</span>
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> count;
+};
+</code></pre></div></code></pre>
+<p>不变量有两条：</p>
+<ul>
+<li><code>count</code> 等于 <code>list</code> 里的节点数。</li>
+<li>节点只有在从 <code>list</code> 摘除后，且 <code>count</code> 已经减一，才能释放。</li>
+</ul>
+<p>下面这段代码单独看每一步都对，合起来破坏不变量：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错误：两个操作不在同一个临界区 */</span>
+list_add(&amp;node-&gt;<span class="hljs-built_in">list</span>, &amp;cache-&gt;<span class="hljs-built_in">list</span>);
+cache-&gt;count++;
+</code></pre></div></code></pre>
+<p>中间如果另一个 CPU 执行「遍历 list 并相信 count」，它可能看到 count 少一，也可能释放节点时把刚加进去的节点漏掉。</p>
+<h3 id="临界区是不变量被破坏的时间窗" tabindex="-1">临界区是「不变量被破坏的时间窗」 <a class="header-anchor" href="#临界区是不变量被破坏的时间窗"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>时间轴
+--------------------------------------------------&gt;
+正常状态        临界区（不变量暂时不成立）        正常状态
+count == n      count == n, list == n+1          count == n+1
+                ^ 别人不能进来 ^
+</code></pre></div></code></pre>
+<p>锁的作用就是把这段时间窗包起来，让其他访问者要么在窗外等，要么看到完整的旧状态。</p>
+<h3 id="锁的粒度" tabindex="-1">锁的粒度 <a class="header-anchor" href="#锁的粒度"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>粒度太粗，所有操作排队，吞吐掉下去。粒度太细，一个不变量被拆到两把锁里，等于没锁。</p>
+<p>判断方法：把结构体里的字段按「哪些必须一起变」分组，每组配一把锁，并在注释里写清楚。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">foo</span> {</span>
+        <span class="hljs-comment">/* protected by foo-&gt;lock */</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">list</span>;</span>
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> count;
+
+        <span class="hljs-comment">/* protected by foo-&gt;lock */</span>
+        u64 last_update;
+};
+</code></pre></div></code></pre>
+<h3 id="读也要进临界区" tabindex="-1">读也要进临界区 <a class="header-anchor" href="#读也要进临界区"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>只读访问同样可能被写者撕裂。64 位变量在 32 位机器上读两次，中间被写，高低半部来自不同版本。指针读到一半被释放，后面就是 use-after-free。读侧要么拿锁，要么用 RCU/seqlock 这类专门的读侧协议。</p>
+<h3 id="保护对象清单" tabindex="-1">保护对象清单 <a class="header-anchor" href="#保护对象清单"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>写代码前先列出来：</p>
+<p>| 对象 | 谁写 | 谁读 | 上下文 | 选型 |
+| 链表节点 | 进程 A | 进程 B、softirq | 可睡眠 | mutex |
+| 设备寄存器影子 | 进程 A | 硬中断 | 不可睡眠 | spinlock + irqsave |
+| 全局配置指针 | 管理进程 | 所有 CPU 读 | 读侧不能睡 | RCU |
+| 单调时间戳 | 时钟中断 | 任意读 | 读多写少 | seqlock |
+| 引用计数 | 任意 | 任意 | 极短 | refcount_t |</p>
+<p>清单列不出来，说明你还没想清楚并发模型，先别写代码。</p>
+<h2 id="三原子操作atomic_tatomic64_t位操作refcount_t" tabindex="-1">三、原子操作：atomic_t、atomic64_t、位操作、refcount_t <a class="header-anchor" href="#三原子操作atomic_tatomic64_t位操作refcount_t"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>原子操作解决的是「单条读改写不可分割」，不解决「多条操作组成的不变量」。这是两件事。</p>
+<h3 id="atomic_t" tabindex="-1">atomic_t <a class="header-anchor" href="#atomic_t"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;linux/atomic.h&gt;</span></span>
+
+<span class="hljs-type">atomic_t</span> users = ATOMIC_INIT(<span class="hljs-number">0</span>);
+
+atomic_inc(&amp;users);              <span class="hljs-comment">/* users++ */</span>
+atomic_dec(&amp;users);              <span class="hljs-comment">/* users-- */</span>
+atomic_add(<span class="hljs-number">3</span>, &amp;users);           <span class="hljs-comment">/* users += 3 */</span>
+atomic_sub(<span class="hljs-number">1</span>, &amp;users);           <span class="hljs-comment">/* users -= 1 */</span>
+
+<span class="hljs-type">int</span> n = atomic_read(&amp;users);     <span class="hljs-comment">/* 读，不保证看到最新值 */</span>
+atomic_set(&amp;users, <span class="hljs-number">1</span>);           <span class="hljs-comment">/* 写 */</span>
+
+<span class="hljs-type">bool</span> zero = atomic_dec_and_test(&amp;users);   <span class="hljs-comment">/* 减到 0 返回 true */</span>
+<span class="hljs-type">int</span> old = atomic_xchg(&amp;users, <span class="hljs-number">0</span>);          <span class="hljs-comment">/* 交换，返回旧值 */</span>
+<span class="hljs-type">int</span> prev = atomic_cmpxchg(&amp;users, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>);   <span class="hljs-comment">/* 旧值是 0 才写 1 */</span>
+</code></pre></div></code></pre>
+<p><code>atomic_t</code> 是 32 位整数。老架构上它曾经只有 24 位可用（高 8 位被锁占用），现在主流架构就是完整的 32 位；写可移植代码时别假设它能存超过 2^31 的值。</p>
+<h3 id="atomic64_t" tabindex="-1">atomic64_t <a class="header-anchor" href="#atomic64_t"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">atomic64_t</span> bytes = ATOMIC64_INIT(<span class="hljs-number">0</span>);
+
+atomic64_add(len, &amp;bytes);
+u64 total = atomic64_read(&amp;bytes);
+</code></pre></div></code></pre>
+<p>32 位架构上，<code>atomic64_t</code> 可能用哈希自旋锁模拟（<code>lib/atomic64.c</code>），也可能是架构自己的 cmpxchg64 实现。性能差别很大，具体看架构和配置，未验证。计数器要跨 32 位边界时用它，别拿两个 <code>atomic_t</code> 拼。</p>
+<h3 id="位操作" tabindex="-1">位操作 <a class="header-anchor" href="#位操作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>DECLARE_BITMAP(flags, NR_FLAGS);
+
+set_bit(<span class="hljs-number">3</span>, flags);                 <span class="hljs-comment">/* 原子置位 */</span>
+clear_bit(<span class="hljs-number">3</span>, flags);               <span class="hljs-comment">/* 原子清位 */</span>
+change_bit(<span class="hljs-number">3</span>, flags);              <span class="hljs-comment">/* 原子翻转 */</span>
+<span class="hljs-type">int</span> was = test_and_set_bit(<span class="hljs-number">3</span>, flags);   <span class="hljs-comment">/* 返回旧值 */</span>
+<span class="hljs-type">int</span> was2 = test_and_clear_bit(<span class="hljs-number">3</span>, flags);
+<span class="hljs-type">int</span> on = test_bit(<span class="hljs-number">3</span>, flags);       <span class="hljs-comment">/* 非原子读，够用 */</span>
+</code></pre></div></code></pre>
+<p><code>test_bit()</code> 本身不带锁，也不保证顺序。要「读到一个位再读它保护的数据」，得配 <code>smp_mb__after_atomic()</code> 或直接用 acquire/release。</p>
+<p>非原子版本是 <code>__set_bit()</code>、<code>__clear_bit()</code>，调用者自己保证互斥。名字带双下划线的，默认你已经在临界区里。</p>
+<p>位图适合「大量布尔状态」：CPU 在线掩码、内存页标志、中断亲和性。它不适合计数。</p>
+<h3 id="refcount_t-与-atomic_t-的差别" tabindex="-1">refcount_t 与 atomic_t 的差别 <a class="header-anchor" href="#refcount_t-与-atomic_t-的差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">obj</span> {</span>
+        <span class="hljs-type">refcount_t</span> refs;
+        <span class="hljs-type">int</span> data;
+};
+
+refcount_set(&amp;obj-&gt;refs, <span class="hljs-number">1</span>);
+refcount_inc(&amp;obj-&gt;refs);
+
+<span class="hljs-keyword">if</span> (refcount_dec_and_test(&amp;obj-&gt;refs))
+        kfree(obj);
+</code></pre></div></code></pre>
+<p>| 行为 | atomic_t | refcount_t |
+| 初始化为 0 后 inc | 允许，0 变 1 | 拒绝，WARN，视为 use-after-free |
+| 溢出 | 回绕，静默 | 饱和，WARN |
+| 减到负数 | 允许 | WARN，拒绝下溢 |
+| 语义 | 通用整数 | 对象生命周期 |
+| 适用 | 统计、状态位、序列号 | 引用计数 |</p>
+<p>关键差别：<code>refcount_t</code> 把「0 引用还被加一」当成 bug 抓出来。攻击者能控制引用计数时，<code>atomic_t</code> 的回绕就是提权入口，<code>refcount_t</code> 至少把它变成一次可审计的 WARN。</p>
+<p><code>refcount_inc_not_zero()</code> 是先检查再加，适合「弱引用」场景；<code>refcount_dec_and_lock()</code> 在减到 0 时顺手拿一把锁，适合「最后一个引用负责销毁」的写法。</p>
+<h3 id="原子操作不等于免锁" tabindex="-1">原子操作不等于免锁 <a class="header-anchor" href="#原子操作不等于免锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错的：两个原子操作之间，别人可以插进来 */</span>
+<span class="hljs-keyword">if</span> (atomic_read(&amp;ready) == <span class="hljs-number">0</span>) {
+        atomic_set(&amp;ready, <span class="hljs-number">1</span>);
+        do_init();
+}
+</code></pre></div></code></pre>
+<p>要「检查并设置」一步完成，用 <code>atomic_cmpxchg()</code> 或 <code>test_and_set_bit()</code>。要保护一段不变量，回第二节。</p>
+<h2 id="四自旋锁spin_lockirqsavebh嵌套规则" tabindex="-1">四、自旋锁：spin_lock、irqsave、bh、嵌套规则 <a class="header-anchor" href="#四自旋锁spin_lockirqsavebh嵌套规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>自旋锁是最硬的锁。拿不到就原地转，不睡眠，不放弃 CPU。</p>
+<h3 id="基本用法" tabindex="-1">基本用法 <a class="header-anchor" href="#基本用法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">foo</span> {</span>
+        <span class="hljs-type">spinlock_t</span> lock;
+        <span class="hljs-type">int</span> state;
+};
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">foo_update</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> foo *f, <span class="hljs-type">int</span> v)</span>
+{
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
+
+        spin_lock_irqsave(&amp;f-&gt;lock, flags);
+        f-&gt;state = v;
+        spin_unlock_irqrestore(&amp;f-&gt;lock, flags);
+}
+</code></pre></div></code></pre>
+<p><code>spin_lock()</code> 只关抢占（在非 RT 内核上），不关中断。<code>spin_lock_irqsave()</code> 关本地中断并把原状态存进 <code>flags</code>，解锁时恢复。为什么用 <code>irqsave</code> 而不是 <code>spin_lock_irq()</code>：你无法确定调用者进来时中断是开是关，<code>irq()</code> 会无条件打开，破坏外层上下文。</p>
+<h3 id="三个变体" tabindex="-1">三个变体 <a class="header-anchor" href="#三个变体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 函数 | 关抢占 | 关软中断 | 关硬中断 | 用在哪 |
+| <code>spin_lock()</code> | 是 | 否 | 否 | 确定不会被中断/软中断碰到的锁 |
+| <code>spin_lock_bh()</code> | 是 | 是 | 否 | 进程上下文 vs softirq |
+| <code>spin_lock_irqsave()</code> | 是 | 是 | 是 | 进程上下文 vs 硬中断 |</p>
+<p><code>spin_lock_bh()</code> 的实现是 <code>local_bh_disable()</code> 加 <code>spin_lock()</code>。它挡的是 softirq 和 tasklet，不挡硬中断。</p>
+<h3 id="硬中断里的写法" tabindex="-1">硬中断里的写法 <a class="header-anchor" href="#硬中断里的写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">foo_irq</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev)</span>
+{
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">foo</span> *<span class="hljs-title">f</span> =</span> dev;
+
+        spin_lock(&amp;f-&gt;lock);   <span class="hljs-comment">/* 硬中断上下文，本地中断已经关 */</span>
+        f-&gt;state++;
+        spin_unlock(&amp;f-&gt;lock);
+
+        <span class="hljs-keyword">return</span> IRQ_HANDLED;
+}
+</code></pre></div></code></pre>
+<p>中断 handler 里不能用 <code>spin_lock_irqsave()</code> 吗？能用，但没必要，还会多一次保存恢复。前提是确认这条中断线在本地 CPU 上已经关中断。</p>
+<h3 id="嵌套规则" tabindex="-1">嵌套规则 <a class="header-anchor" href="#嵌套规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>同一把锁，所有获取路径必须用「最严格」的那个版本。</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>进程上下文                       softirq                    硬中断
+-----------                     --------                    ------
+spin_lock(&amp;l)                   spin_lock(&amp;l)               spin_lock(&amp;l)
+  ^ 被 softirq 打断
+    softirq: spin_lock(&amp;l) -&gt; 自旋，死锁
+</code></pre></div></code></pre>
+<p>修正：进程侧改用 <code>spin_lock_bh()</code>。</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>进程上下文                      硬中断
+-----------                     ------
+spin_lock(&amp;l)
+  ^ 被硬中断打断
+    硬中断: spin_lock(&amp;l) -&gt; 自旋，死锁
+</code></pre></div></code></pre>
+<p>修正：进程侧改用 <code>spin_lock_irqsave()</code>。</p>
+<p>规则表：</p>
+<p>| 锁可能被谁拿 | 进程上下文必须用 |
+| 只有进程 | spin_lock |
+| 进程 + softirq | spin_lock_bh |
+| 进程 + 硬中断 | spin_lock_irqsave |
+| 进程 + 硬中断 + NMI | spin_lock_irqsave + 单独的 NMI 安全设计 |</p>
+<p>NMI 不遵守中断关闭，<code>spin_lock_irqsave()</code> 挡不住 NMI。NMI 里碰共享数据要用 <code>raw_spin_lock</code> 加 trylock，或者干脆不共享。</p>
+<h3 id="为什么不能睡眠" tabindex="-1">为什么不能睡眠 <a class="header-anchor" href="#为什么不能睡眠"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>自旋锁持有期间，抢占被关，当前 CPU 不会调度别的任务。你要是睡了：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CPU0:
+  进程 A: spin_lock(&amp;l);
+  进程 A: copy_from_user() 缺页 -&gt; schedule()
+  调度器切到进程 B
+  进程 B: spin_lock(&amp;l) -&gt; 自旋
+  进程 A 永远得不到 CPU0 -&gt; 死锁
+</code></pre></div></code></pre>
+<p>就算在别的 CPU 上，A 睡着占着锁，B 自旋等，也是活锁。<code>kmalloc(GFP_KERNEL)</code>、<code>copy_to_user()</code>、<code>mutex_lock()</code>、<code>msleep()</code> 都不能出现在自旋锁临界区里。</p>
+<p><code>CONFIG_DEBUG_ATOMIC_SLEEP</code> 会在这种代码上打 <code>BUG: sleeping function called from invalid context</code>。</p>
+<h3 id="自旋锁临界区要短" tabindex="-1">自旋锁临界区要短 <a class="header-anchor" href="#自旋锁临界区要短"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>自旋锁不睡眠，等锁的 CPU 在烧电。临界区里只放必须原子的内存操作。把 <code>printk()</code>、复杂循环、函数调用挪出去。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 不好 */</span>
+spin_lock(&amp;f-&gt;lock);
+<span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">100000</span>; i++)
+        f-&gt;buf[i] = calc(i);
+spin_unlock(&amp;f-&gt;lock);
+
+<span class="hljs-comment">/* 好 */</span>
+<span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">100000</span>; i++)
+        tmp[i] = calc(i);
+spin_lock(&amp;f-&gt;lock);
+<span class="hljs-built_in">memcpy</span>(f-&gt;buf, tmp, <span class="hljs-keyword">sizeof</span>(tmp));
+spin_unlock(&amp;f-&gt;lock);
+</code></pre></div></code></pre>
+<h3 id="preempt_rt-的差别" tabindex="-1">PREEMPT_RT 的差别 <a class="header-anchor" href="#preempt_rt-的差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>RT 内核里 <code>spinlock_t</code> 变成可睡眠的 rt_mutex，<code>spin_lock()</code> 可能睡眠；<code>raw_spinlock_t</code> 才是真的自旋。中断 handler 被线程化，很多老规则要重写。具体行为和版本强相关，未验证。驱动代码里分清 <code>spinlock_t</code> 和 <code>raw_spinlock_t</code>，别假设哪个版本。</p>
+<h2 id="五读写锁与-seqlockrwlockseqlock顺序锁的适用场景" tabindex="-1">五、读写锁与 seqlock：rwlock、seqlock、顺序锁的适用场景 <a class="header-anchor" href="#五读写锁与-seqlockrwlockseqlock顺序锁的适用场景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="rwlock_t" tabindex="-1">rwlock_t <a class="header-anchor" href="#rwlock_t"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>读者共享，写者独占。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>DEFINE_RWLOCK(cfg_lock);
+
+<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">cfg_read</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
+{
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
+        <span class="hljs-type">int</span> v;
+
+        read_lock_irqsave(&amp;cfg_lock, flags);
+        v = global_cfg;
+        read_unlock_irqrestore(&amp;cfg_lock, flags);
+
+        <span class="hljs-keyword">return</span> v;
+}
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">cfg_write</span><span class="hljs-params">(<span class="hljs-type">int</span> v)</span>
+{
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
+
+        write_lock_irqsave(&amp;cfg_lock, flags);
+        global_cfg = v;
+        write_unlock_irqrestore(&amp;cfg_lock, flags);
+}
+</code></pre></div></code></pre>
+<p>问题：读者一直来，写者可能饿死。很多实现读者优先，写者排队等所有读者退出，新读者还能插队。写多读少的场景别用。</p>
+<p><code>rwlock_t</code> 在 RT 内核上的行为和普通内核不同，未验证。新代码里它出现得越来越少，读多写少优先考虑 RCU，读侧要睡眠考虑 <code>rwsem</code>。</p>
+<h3 id="rwsem" tabindex="-1">rwsem <a class="header-anchor" href="#rwsem"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">rw_semaphore</span> <span class="hljs-title">rwsem</span>;</span>
+init_rwsem(&amp;rwsem);
+
+down_read(&amp;rwsem);
+<span class="hljs-comment">/* 读临界区，可以睡眠 */</span>
+up_read(&amp;rwsem);
+
+down_write(&amp;rwsem);
+<span class="hljs-comment">/* 写临界区 */</span>
+up_write(&amp;rwsem);
+</code></pre></div></code></pre>
+<p><code>rwsem</code> 是可睡眠的读写锁，适合读临界区长、可能缺页或分配内存的场景。<code>down_read_interruptible()</code> 之类的变体存在，看具体内核版本。</p>
+<h3 id="seqlock写者优先读者重试" tabindex="-1">seqlock：写者优先，读者重试 <a class="header-anchor" href="#seqlock写者优先读者重试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>seqlock 的思路：写者改数据时把序列号加一（奇数），改完再加一（偶数）。读者读前后各取一次序列号，不一致就重读。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-title function_">DEFINE_SEQLOCK</span><span class="hljs-params">(sensor_lock)</span>;
+<span class="hljs-type">static</span> u64 sensor_stamp;
+<span class="hljs-type">static</span> <span class="hljs-type">int</span> sensor_value;
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">sensor_update</span><span class="hljs-params">(<span class="hljs-type">int</span> v)</span>
+{
+        write_seqlock(&amp;sensor_lock);
+        sensor_stamp = ktime_get_ns();
+        sensor_value = v;
+        write_sequnlock(&amp;sensor_lock);
+}
+
+<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">sensor_read</span><span class="hljs-params">(u64 *stamp)</span>
+{
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> seq;
+        <span class="hljs-type">int</span> value;
+
+        <span class="hljs-keyword">do</span> {
+                seq = read_seqbegin(&amp;sensor_lock);
+                *stamp = sensor_stamp;
+                value = sensor_value;
+        } <span class="hljs-keyword">while</span> (read_seqretry(&amp;sensor_lock, seq));
+
+        <span class="hljs-keyword">return</span> value;
+}
+</code></pre></div></code></pre>
+<p>写侧互斥，读侧完全无锁、不写内存、不睡眠。代价是读者可能重试很多次。</p>
+<p>适用场景：</p>
+<ul>
+<li>数据小，复制成本低（一个结构体、几个 64 位值）。</li>
+<li>读远远多于写。</li>
+<li>读侧不能拿锁（NMI、hardirq 里的时间戳读取）。</li>
+<li>能容忍乐观读失败。</li>
+</ul>
+<p>不适用场景：</p>
+<ul>
+<li>数据里有指针，写者可能释放它。读者拿到指针时对象可能已经没了。</li>
+<li>读侧有副作用，重试会重复执行。</li>
+<li>写频繁，读者一直重试，CPU 白烧。</li>
+</ul>
+<p><code>seqcount_t</code> 是 seqlock 的底层计数，适合写者已经被别的锁串行化的场景：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">stats</span> {</span>
+        <span class="hljs-type">seqcount_t</span> seq;
+        u64 a;
+        u64 b;
+};
+
+<span class="hljs-comment">/* 写者已经持有 stats_lock */</span>
+write_seqcount_begin(&amp;stats-&gt;seq);
+stats-&gt;a++;
+stats-&gt;b++;
+write_seqcount_end(&amp;stats-&gt;seq);
+</code></pre></div></code></pre>
+<p>读侧用 <code>read_seqcount_begin()</code> / <code>read_seqcount_retry()</code>。注意 <code>seqcount_t</code> 的写侧不提供互斥，只提供序列号；两个写者同时进来，序列号就废了。</p>
+<h3 id="rwlockseqlockrcu-怎么选" tabindex="-1">rwlock、seqlock、RCU 怎么选 <a class="header-anchor" href="#rwlockseqlockrcu-怎么选"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 机制 | 读侧开销 | 写侧开销 | 读侧能睡眠 | 写者饥饿 | 典型用途 |
+| rwlock_t | 原子操作 | 等所有读者 | 否 | 可能 | 极短读、老代码 |
+| rwsem | 原子操作 | 等读者，可睡眠 | 是 | 较少 | 长读、可能缺页 |
+| seqlock | 两次序列号读 | 序列号加一 | 否 | 不适用 | 时间戳、小结构快照 |
+| RCU | 几乎为零 | 等宽限期 | 是（PREEMPT_RCU） | 不适用 | 指针型只读配置 |</p>
+<h2 id="六信号量与互斥量mutexrt_mutexdownup可睡眠上下文" tabindex="-1">六、信号量与互斥量：mutex、rt_mutex、down/up、可睡眠上下文 <a class="header-anchor" href="#六信号量与互斥量mutexrt_mutexdownup可睡眠上下文"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="mutex" tabindex="-1">mutex <a class="header-anchor" href="#mutex"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>互斥量是睡眠锁。拿不到就睡，等持有者释放后唤醒。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">foo</span> {</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">mutex</span> <span class="hljs-title">lock</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">list</span>;</span>
+};
+
+<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_add</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> foo *f, <span class="hljs-keyword">struct</span> node *n)</span>
+{
+        mutex_lock(&amp;f-&gt;lock);
+        list_add_tail(&amp;n-&gt;<span class="hljs-built_in">list</span>, &amp;f-&gt;<span class="hljs-built_in">list</span>);
+        mutex_unlock(&amp;f-&gt;lock);
+
+        <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
+}
+</code></pre></div></code></pre>
+<p>可中断版本：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (mutex_lock_interruptible(&amp;f-&gt;lock))
+        <span class="hljs-keyword">return</span> -ERESTARTSYS;
+
+<span class="hljs-comment">/* 临界区 */</span>
+
+mutex_unlock(&amp;f-&gt;lock);
+</code></pre></div></code></pre>
+<p><code>mutex_lock()</code> 不可中断，等的时候收到信号也不醒。驱动里等用户态资源，优先用 <code>mutex_lock_interruptible()</code>，否则用户按 Ctrl-C 都退不出去。</p>
+<h3 id="mutex-的规则" tabindex="-1">mutex 的规则 <a class="header-anchor" href="#mutex-的规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ul>
+<li>只有锁的持有者能解锁。mutex 记录 owner，解锁时校验。</li>
+<li>不能递归拿同一把 mutex，会自死锁；lockdep 会报 recursive locking。</li>
+<li>不能在中断上下文用，中断里没有「睡眠」这回事。</li>
+<li>临界区里可以睡眠、可以 <code>kmalloc(GFP_KERNEL)</code>、可以 <code>copy_to_user()</code>。</li>
+<li><code>mutex_destroy()</code> 之后不能再用。</li>
+</ul>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>mutex_init(&amp;f-&gt;lock);
+mutex_destroy(&amp;f-&gt;lock);
+</code></pre></div></code></pre>
+<p><code>mutex_trylock()</code> 不等待，拿不到返回 0，适合「能拿就拿，拿不到走另一条路」。</p>
+<h3 id="rt_mutex" tabindex="-1">rt_mutex <a class="header-anchor" href="#rt_mutex"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>RT 内核的优先级继承实现。高优先级任务等低优先级任务持有的锁时，低优先级任务临时被提到高优先级，避免优先级反转。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">rt_mutex</span> <span class="hljs-title">rt</span>;</span>
+
+rt_mutex_init(&amp;rt);
+rt_mutex_lock(&amp;rt);
+rt_mutex_unlock(&amp;rt);
+</code></pre></div></code></pre>
+<p>用户态 <code>pthread_mutex</code> 的优先级继承对应内核里的 rt_mutex；普通 mutex 在 RT 内核里也会走 rt_mutex 的逻辑，具体配置相关，未验证。</p>
+<h3 id="semaphore" tabindex="-1">semaphore <a class="header-anchor" href="#semaphore"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>信号量是计数器。初值 N，最多 N 个持有者。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">semaphore</span> <span class="hljs-title">sem</span>;</span>
+
+sema_init(&amp;sem, <span class="hljs-number">4</span>);       <span class="hljs-comment">/* 4 个名额 */</span>
+
+<span class="hljs-keyword">if</span> (down_interruptible(&amp;sem))
+        <span class="hljs-keyword">return</span> -ERESTARTSYS;
+
+<span class="hljs-comment">/* 使用资源 */</span>
+
+up(&amp;sem);
+</code></pre></div></code></pre>
+<p><code>down()</code> 不可中断，<code>down_killable()</code> 只被致命信号打断，<code>down_trylock()</code> 不等待、成功返回 0。</p>
+<p>信号量可以是 1，当互斥量用，但没有 owner 校验，也没有优先级继承。新代码里计数信号量用于「资源池」，互斥用 mutex。</p>
+<h3 id="mutex-与-semaphore-的差别" tabindex="-1">mutex 与 semaphore 的差别 <a class="header-anchor" href="#mutex-与-semaphore-的差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 特性 | mutex | semaphore |
+| 计数 | 0/1 | 0..N |
+| 持有者概念 | 有 | 无 |
+| 优先级继承 | 普通内核无，RT 有 | 无 |
+| 递归 | 禁止 | 禁止（会死锁） |
+| 中断上下文 | 禁止 | 禁止 |
+| 典型用途 | 保护临界区 | 限制并发数、生产者消费者计数 |</p>
+<h3 id="什么时候用睡眠锁" tabindex="-1">什么时候用睡眠锁 <a class="header-anchor" href="#什么时候用睡眠锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 条件 | 选择 |
+| 临界区可能睡眠（分配、拷贝用户态、IO） | mutex |
+| 临界区很长，自旋浪费 CPU | mutex |
+| 中断上下文 | 不能用，换 spinlock |
+| 需要跨进程计数 | semaphore |
+| 需要等待单个事件 | completion |</p>
+<h2 id="七完成量-completion等待某个事件" tabindex="-1">七、完成量 completion：等待某个事件 <a class="header-anchor" href="#七完成量-completion等待某个事件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>completion 是「一个任务等另一个任务做完某件事」的轻量工具。比信号量干净，因为语义就是事件，不是资源计数。</p>
+<h3 id="基本用法-1" tabindex="-1">基本用法 <a class="header-anchor" href="#基本用法-1"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">completion</span> <span class="hljs-title">done</span>;</span>
+
+init_completion(&amp;done);
+
+<span class="hljs-comment">/* 等待方，进程上下文 */</span>
+wait_for_completion(&amp;done);
+pr_info(<span class="hljs-string">&quot;event happened\n&quot;</span>);
+
+<span class="hljs-comment">/* 唤醒方，可以在中断上下文 */</span>
+complete(&amp;done);
+</code></pre></div></code></pre>
+<p><code>complete()</code> 只唤醒一个等待者。多个等待者用 <code>complete_all()</code>。</p>
+<h3 id="带超时" tabindex="-1">带超时 <a class="header-anchor" href="#带超时"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> ret;
+
+ret = wait_for_completion_timeout(&amp;done, msecs_to_jiffies(<span class="hljs-number">1000</span>));
+<span class="hljs-keyword">if</span> (ret == <span class="hljs-number">0</span>)
+        pr_warn(<span class="hljs-string">&quot;timeout\n&quot;</span>);
+<span class="hljs-keyword">else</span>
+        pr_info(<span class="hljs-string">&quot;done, %lu jiffies left\n&quot;</span>, ret);
+</code></pre></div></code></pre>
+<p>返回值是剩余 jiffies，0 表示超时。别把返回值当 bool 用。</p>
+<h3 id="可中断等待" tabindex="-1">可中断等待 <a class="header-anchor" href="#可中断等待"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (wait_for_completion_interruptible(&amp;done))
+        <span class="hljs-keyword">return</span> -ERESTARTSYS;
+</code></pre></div></code></pre>
+<h3 id="典型模式isr-唤醒进程" tabindex="-1">典型模式：ISR 唤醒进程 <a class="header-anchor" href="#典型模式isr-唤醒进程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> {</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">completion</span> <span class="hljs-title">irq_done</span>;</span>
+        <span class="hljs-type">int</span> irq_status;
+};
+
+<span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">dev_irq</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *data)</span>
+{
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> *<span class="hljs-title">dev</span> =</span> data;
+
+        dev-&gt;irq_status = readl(dev-&gt;regs + STATUS);
+        complete(&amp;dev-&gt;irq_done);
+
+        <span class="hljs-keyword">return</span> IRQ_HANDLED;
+}
+
+<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">dev_wait</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>
+{
+        <span class="hljs-keyword">if</span> (wait_for_completion_timeout(&amp;dev-&gt;irq_done,
+                                        msecs_to_jiffies(<span class="hljs-number">500</span>)) == <span class="hljs-number">0</span>)
+                <span class="hljs-keyword">return</span> -ETIMEDOUT;
+
+        <span class="hljs-keyword">return</span> dev-&gt;irq_status;
+}
+</code></pre></div></code></pre>
+<p>注意：<code>complete()</code> 在 ISR 里可以调用，它内部用 spinlock 和 wake_up，不睡眠。</p>
+<h3 id="复用与-reinit" tabindex="-1">复用与 reinit <a class="header-anchor" href="#复用与-reinit"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>completion 只适合「一次性事件」。要重复用，等所有等待者都返回后再 <code>reinit_completion()</code>。更稳的做法是每次事件重新初始化一个 completion，或者用 <code>complete_all()</code> 让所有等待者一起走。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>reinit_completion(&amp;done);
+</code></pre></div></code></pre>
+<p>在还有等待者没醒的时候调用 <code>reinit_completion()</code>，行为未定义，别赌。</p>
+<h3 id="completion-与-semaphore-的差别" tabindex="-1">completion 与 semaphore 的差别 <a class="header-anchor" href="#completion-与-semaphore-的差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>信号量有计数，acquire 会消耗计数；completion 是事件通知，<code>complete()</code> 不阻塞，<code>wait_for_completion()</code> 等一次。用 completion 表达「DMA 完成」「探测结束」「线程启动完毕」，代码意图比 <code>up/down</code> 清楚。</p>
+<h2 id="八rcu读侧无锁宽限期rcu_read_locksynchronize_rcucall_rcu" tabindex="-1">八、RCU：读侧无锁、宽限期、rcu_read_lock、synchronize_rcu、call_rcu <a class="header-anchor" href="#八rcu读侧无锁宽限期rcu_read_locksynchronize_rcucall_rcu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>RCU 的核心一句话：读侧不加锁，写侧延迟释放，等所有可能还在看旧数据的读者都退出，再回收。</p>
+<h3 id="读侧" tabindex="-1">读侧 <a class="header-anchor" href="#读侧"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>rcu_read_lock();
+p = rcu_dereference(global_ptr);
+<span class="hljs-keyword">if</span> (p)
+        use(p-&gt;field);
+rcu_read_unlock();
+</code></pre></div></code></pre>
+<p><code>rcu_read_lock()</code> 不阻塞、不睡眠、不抢锁。PREEMPT_RCU 下它给当前任务打标记，允许被抢占；非抢占 RCU 下它会关抢占。两种实现读侧都不能睡眠（阻塞的读者要用 SRCU）。</p>
+<p><code>rcu_dereference()</code> 负责两件事：阻止编译器把指针读拆开或缓存，配合地址依赖保证「先读指针，再读指针指向的内容」的顺序。不能直接解引用 <code>global_ptr</code>，那是 data race。</p>
+<h3 id="写侧" tabindex="-1">写侧 <a class="header-anchor" href="#写侧"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">config</span> {</span>
+        <span class="hljs-type">int</span> value;
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">rcu_head</span> <span class="hljs-title">rcu</span>;</span>
+};
+
+<span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">config</span> __<span class="hljs-title">rcu</span> *<span class="hljs-title">global_cfg</span>;</span>
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">cfg_free</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> rcu_head *head)</span>
+{
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">config</span> *<span class="hljs-title">c</span> =</span> container_of(head, <span class="hljs-keyword">struct</span> config, rcu);
+
+        kfree(c);
+}
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">cfg_update</span><span class="hljs-params">(<span class="hljs-type">int</span> v)</span>
+{
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">config</span> *<span class="hljs-title">new</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">config</span> *<span class="hljs-title">old</span>;</span>
+
+        new = kzalloc(<span class="hljs-keyword">sizeof</span>(*new), GFP_KERNEL);
+        <span class="hljs-keyword">if</span> (!new)
+                <span class="hljs-keyword">return</span>;
+
+        new-&gt;value = v;
+
+        old = rcu_dereference_protected(global_cfg,
+                                        lockdep_is_held(&amp;cfg_mutex));
+        rcu_assign_pointer(global_cfg, new);
+
+        <span class="hljs-keyword">if</span> (old)
+                call_rcu(&amp;old-&gt;rcu, cfg_free);
+}
+</code></pre></div></code></pre>
+<p><code>rcu_assign_pointer()</code> 保证「初始化新对象」的写发生在「发布指针」之前。<code>call_rcu()</code> 把释放回调挂到 RCU，等宽限期结束才执行。</p>
+<p>同步版本：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>old = rcu_dereference_protected(global_cfg, <span class="hljs-number">1</span>);
+rcu_assign_pointer(global_cfg, new);
+synchronize_rcu();
+kfree(old);
+</code></pre></div></code></pre>
+<p><code>synchronize_rcu()</code> 会睡眠，只能在进程上下文调用。它等的是「调用那一刻之前已经开始的所有读侧临界区」都结束，不关心调用之后新来的读者，因为新读者看到的是新指针。</p>
+<h3 id="宽限期" tabindex="-1">宽限期 <a class="header-anchor" href="#宽限期"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CPU0 (读者)                 CPU1 (写者)                RCU 状态
+------------                ------------               ---------
+rcu_read_lock()
+  p = rcu_dereference()
+  use(p)
+                            rcu_assign_pointer(new)
+                            synchronize_rcu()  -----&gt; 宽限期开始
+  ...被抢占，睡了 200ms...
+  ...重新调度...
+rcu_read_unlock()                                     CPU0 报 quiescent state
+                            synchronize_rcu() 返回
+                            kfree(old)
+</code></pre></div></code></pre>
+<p>宽限期不是固定时长。它要等所有 CPU 都报告「我不在旧读侧临界区里」。这几件事会把它拉长：</p>
+<ul>
+<li>读者被抢占，调度器很久才把它放回来。</li>
+<li>CPU 进了 idle 或 dynticks 模式，需要主动上报静止状态。</li>
+<li>中断/软中断里嵌套的读侧临界区。</li>
+<li>回调太多，RCU 分批处理，<code>call_rcu()</code> 的回调要排队。</li>
+<li>内存压力大，回收路径被拖慢。</li>
+</ul>
+<p>内核有 RCU CPU stall 检测，默认 21 秒没进展就打警告（<code>RCU_CPU_STALL_TIMEOUT</code>）。看到 stall 警告，先查有没有读者在临界区里睡眠、死循环、或者关中断太久。</p>
+<p><code>rcu_barrier()</code> 等所有已排队的 <code>call_rcu()</code> 回调执行完，常用于模块卸载。它可能睡很久，别在原子上下文调用。</p>
+<h3 id="rcu-的变体" tabindex="-1">RCU 的变体 <a class="header-anchor" href="#rcu-的变体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 变体 | 读侧能否睡眠 | 用途 |
+| RCU | 否 | 通用指针替换 |
+| SRCU | 是 | 需要睡眠的读者 |
+| RCU-bh | 否 | 软中断场景（老接口） |
+| RCU-sched | 否 | 调度器内部（老接口） |
+| Tasks RCU | 否 | 跟踪任务 trampoline |</p>
+<p>新代码优先用普通 RCU 或 SRCU。<code>rcu_read_lock_bh()</code> 这类接口在收敛，具体内核版本差异未验证。</p>
+<h3 id="rcu-的边界" tabindex="-1">RCU 的边界 <a class="header-anchor" href="#rcu-的边界"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>RCU 保护的是「指针替换 + 延迟释放」，不是「任意数据的原子更新」。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错：reader 看到 p 之后，p-&gt;value 还可能被 writer 改 */</span>
+rcu_read_lock();
+p = rcu_dereference(gp);
+v = p-&gt;value;   <span class="hljs-comment">/* writer 可以原地改 value，RCU 不管 */</span>
+rcu_read_unlock();
+</code></pre></div></code></pre>
+<p>要改内容，就分配新对象、改新对象、替换指针。写者之间还要自己互斥（mutex/spinlock），RCU 只负责读者和释放时机。</p>
+<h2 id="九内存屏障编译器屏障cpu-屏障smp_mbrmbwmbacquirerelease-语义" tabindex="-1">九、内存屏障：编译器屏障、CPU 屏障、smp_mb/rmb/wmb、acquire/release 语义 <a class="header-anchor" href="#九内存屏障编译器屏障cpu-屏障smp_mbrmbwmbacquirerelease-语义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="编译器屏障" tabindex="-1">编译器屏障 <a class="header-anchor" href="#编译器屏障"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>barrier();
+</code></pre></div></code></pre>
+<p>告诉编译器：这行之前的访存不能挪到之后，之后的不能挪到之前。它不生成 CPU 指令，只约束编译器。单核、无中断的场景够用；SMP 不够。</p>
+<h3 id="cpu-屏障" tabindex="-1">CPU 屏障 <a class="header-anchor" href="#cpu-屏障"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>mb();    <span class="hljs-comment">/* full barrier：读写都不能越过 */</span>
+rmb();   <span class="hljs-comment">/* read barrier：读不能越过 */</span>
+wmb();   <span class="hljs-comment">/* write barrier：写不能越过 */</span>
+</code></pre></div></code></pre>
+<p>这些在 UP 上也可能生成指令（比如配合 DMA），成本不低。</p>
+<h3 id="smp-屏障" tabindex="-1">SMP 屏障 <a class="header-anchor" href="#smp-屏障"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>smp_mb();
+smp_rmb();
+smp_wmb();
+</code></pre></div></code></pre>
+<p>SMP 内核里编译成真正的屏障，UP 内核里退化成 <code>barrier()</code>。内核代码里绝大多数时候用 <code>smp_*</code> 版本，因为你只在多核语义下需要它。</p>
+<h3 id="消息传递的标准写法" tabindex="-1">消息传递的标准写法 <a class="header-anchor" href="#消息传递的标准写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* CPU0：生产者 */</span>
+data = <span class="hljs-number">42</span>;
+smp_store_release(&amp;ready, <span class="hljs-number">1</span>);
+
+<span class="hljs-comment">/* CPU1：消费者 */</span>
+<span class="hljs-keyword">while</span> (!smp_load_acquire(&amp;ready))
+        cpu_relax();
+
+pr_info(<span class="hljs-string">&quot;%d\n&quot;</span>, data);   <span class="hljs-comment">/* 保证看到 42 */</span>
+</code></pre></div></code></pre>
+<p><code>release</code> 语义：store 之前的所有写，不能被重排到 store 之后。
+<code>acquire</code> 语义：load 之后的所有读，不能被重排到 load 之前。</p>
+<p>两者配对，形成 happens-before。只写 release 不写 acquire，或者反过来，保证不成立。</p>
+<p>等价的显式屏障写法：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* CPU0 */</span>
+data = <span class="hljs-number">42</span>;
+smp_wmb();
+WRITE_ONCE(ready, <span class="hljs-number">1</span>);
+
+<span class="hljs-comment">/* CPU1 */</span>
+<span class="hljs-keyword">while</span> (!READ_ONCE(ready))
+        cpu_relax();
+smp_rmb();
+pr_info(<span class="hljs-string">&quot;%d\n&quot;</span>, data);
+</code></pre></div></code></pre>
+<p><code>smp_wmb()</code> 只管写与写之间的顺序，<code>smp_rmb()</code> 只管读与读。跨读写要用 <code>smp_mb()</code>。</p>
+<h3 id="read_once--write_once" tabindex="-1">READ_ONCE / WRITE_ONCE <a class="header-anchor" href="#read_once--write_once"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>WRITE_ONCE(flag, <span class="hljs-number">1</span>);
+<span class="hljs-type">int</span> v = READ_ONCE(flag);
+</code></pre></div></code></pre>
+<p>它们保证「一次访问」，不让编译器拆成多次、不让它把访问删掉或合并。它们不保证 CPU 层面的顺序，要和 <code>smp_*</code> 屏障配合。</p>
+<p><code>READ_ONCE()</code> 还能避免编译器把循环里的读提到循环外：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">while</span> (!READ_ONCE(done))
+        cpu_relax();
+</code></pre></div></code></pre>
+<p>不加 <code>READ_ONCE()</code>，编译器可能只读一次 <code>done</code>，循环永远不退出。</p>
+<h3 id="屏障速查表" tabindex="-1">屏障速查表 <a class="header-anchor" href="#屏障速查表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 原语 | 约束 | 典型场景 |
+| <code>barrier()</code> | 编译器 | 单核、防止优化 |
+| <code>mb()</code> / <code>rmb()</code> / <code>wmb()</code> | CPU 全/读/写 | DMA、设备寄存器 |
+| <code>smp_mb()</code> / <code>smp_rmb()</code> / <code>smp_wmb()</code> | SMP CPU | 核间共享内存 |
+| <code>smp_load_acquire()</code> | 读 + acquire | 标志位、发布指针 |
+| <code>smp_store_release()</code> | 写 + release | 初始化后发布 |
+| <code>READ_ONCE()</code> / <code>WRITE_ONCE()</code> | 单次访问 | 无锁标志、统计 |
+| <code>dma_wmb()</code> / <code>dma_rmb()</code> | DMA 顺序 | 描述符、环形队列 |
+| <code>smp_mb__before_atomic()</code> | 原子操作前 | 锁外标志与原子变量配合 |
+| <code>smp_mb__after_atomic()</code> | 原子操作后 | 原子置位后读数据 |</p>
+<h3 id="一个常错的例子" tabindex="-1">一个常错的例子 <a class="header-anchor" href="#一个常错的例子"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错误：想用普通变量当完成标志 */</span>
+done = <span class="hljs-number">1</span>;
+wake_up(&amp;waitq);
+
+<span class="hljs-comment">/* 等待方 */</span>
+wait_event(waitq, done);
+</code></pre></div></code></pre>
+<p><code>done = 1</code> 可能被编译器挪到 <code>wake_up()</code> 之后，等待方被唤醒时看到 <code>done == 0</code>。正确写法：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>smp_store_release(&amp;done, <span class="hljs-number">1</span>);
+wake_up(&amp;waitq);
+
+<span class="hljs-comment">/* 等待方 */</span>
+wait_event(waitq, smp_load_acquire(&amp;done));
+</code></pre></div></code></pre>
+<p>或者直接用 completion，别自己造轮子。</p>
+<h2 id="十无锁编程在-linux-里的边界什么时候能用什么时候别碰" tabindex="-1">十、无锁编程在 Linux 里的边界：什么时候能用、什么时候别碰 <a class="header-anchor" href="#十无锁编程在-linux-里的边界什么时候能用什么时候别碰"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="可以用的场景" tabindex="-1">可以用的场景 <a class="header-anchor" href="#可以用的场景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ul>
+<li>单个计数器：<code>atomic_t</code>、<code>percpu_counter</code>、<code>this_cpu_inc()</code>。</li>
+<li>单个标志位：<code>set_bit()</code> / <code>test_bit()</code>。</li>
+<li>单生产者单消费者环形队列：<code>kfifo</code>，内部已经处理好索引和屏障。</li>
+<li>读多写少的指针发布：RCU。</li>
+<li>简单的 CAS 状态机：<code>atomic_cmpxchg()</code> 循环，状态数量有限。</li>
+<li>每 CPU 数据：<code>this_cpu_ptr()</code>，根本不需要原子操作。</li>
+</ul>
+<h3 id="别碰的场景" tabindex="-1">别碰的场景 <a class="header-anchor" href="#别碰的场景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ul>
+<li>多生产者多消费者的通用队列。自己写迟早出错，用 <code>kfifo</code>、<code>ptr_ring</code>、<code>llist</code>。</li>
+<li>需要回收内存的无锁结构。ABA 问题会把你教做人。</li>
+<li>复杂不变量跨多个字段。无锁代码里每个中间状态都必须合法。</li>
+<li>需要睡眠的操作。无锁代码不能睡眠。</li>
+<li>你没法用 litmus test 或 KCSAN 验证的代码。</li>
+</ul>
+<h3 id="cas-循环" tabindex="-1">CAS 循环 <a class="header-anchor" href="#cas-循环"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">ref_get</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> obj *o)</span>
+{
+        <span class="hljs-type">int</span> old;
+
+        <span class="hljs-keyword">do</span> {
+                old = atomic_read(&amp;o-&gt;refs);
+                <span class="hljs-keyword">if</span> (old == <span class="hljs-number">0</span>)
+                        <span class="hljs-keyword">return</span>;   <span class="hljs-comment">/* 已死 */</span>
+        } <span class="hljs-keyword">while</span> (atomic_cmpxchg(&amp;o-&gt;refs, old, old + <span class="hljs-number">1</span>) != old);
+}
+</code></pre></div></code></pre>
+<p><code>atomic_cmpxchg()</code> 返回旧值，等于 <code>old</code> 说明这轮没被别人插队。循环里不能有副作用，因为可能重试。</p>
+<h3 id="aba" tabindex="-1">ABA <a class="header-anchor" href="#aba"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>线程 1: 读 top = A
+线程 1: 被抢占
+线程 2: pop A, pop B, push A
+线程 1: CAS(top, A, A-&gt;next) 成功
+        但 A-&gt;next 已经指向别处，栈结构坏了
+</code></pre></div></code></pre>
+<p>指针 CAS 遇上「A 被释放又分配回同一地址」，CAS 看不出变化。解决办法：</p>
+<ul>
+<li>用带版本号的指针（<code>struct pointer { ptr; u64 seq; }</code>，128 位 CAS）。</li>
+<li>用 RCU 延迟释放，保证 CAS 期间对象不会被复用。</li>
+<li>用 hazard pointer。</li>
+<li>干脆加锁。</li>
+</ul>
+<h3 id="验证工具" tabindex="-1">验证工具 <a class="header-anchor" href="#验证工具"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ul>
+<li><code>KCSAN</code>：动态检测数据竞争。</li>
+<li><code>CONFIG_DEBUG_ATOMIC_SLEEP</code>：抓原子上下文睡眠。</li>
+<li><code>lockdep</code>：抓锁顺序问题，不抓无锁数据竞争。</li>
+<li><code>litmus test</code>：形式化验证内存模型下的小段代码。</li>
+<li><code>syzbot</code>：你写完无锁代码，它迟早来找你。</li>
+</ul>
+<h2 id="十一死锁与-lockdep锁序abbalockdep-报告怎么读" tabindex="-1">十一、死锁与 lockdep：锁序、ABBA、lockdep 报告怎么读 <a class="header-anchor" href="#十一死锁与-lockdep锁序abbalockdep-报告怎么读"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="abba-死锁" tabindex="-1">ABBA 死锁 <a class="header-anchor" href="#abba-死锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* CPU0 */</span>
+mutex_lock(&amp;a);
+mutex_lock(&amp;b);
+
+<span class="hljs-comment">/* CPU1 */</span>
+mutex_lock(&amp;b);
+mutex_lock(&amp;a);
+</code></pre></div></code></pre>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CPU0                          CPU1
+----                          ----
+lock(a) 成功
+                              lock(b) 成功
+lock(b) 等待 CPU1 的 b
+                              lock(a) 等待 CPU0 的 a
+结果：互相等，永久睡眠
+</code></pre></div></code></pre>
+<h3 id="锁序规则" tabindex="-1">锁序规则 <a class="header-anchor" href="#锁序规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>所有代码按同一顺序拿锁：先 <code>a</code> 后 <code>b</code>，永远不反过来。把顺序写进注释，必要时用 <code>lockdep_assert_held()</code> 在运行时检查。</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/*
+ * 锁序：foo-&gt;lock -&gt; bar-&gt;lock
+ * 不允许反向获取。
+ */</span>
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">foo_bar</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> foo *f, <span class="hljs-keyword">struct</span> bar *b)</span>
+{
+        mutex_lock(&amp;f-&gt;lock);
+        mutex_lock(&amp;b-&gt;lock);
+
+        <span class="hljs-comment">/* ... */</span>
+
+        mutex_unlock(&amp;b-&gt;lock);
+        mutex_unlock(&amp;f-&gt;lock);
+}
+</code></pre></div></code></pre>
+<h3 id="lockdep-报告" tabindex="-1">lockdep 报告 <a class="header-anchor" href="#lockdep-报告"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>打开 <code>CONFIG_PROVE_LOCKING</code> 和 <code>CONFIG_DEBUG_LOCK_ALLOC</code> 后，lockdep 记录每次锁获取的依赖图。发现环就打印：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>======================================================
+WARNING: possible circular locking dependency detected
+6.8.0-rc1+ #1 Not tainted
+------------------------------------------------------
+kworker/0:2/123 is trying to acquire lock:
+ffff888012345678 (&amp;b-&gt;lock){+.+.}-{3:3}, at: b_func+0x2a/0x60
+
+but task is already holding lock:
+ffff888087654321 (&amp;a-&gt;lock){+.+.}-{3:3}, at: a_func+0x1f/0x50
+
+which lock already depends on the new lock.
+
+the existing dependency chain (in reverse order) is:
+
+-&gt; #1 (&amp;a-&gt;lock){+.+.}-{3:3}:
+       __lock_acquire+0x1a2/0x2c0
+       lock_acquire+0x9e/0x1c0
+       a_func+0x31/0x80
+       kthread+0x121/0x160
+
+-&gt; #0 (&amp;b-&gt;lock){+.+.}-{3:3}:
+       __lock_acquire+0x1a2/0x2c0
+       lock_acquire+0x9e/0x1c0
+       b_func+0x2a/0x60
+       kthread+0x121/0x160
+
+other info that might help us debug this:
+
+ Possible unsafe locking scenario:
+
+       CPU0                    CPU1
+       ----                    ----
+  lock(&amp;a-&gt;lock);
+                               lock(&amp;b-&gt;lock);
+                               lock(&amp;a-&gt;lock);
+  lock(&amp;b-&gt;lock);
+
+ *** DEADLOCK ***
+
+2 locks held by kworker/0:2/123:
+ #0: ffff888087654321 (&amp;a-&gt;lock){+.+.}-{3:3}, at: a_func+0x1f/0x50
+</code></pre></div></code></pre>
+<p>读法：</p>
+<ol>
+<li>第一行告诉你发现了环，不是普通递归锁。</li>
+<li><code>is trying to acquire lock</code> 是当前要拿的锁，<code>but task is already holding lock</code> 是已经持有的锁。</li>
+<li><code>existing dependency chain</code> 是历史依赖，<code>#1</code>、<code>#0</code> 从旧到新，说明这个环是怎么形成的。</li>
+<li><code>Possible unsafe locking scenario</code> 是 lockdep 构造出的最坏交错，直接照这个顺序看代码。</li>
+<li>最后列出当前任务持有的所有锁，帮你定位调用栈。</li>
+</ol>
+<p>花括号里的 <code>{+.+.}-{3:3}</code> 是锁的状态和嵌套计数。先不用管细节，先看锁名、调用栈和 CPU0/CPU1 的交错图。</p>
+<h3 id="lockdep-的局限" tabindex="-1">lockdep 的局限 <a class="header-anchor" href="#lockdep-的局限"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ul>
+<li>只看锁的获取顺序，不抓数据竞争。</li>
+<li>只在「实际发生过」的组合上建图，路径没跑到就不报。</li>
+<li>不抓自旋锁里的睡眠，那是 <code>CONFIG_DEBUG_ATOMIC_SLEEP</code> 的活。</li>
+<li>对 <code>rcu_read_lock()</code> 这类不是锁的临界区，支持有限。</li>
+<li>报告可能是误报，尤其是同一把锁在不同子系统里有不同用途。用 <code>lockdep_set_class()</code> 给锁分类，能消除噪音。</li>
+</ul>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">lock_class_key</span> <span class="hljs-title">foo_key</span>;</span>
+
+spin_lock_init(&amp;foo-&gt;lock);
+lockdep_set_class(&amp;foo-&gt;lock, &amp;foo_key);
+</code></pre></div></code></pre>
+<p><code>lockdep_assert_held(&amp;foo-&gt;lock)</code> 在函数入口断言锁已持有，比注释可靠。</p>
+<h3 id="死锁的其他形状" tabindex="-1">死锁的其他形状 <a class="header-anchor" href="#死锁的其他形状"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 类型 | 场景 | 处理 |
+| 自死锁 | 同一线程递归拿同一把锁 | 改成不可重入，或换递归锁 |
+| ABBA | 两把锁反向获取 | 统一锁序 |
+| 中断死锁 | 进程持锁被中断，中断拿同一把锁 | irqsave |
+| 软中断死锁 | 进程持锁被 softirq 打断 | bh |
+| 唤醒死锁 | 持锁唤醒另一个等这把锁的任务 | 锁外唤醒 |
+| 内存回收死锁 | 持 A 锁分配内存，回收路径要 A 锁 | GFP 标志、锁外分配 |</p>
+<h2 id="十二选型决策表与常见错误" tabindex="-1">十二、选型决策表与常见错误 <a class="header-anchor" href="#十二选型决策表与常见错误"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h3 id="选型决策表" tabindex="-1">选型决策表 <a class="header-anchor" href="#选型决策表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 需求 | 首选 | 备选 | 不要用 |
+| 极短临界区，不可睡眠 | spinlock | raw_spinlock | mutex |
+| 进程上下文，可能睡眠 | mutex | rwsem | spinlock |
+| 读多写少，读侧不睡眠 | RCU | seqlock | rwlock（写者饥饿） |
+| 读多写少，读侧可睡眠 | rwsem | RCU + 拷贝 | spinlock |
+| 小结构快照，读侧不能锁 | seqlock | 双缓冲 | rwlock |
+| 对象引用计数 | refcount_t | kref | atomic_t |
+| 单计数器统计 | atomic_t / percpu_counter | this_cpu_inc | 全局锁 |
+| 等待单个事件 | completion | waitqueue | semaphore |
+| 限制并发数 | semaphore | 计数信号量 | mutex |
+| 标志位 | set_bit / test_bit | READ_ONCE | volatile |
+| 发布指针 | rcu_assign_pointer | smp_store_release | 直接赋值 |
+| 每 CPU 数据 | this_cpu_ptr | per_cpu | 原子操作 |</p>
+<h3 id="故障对照表" tabindex="-1">故障对照表 <a class="header-anchor" href="#故障对照表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>| 症状 | 常见根因 | 定位手段 | 修复 |
+| 偶发丢计数 | 非原子 read-modify-write | KCSAN、代码审查 | atomic_t / 锁 |
+| 中断来时死锁 | 进程侧用了 spin_lock | lockdep、看 irq 路径 | spin_lock_irqsave |
+| 睡眠后系统挂死 | 自旋锁里调用可能睡眠的函数 | DEBUG_ATOMIC_SLEEP | 换 mutex 或移出临界区 |
+| RCU stall | 读侧睡眠、死循环、关中断太久 | stall 警告、<code>rcu: </code> 日志 | 缩短读侧、SRCU |
+| use-after-free | RCU 释放太早、引用计数错 | KASAN、refcount WARN | call_rcu、refcount_t |
+| lockdep splat | ABBA、锁序不一致 | 报告里的 CPU0/CPU1 图 | 统一锁序 |
+| 优先级反转 | 低优先级持锁被中优先级抢占 | RT 延迟测试 | rt_mutex / PI |
+| 写者饥饿 | rwlock 读者不断 | 压测、<code>lock_stat</code> | 换 RCU 或 rwsem |
+| 数据撕裂 | 64 位变量在 32 位机器上无锁读 | 反汇编、KCSAN | seqlock / 锁 |
+| 编译优化后逻辑错 | 缺 READ_ONCE/WRITE_ONCE | 反汇编 | READ_ONCE/WRITE_ONCE |</p>
+<h3 id="常见错误清单" tabindex="-1">常见错误清单 <a class="header-anchor" href="#常见错误清单"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<ol>
+<li>用 <code>volatile</code> 当同步。它不保证原子性，也不保证 CPU 顺序。</li>
+<li>以为 <code>atomic_t</code> 能保护一组字段。原子操作只保护单次读改写。</li>
+<li>进程上下文用 <code>spin_lock()</code>，中断 handler 用同一把锁。迟早死锁。</li>
+<li>在自旋锁里 <code>kmalloc(GFP_KERNEL)</code>。可能睡眠，直接 BUG。</li>
+<li>在中断里 <code>mutex_lock()</code>。中断上下文不能睡眠。</li>
+<li><code>mutex_lock()</code> 之后忘了 <code>mutex_unlock()</code>，错误路径直接 return。</li>
+<li>以为 <code>rcu_read_lock()</code> 是锁。它不互斥写者，只保证对象在临界区内不被释放。</li>
+<li>RCU 写者直接 <code>kfree(old)</code>。读侧还在用，KASAN 立刻报。</li>
+<li>用 <code>smp_wmb()</code> 保护读-读顺序。用错屏障类型。</li>
+<li>无锁队列自己写，不用 <code>kfifo</code>。ABA 和内存回收会教你做人。</li>
+<li>锁序不统一，A 路径先 a 后 b，B 路径先 b 后 a。</li>
+<li>持锁调用 <code>wake_up()</code>，被唤醒的任务又来拿这把锁。</li>
+<li>用 <code>rwlock_t</code> 保护写多读少的数据。写者饿死。</li>
+<li>seqlock 里放指针，读者拿到已释放对象。</li>
+<li>忘记 <code>READ_ONCE()</code>，编译器把轮询优化成死循环。</li>
+</ol>
+<h3 id="最后一条经验" tabindex="-1">最后一条经验 <a class="header-anchor" href="#最后一条经验"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>并发 bug 不靠「看起来对」来证明。靠三样东西：明确的锁规则、能跑的验证工具、以及出问题时能复现的现场。写完同步代码，先问自己三个问题：</p>
+<ul>
+<li>这把锁保护的不变量是什么？</li>
+<li>谁会在什么上下文拿它？</li>
+<li>拿不到锁的时候，我在等谁？</li>
+</ul>
+<p>三个问题有一个答不上来，代码就先别合。</p>
+ </div>  <section class="comments-card" id="comments" data-pagefind-ignore> <div class="comments-head"> <div class="comments-title"> <svg class="comments-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"> <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path> </svg> <span>评论与讨论</span> </div> <div class="comments-badge">Giscus</div> </div> <div id="giscus-container"></div> </section>  </div> </main>  <aside class="toc-rail" data-pagefind-ignore aria-label="页面导览与关系图谱"> <div class="rail-card rail-graph-card"> <div class="rail-card-head"> <span class="rail-card-title"> <svg class="rail-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"> <circle cx="6" cy="6" r="3"></circle> <circle cx="18" cy="18" r="3"></circle> <circle cx="18" cy="6" r="3"></circle> <line x1="8.5" y1="7.5" x2="15.5" y2="16.5"></line> <line x1="15.5" y1="7.5" x2="8.5" y2="16.5"></line> </svg> 关系图谱 </span> <div class="graph-tools"> <button class="graph-btn" id="graph-zoom-in" title="放大" aria-label="放大">+</button> <button class="graph-btn" id="graph-zoom-out" title="缩小" aria-label="缩小">-</button> <button class="graph-btn" id="graph-reset" title="重置视角" aria-label="重置视角">↺</button> <button class="graph-btn" id="graph-expand-btn" title="展开大图谱" aria-label="展开大图谱">⛶</button> </div> </div> <div class="graph-viewport" id="graph-viewport"> <svg id="local-graph-svg"></svg> </div> </div>   <div class="rail-card rail-toc-card"> <div class="rail-card-head"> <span class="rail-card-title">本页目录</span> </div> <nav class="toc-list">  <a class="toc-item toc-lv2" href="#一并发从哪来smp抢占中断dma" data-toc-target="一并发从哪来smp抢占中断dma">一、并发从哪来：SMP、抢占、中断、DMA</a>  <a class="toc-item toc-lv3" href="#smp真并行" data-toc-target="smp真并行">SMP：真并行</a>  <a class="toc-item toc-lv3" href="#抢占单核也不安全" data-toc-target="抢占单核也不安全">抢占：单核也不安全</a>  <a class="toc-item toc-lv3" href="#中断最高优先级的插队者" data-toc-target="中断最高优先级的插队者">中断：最高优先级的插队者</a>  <a class="toc-item toc-lv3" href="#dmacpu-看不见的写者" data-toc-target="dmacpu-看不见的写者">DMA：CPU 看不见的写者</a>  <a class="toc-item toc-lv3" href="#编译器也在重排" data-toc-target="编译器也在重排">编译器也在重排</a>  <a class="toc-item toc-lv2" href="#二临界区与保护对象保护数据还是保护不变量" data-toc-target="二临界区与保护对象保护数据还是保护不变量">二、临界区与保护对象：保护数据还是保护不变量</a>  <a class="toc-item toc-lv3" href="#什么是不变量" data-toc-target="什么是不变量">什么是不变量</a>  <a class="toc-item toc-lv3" href="#临界区是不变量被破坏的时间窗" data-toc-target="临界区是不变量被破坏的时间窗">临界区是「不变量被破坏的时间窗」</a>  <a class="toc-item toc-lv3" href="#锁的粒度" data-toc-target="锁的粒度">锁的粒度</a>  <a class="toc-item toc-lv3" href="#读也要进临界区" data-toc-target="读也要进临界区">读也要进临界区</a>  <a class="toc-item toc-lv3" href="#保护对象清单" data-toc-target="保护对象清单">保护对象清单</a>  <a class="toc-item toc-lv2" href="#三原子操作atomic_tatomic64_t位操作refcount_t" data-toc-target="三原子操作atomic_tatomic64_t位操作refcount_t">三、原子操作：atomic_t、atomic64_t、位操作、refcount_t</a>  <a class="toc-item toc-lv3" href="#atomic_t" data-toc-target="atomic_t">atomic_t</a>  <a class="toc-item toc-lv3" href="#atomic64_t" data-toc-target="atomic64_t">atomic64_t</a>  <a class="toc-item toc-lv3" href="#位操作" data-toc-target="位操作">位操作</a>  <a class="toc-item toc-lv3" href="#refcount_t-与-atomic_t-的差别" data-toc-target="refcount_t-与-atomic_t-的差别">refcount_t 与 atomic_t 的差别</a>  <a class="toc-item toc-lv3" href="#原子操作不等于免锁" data-toc-target="原子操作不等于免锁">原子操作不等于免锁</a>  <a class="toc-item toc-lv2" href="#四自旋锁spin_lockirqsavebh嵌套规则" data-toc-target="四自旋锁spin_lockirqsavebh嵌套规则">四、自旋锁：spin_lock、irqsave、bh、嵌套规则</a>  <a class="toc-item toc-lv3" href="#基本用法" data-toc-target="基本用法">基本用法</a>  <a class="toc-item toc-lv3" href="#三个变体" data-toc-target="三个变体">三个变体</a>  <a class="toc-item toc-lv3" href="#硬中断里的写法" data-toc-target="硬中断里的写法">硬中断里的写法</a>  <a class="toc-item toc-lv3" href="#嵌套规则" data-toc-target="嵌套规则">嵌套规则</a>  <a class="toc-item toc-lv3" href="#为什么不能睡眠" data-toc-target="为什么不能睡眠">为什么不能睡眠</a>  <a class="toc-item toc-lv3" href="#自旋锁临界区要短" data-toc-target="自旋锁临界区要短">自旋锁临界区要短</a>  <a class="toc-item toc-lv3" href="#preempt_rt-的差别" data-toc-target="preempt_rt-的差别">PREEMPT_RT 的差别</a>  <a class="toc-item toc-lv2" href="#五读写锁与-seqlockrwlockseqlock顺序锁的适用场景" data-toc-target="五读写锁与-seqlockrwlockseqlock顺序锁的适用场景">五、读写锁与 seqlock：rwlock、seqlock、顺序锁的适用场景</a>  <a class="toc-item toc-lv3" href="#rwlock_t" data-toc-target="rwlock_t">rwlock_t</a>  <a class="toc-item toc-lv3" href="#rwsem" data-toc-target="rwsem">rwsem</a>  <a class="toc-item toc-lv3" href="#seqlock写者优先读者重试" data-toc-target="seqlock写者优先读者重试">seqlock：写者优先，读者重试</a>  <a class="toc-item toc-lv3" href="#rwlockseqlockrcu-怎么选" data-toc-target="rwlockseqlockrcu-怎么选">rwlock、seqlock、RCU 怎么选</a>  <a class="toc-item toc-lv2" href="#六信号量与互斥量mutexrt_mutexdownup可睡眠上下文" data-toc-target="六信号量与互斥量mutexrt_mutexdownup可睡眠上下文">六、信号量与互斥量：mutex、rt_mutex、down/up、可睡眠上下文</a>  <a class="toc-item toc-lv3" href="#mutex" data-toc-target="mutex">mutex</a>  <a class="toc-item toc-lv3" href="#mutex-的规则" data-toc-target="mutex-的规则">mutex 的规则</a>  <a class="toc-item toc-lv3" href="#rt_mutex" data-toc-target="rt_mutex">rt_mutex</a>  <a class="toc-item toc-lv3" href="#semaphore" data-toc-target="semaphore">semaphore</a>  <a class="toc-item toc-lv3" href="#mutex-与-semaphore-的差别" data-toc-target="mutex-与-semaphore-的差别">mutex 与 semaphore 的差别</a>  <a class="toc-item toc-lv3" href="#什么时候用睡眠锁" data-toc-target="什么时候用睡眠锁">什么时候用睡眠锁</a>  <a class="toc-item toc-lv2" href="#七完成量-completion等待某个事件" data-toc-target="七完成量-completion等待某个事件">七、完成量 completion：等待某个事件</a>  <a class="toc-item toc-lv3" href="#基本用法-1" data-toc-target="基本用法-1">基本用法</a>  <a class="toc-item toc-lv3" href="#带超时" data-toc-target="带超时">带超时</a>  <a class="toc-item toc-lv3" href="#可中断等待" data-toc-target="可中断等待">可中断等待</a>  <a class="toc-item toc-lv3" href="#典型模式isr-唤醒进程" data-toc-target="典型模式isr-唤醒进程">典型模式：ISR 唤醒进程</a>  <a class="toc-item toc-lv3" href="#复用与-reinit" data-toc-target="复用与-reinit">复用与 reinit</a>  <a class="toc-item toc-lv3" href="#completion-与-semaphore-的差别" data-toc-target="completion-与-semaphore-的差别">completion 与 semaphore 的差别</a>  <a class="toc-item toc-lv2" href="#八rcu读侧无锁宽限期rcu_read_locksynchronize_rcucall_rcu" data-toc-target="八rcu读侧无锁宽限期rcu_read_locksynchronize_rcucall_rcu">八、RCU：读侧无锁、宽限期、rcu_read_lock、synchronize_rcu、call_rcu</a>  <a class="toc-item toc-lv3" href="#读侧" data-toc-target="读侧">读侧</a>  <a class="toc-item toc-lv3" href="#写侧" data-toc-target="写侧">写侧</a>  <a class="toc-item toc-lv3" href="#宽限期" data-toc-target="宽限期">宽限期</a>  <a class="toc-item toc-lv3" href="#rcu-的变体" data-toc-target="rcu-的变体">RCU 的变体</a>  <a class="toc-item toc-lv3" href="#rcu-的边界" data-toc-target="rcu-的边界">RCU 的边界</a>  <a class="toc-item toc-lv2" href="#九内存屏障编译器屏障cpu-屏障smp_mbrmbwmbacquirerelease-语义" data-toc-target="九内存屏障编译器屏障cpu-屏障smp_mbrmbwmbacquirerelease-语义">九、内存屏障：编译器屏障、CPU 屏障、smp_mb/rmb/wmb、acquire/release 语义</a>  <a class="toc-item toc-lv3" href="#编译器屏障" data-toc-target="编译器屏障">编译器屏障</a>  <a class="toc-item toc-lv3" href="#cpu-屏障" data-toc-target="cpu-屏障">CPU 屏障</a>  <a class="toc-item toc-lv3" href="#smp-屏障" data-toc-target="smp-屏障">SMP 屏障</a>  <a class="toc-item toc-lv3" href="#消息传递的标准写法" data-toc-target="消息传递的标准写法">消息传递的标准写法</a>  <a class="toc-item toc-lv3" href="#read_once--write_once" data-toc-target="read_once--write_once">READ_ONCE / WRITE_ONCE</a>  <a class="toc-item toc-lv3" href="#屏障速查表" data-toc-target="屏障速查表">屏障速查表</a>  <a class="toc-item toc-lv3" href="#一个常错的例子" data-toc-target="一个常错的例子">一个常错的例子</a>  <a class="toc-item toc-lv2" href="#十无锁编程在-linux-里的边界什么时候能用什么时候别碰" data-toc-target="十无锁编程在-linux-里的边界什么时候能用什么时候别碰">十、无锁编程在 Linux 里的边界：什么时候能用、什么时候别碰</a>  <a class="toc-item toc-lv3" href="#可以用的场景" data-toc-target="可以用的场景">可以用的场景</a>  <a class="toc-item toc-lv3" href="#别碰的场景" data-toc-target="别碰的场景">别碰的场景</a>  <a class="toc-item toc-lv3" href="#cas-循环" data-toc-target="cas-循环">CAS 循环</a>  <a class="toc-item toc-lv3" href="#aba" data-toc-target="aba">ABA</a>  <a class="toc-item toc-lv3" href="#验证工具" data-toc-target="验证工具">验证工具</a>  <a class="toc-item toc-lv2" href="#十一死锁与-lockdep锁序abbalockdep-报告怎么读" data-toc-target="十一死锁与-lockdep锁序abbalockdep-报告怎么读">十一、死锁与 lockdep：锁序、ABBA、lockdep 报告怎么读</a>  <a class="toc-item toc-lv3" href="#abba-死锁" data-toc-target="abba-死锁">ABBA 死锁</a>  <a class="toc-item toc-lv3" href="#锁序规则" data-toc-target="锁序规则">锁序规则</a>  <a class="toc-item toc-lv3" href="#lockdep-报告" data-toc-target="lockdep-报告">lockdep 报告</a>  <a class="toc-item toc-lv3" href="#lockdep-的局限" data-toc-target="lockdep-的局限">lockdep 的局限</a>  <a class="toc-item toc-lv3" href="#死锁的其他形状" data-toc-target="死锁的其他形状">死锁的其他形状</a>  <a class="toc-item toc-lv2" href="#十二选型决策表与常见错误" data-toc-target="十二选型决策表与常见错误">十二、选型决策表与常见错误</a>  <a class="toc-item toc-lv3" href="#选型决策表" data-toc-target="选型决策表">选型决策表</a>  <a class="toc-item toc-lv3" href="#故障对照表" data-toc-target="故障对照表">故障对照表</a>  <a class="toc-item toc-lv3" href="#常见错误清单" data-toc-target="常见错误清单">常见错误清单</a>  <a class="toc-item toc-lv3" href="#最后一条经验" data-toc-target="最后一条经验">最后一条经验</a>  </nav> </div>  </aside>  </div> </div> </section> <section class="app-window app-window--hidden" data-app="search" data-windowed="true">  <div class="window-bar"> <div class="window-dots"> <button class="wdot wdot-close" type="button" aria-label="关闭"></button> <button class="wdot wdot-min" type="button" aria-label="最小化"></button> <button class="wdot wdot-max" type="button" aria-label="展开"></button> </div> <div class="window-title">搜索</div> <div class="window-actions">  <button class="wbtn wbtn-close-touch" type="button" data-act="close" aria-label="关闭窗口" title="关闭">✕</button> </div> </div>  <div class="window-content"> <div class="search-pane"> <input type="search" id="search-input" placeholder="输入关键词，回车搜索…" autocomplete="off"> <div id="search-results" class="search-results"><p class="search-hint">共 798 篇笔记</p></div> </div> </div> </section>  <div class="graph-modal-backdrop" id="graph-modal-backdrop" aria-hidden="true"> <div class="graph-modal-window"> <div class="graph-modal-header"> <div class="graph-modal-tabs"> <button class="graph-tab-btn active" data-tab="local">局部关系图</button> <button class="graph-tab-btn" data-tab="global">全库知识网络</button> </div> <div class="graph-modal-tools"> <input type="text" id="graph-search" placeholder="搜索图谱节点…" class="graph-search-input" autocomplete="off"> <button class="graph-close-btn" id="graph-modal-close" aria-label="关闭">✕</button> </div> </div> <div class="graph-modal-body"> <div id="modal-graph-container"> <svg id="modal-graph-svg" width="100%" height="100%"></svg> <canvas id="modal-graph-canvas"></canvas> </div> </div> </div> </div>  </div> </div> </div> </div> <script> window.__SITE__ = { total: 798 }; </script> <script src="/js/tree.js"></script> <script src="/js/toc.js"></script> <script src="/js/window-manager.js"></script> <script src="/js/code-copy.js"></script> <script src="/js/mermaid-loader.js"></script> <script src="/js/search.js"></script> <script src="/js/notice.js"></script>  <script src="/js/d3.min.js"></script> <script src="/js/graph.js"></script>   <script> window.__GRAPH_DATA__ = {"nodes":[{"id":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","title":"内核同步机制：自旋锁、RCU 与内存屏障","url":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","type":"current"},{"id":"/B.内核/06-内核同步/RCU：从-classic-到-sleepable-的实现演进/","title":"RCU：从 classic 到 sleepable 的实现演进","url":"/B.内核/06-内核同步/RCU：从-classic-到-sleepable-的实现演进/","type":"neighbor"},{"id":"/B.内核/06-内核同步/RCU：原理、API-与使用/","title":"RCU：原理、API 与使用","url":"/B.内核/06-内核同步/RCU：原理、API-与使用/","type":"neighbor"},{"id":"/B.内核/06-内核同步/spinlock：自旋锁的原理、实现与陷阱/","title":"spinlock：自旋锁的原理、实现与陷阱","url":"/B.内核/06-内核同步/spinlock：自旋锁的原理、实现与陷阱/","type":"neighbor"},{"id":"/B.内核/06-内核同步/信号量、completion-与-Per-CPU/","title":"信号量、completion 与 Per-CPU","url":"/B.内核/06-内核同步/信号量、completion-与-Per-CPU/","type":"neighbor"}],"links":[{"source":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","target":"/B.内核/06-内核同步/RCU：从-classic-到-sleepable-的实现演进/","type":"neighbor"},{"source":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","target":"/B.内核/06-内核同步/RCU：原理、API-与使用/","type":"neighbor"},{"source":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","target":"/B.内核/06-内核同步/spinlock：自旋锁的原理、实现与陷阱/","type":"neighbor"},{"source":"/B.内核/06-内核同步/内核同步机制：自旋锁、RCU-与内存屏障/","target":"/B.内核/06-内核同步/信号量、completion-与-Per-CPU/","type":"neighbor"}]}; </script>   <div id="reading-progress-bar"></div> <script> (function() { var bar = document.getElementById('reading-progress-bar'); var scroller = document.querySelector('.reader-main'); if (!bar || !scroller) return; scroller.addEventListener('scroll', function() { var scrolled = scroller.scrollTop; var total = scroller.scrollHeight - scroller.clientHeight; bar.style.width = (total > 0 ? (scrolled / total * 100) : 0) + '%'; }, { passive: true }); })(); </script> <script src="https://cdn.jsdelivr.net/npm/@fancyapps/ui@5.0/dist/fancybox/fancybox.umd.js"></script> <script> document.addEventListener('DOMContentLoaded', function() { document.querySelectorAll('.article-body img').forEach(function(img) { var parent = img.parentElement; if (parent.tagName !== 'A') { var a = document.createElement('a'); a.href = img.src; a.setAttribute('data-fancybox', 'gallery'); a.setAttribute('data-caption', img.alt || ''); parent.insertBefore(a, img); a.appendChild(img); } }); if (typeof Fancybox !== 'undefined') { Fancybox.bind("[data-fancybox='gallery']", {}); } }); </script>   <script> window.__COMMENTS_CONFIG__ = { repo: "LemonCyan/LemonCyan.github.io", repoId: "R_kgDOKi1Owg", category: "Announcements", categoryId: "DIC_kwDOKi1Ows4DERse", mapping: "pathname", reactionsEnabled: "1", inputPosition: "top", lang: "zh-CN" }; </script> <script src="/js/comments.js"></script>  </body> </html>
