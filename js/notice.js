@@ -1,34 +1,50 @@
-/* 桌面右下角公告卡：首次访问 / 刷新时出现，超时自动关闭，也可手动关闭。
+/* 桌面右下角公告卡：只在「本次会话第一次进入首页」时出现一次，超时自动关闭，也可手动关闭。
    纯前端、无依赖，样式见 /css/notice.css。 */
 (function () {
   'use strict';
 
-  // 每次加载页面都显示（不做 localStorage 记忆），刷新即再次出现。
-  var AUTO_CLOSE_MS = 20000;   // 自动关闭时间；设 0 表示不自动关闭
+  var AUTO_CLOSE_MS = 10000;   // 自动关闭时间；设 0 表示不自动关闭
   var TITLE = '十二条生活原则';
   var OK_TEXT = '知道了';
 
-  // 显示时机：只在「首次访问」和「刷新」时出现。
-  // 站内点击链接跳页面属于普通导航，不该每次弹（本站是静态站，每次跳页都是整页加载）。
-  // 想改成"每次加载都弹"，把下面这行改成 true。
-  var ALWAYS_SHOW = false;
+  // 显示时机（按需求收敛，只留一条规则）：
+  //   1. 只在首页出现 —— 文章页 / 目录页 / 3.app 页一律不弹；
+  //   2. 本次会话只出现一次 —— 从首页点进别的链接、再点回首页、刷新首页，都不再弹。
+  // 想改成"每次打开首页都弹"，把 SEEN_STORAGE 设为 'memory'；
+  // 想改成"整个浏览器只弹一次"（永不再出现），设为 'local'。
+  var SEEN_KEY = 'notice-seen';
+  var SEEN_STORAGE = 'session';   // session | memory | local
 
-  function firstLoadOrReload() {
-    if (ALWAYS_SHOW) return true;
-    var nav = window.performance && performance.getEntriesByType
-      ? performance.getEntriesByType('navigation')[0] : null;
-    var type = nav ? nav.type : '';
-    if (type === 'reload') return true;             // 刷新
-    if (type === 'back_forward') return false;      // 前进 / 后退
-    if (type === 'prerender') return false;
-    // navigate（或拿不到类型）：站外进入 / 直接输地址 → 弹；站内跳转 → 不弹
-    var ref = document.referrer;
-    if (!ref) return true;
+  // 首页判定：优先看模板给的 body[data-page="home"]（layout.html 里 isHome 时输出），
+  // 拿不到标记时退回 URL 判断，兼容 / 与 /index.html 两种写法。
+  function isHomePage() {
+    var body = document.body;
+    if (body && body.getAttribute('data-page') === 'home') return true;
+    if (body && body.hasAttribute('data-page')) return false;
+    var p = location.pathname.replace(/index\.html?$/i, '');
+    return p === '/' || p === '';
+  }
+
+  function store() {
     try {
-      return new URL(ref).origin !== location.origin;
-    } catch (e) {
-      return true;
-    }
+      if (SEEN_STORAGE === 'local') return window.localStorage;
+      if (SEEN_STORAGE === 'session') return window.sessionStorage;
+    } catch (e) {}
+    return null;
+  }
+
+  function alreadySeen() {
+    var s = store();
+    try { return !!(s && s.getItem(SEEN_KEY) === '1'); } catch (e) { return false; }
+  }
+
+  function markSeen() {
+    var s = store();
+    try { if (s) s.setItem(SEEN_KEY, '1'); } catch (e) {}
+  }
+
+  function shouldShow() {
+    return isHomePage() && !alreadySeen();
   }
 
   var ITEMS = [
@@ -57,7 +73,10 @@
 
   function mount() {
     if (document.querySelector('.notice')) return; // 防止重复注入
-    if (!firstLoadOrReload()) return;              // 站内跳页不打扰
+    if (!shouldShow()) return;                     // 非首页 / 本次会话已弹过 → 不打扰
+
+    // 立即记下「已弹过」：即使这张卡马上被手动关掉，本次会话后续页面也不再出现。
+    markSeen();
 
     var card = el('aside', 'notice');
     card.setAttribute('role', 'complementary');
