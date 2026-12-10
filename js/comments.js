@@ -1,1 +1,58 @@
-(function(){const e=window.__COMMENTS_CONFIG__,i=document.getElementById("giscus-container");if(!e||!i)return;function r(){return document.body.dataset.scheme==="dark"||localStorage.getItem("site-scheme")==="dark"?"dark":"light"}const t=document.createElement("script");t.src="https://giscus.app/client.js",t.setAttribute("data-repo",e.repo),t.setAttribute("data-repo-id",e.repoId),t.setAttribute("data-category",e.category),t.setAttribute("data-category-id",e.categoryId),t.setAttribute("data-mapping",e.mapping||"pathname"),t.setAttribute("data-strict","0"),t.setAttribute("data-reactions-enabled",e.reactionsEnabled||"1"),t.setAttribute("data-emit-metadata","0"),t.setAttribute("data-input-position",e.inputPosition||"top"),t.setAttribute("data-theme",r()),t.setAttribute("data-lang",e.lang||"zh-CN"),t.setAttribute("data-loading","lazy"),t.crossOrigin="anonymous",t.async=!0,i.appendChild(t);function n(){const s=r(),a=document.querySelector("iframe.giscus-frame");a&&a.contentWindow&&a.contentWindow.postMessage({giscus:{setConfig:{theme:s}}},"https://giscus.app")}new MutationObserver(s=>{for(const a of s)a.attributeName==="data-scheme"&&n()}).observe(document.body,{attributes:!0,attributeFilter:["data-scheme"]})})();
+// Giscus 评论系统初始化与深浅色主题跟随
+(function () {
+  const cfg = window.__COMMENTS_CONFIG__;
+  const container = document.getElementById('giscus-container');
+  if (!cfg || !container) return;
+
+  function getGiscusTheme() {
+    const isDark =
+      document.body.dataset.scheme === 'dark' ||
+      localStorage.getItem('site-scheme') === 'dark';
+    return isDark ? 'dark' : 'light';
+  }
+
+  const script = document.createElement('script');
+  script.src = 'https://giscus.app/client.js';
+  script.setAttribute('data-repo', cfg.repo);
+  script.setAttribute('data-repo-id', cfg.repoId);
+  script.setAttribute('data-category', cfg.category);
+  script.setAttribute('data-category-id', cfg.categoryId);
+  script.setAttribute('data-mapping', cfg.mapping || 'pathname');
+  script.setAttribute('data-strict', '0');
+  script.setAttribute('data-reactions-enabled', cfg.reactionsEnabled || '1');
+  script.setAttribute('data-emit-metadata', '0');
+  script.setAttribute('data-input-position', cfg.inputPosition || 'top');
+  script.setAttribute('data-theme', getGiscusTheme());
+  script.setAttribute('data-lang', cfg.lang || 'zh-CN');
+  script.setAttribute('data-loading', 'lazy');
+  script.crossOrigin = 'anonymous';
+  script.async = true;
+
+  container.appendChild(script);
+
+  // 监听主题切换，实时通过 postMessage 通知 Giscus iframe 更新主题
+  function updateGiscusTheme() {
+    const theme = getGiscusTheme();
+    const iframe = document.querySelector('iframe.giscus-frame');
+    if (iframe && iframe.contentWindow) {
+      iframe.contentWindow.postMessage(
+        { giscus: { setConfig: { theme } } },
+        'https://giscus.app'
+      );
+    }
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.attributeName === 'data-scheme') {
+        updateGiscusTheme();
+      }
+    }
+  });
+
+  observer.observe(document.body, {
+    attributes: true,
+    attributeFilter: ['data-scheme'],
+  });
+})();
+
