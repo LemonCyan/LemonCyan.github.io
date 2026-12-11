@@ -300,7 +300,7 @@
 
         if (hoveredNode) {
           tooltip.html(
-            '<span class="graph-tooltip-tag" style="background:' + (hoveredNode.color || 'var(--accent)') + ';color:#fff">' +
+            '<span class="graph-tooltip-tag" style="background:' + (hoveredNode.color || '#c63d68') + '22;color:' + (hoveredNode.color || '#c63d68') + '">' +
             (hoveredNode.top || '知识节点') + '</span>' +
             '<div style="font-weight:600;margin-top:2px">' + (hoveredNode.title || '') + '</div>' +
             '<div style="font-size:10px;color:var(--text-tertiary);margin-top:2px">点击跳转笔记 →</div>'
@@ -358,7 +358,7 @@
       // 高亮连线
       if (hoveredNode) {
         ctx.beginPath();
-        ctx.strokeStyle = '#2b6cff';
+        ctx.strokeStyle = isDark ? '#f29bb6' : '#c63d68';
         ctx.lineWidth = 1.8 / transform.k;
         for (var j = 0; j < links.length; j++) {
           var lk = links[j];
@@ -391,18 +391,18 @@
 
         if (hoveredNode) {
           if (isHovered || isConnected) {
-            ctx.fillStyle = n.color || '#2b6cff';
+            ctx.fillStyle = n.color || (isDark ? '#f29bb6' : '#c63d68');
           } else {
             ctx.fillStyle = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)';
           }
         } else if (filterQuery) {
           if (isMatchFilter) {
-            ctx.fillStyle = n.color || '#2b6cff';
+            ctx.fillStyle = n.color || (isDark ? '#f29bb6' : '#c63d68');
           } else {
             ctx.fillStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
           }
         } else {
-          ctx.fillStyle = n.color || (isDark ? '#94a3b8' : '#64748b');
+          ctx.fillStyle = n.color || (isDark ? '#b8aa9c' : '#8b7463');
         }
         ctx.fill();
 
@@ -430,7 +430,7 @@
           }
 
           if (showText) {
-            ctx.fillStyle = isDark ? '#f1f5f9' : '#0f172a';
+            ctx.fillStyle = isDark ? '#ede4d8' : '#43352e';
             ctx.fillText(nd.title, nd.x + 8, nd.y);
           }
         }
