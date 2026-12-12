@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'">
 <title>点点柠檬·放置大亨</title>
@@ -561,7 +561,9 @@
       if (r.width > 60 && r.height > 60) { W = r.width; H = r.height; }
     }
     cssW = Math.max(240, Math.round(W));
-    cssH = Math.max(320, Math.round(H));
+    // 不再强制最小 320：手机横屏时 iframe 可能只有两三百像素高，
+    // 抬高画布会把底部商店裁掉，反而完全不能玩。
+    cssH = Math.max(180, Math.round(H));
     dpr = Math.min(3, window.devicePixelRatio || 1);
     readSafeArea();
   }
@@ -650,6 +652,7 @@
 
     drawHUD();
     drawLemon(false);
+    drawStats();
     drawFx();
     drawPanel();
     if (phase === 'won') { hotspots.length = 0; drawWin(); }
@@ -928,33 +931,54 @@
       rr(listX + listW + 2 * s, thumbY, 4 * s, thumbH, 2 * s);
       ctx.fill();
     }
-
-    // Stats card fills the panel below short lists.
-    if (contentH < listH) {
-      var sy = listTop + contentH + 12 * s;
-      var sh = Math.min(listH - contentH - 12 * s, 118 * s);
-      if (sh > 54 * s) drawStats(listX, sy, listW, sh);
-    }
   }
 
-  function drawStats(x, y, w, h) {
+  /* 累计数据固定在点击区上方两角，不随商店条目数量被挤到面板底部。 */
+  function drawStats() {
     var s = LAY.s;
-    rr(x, y, w, h, 16 * s);
-    ctx.fillStyle = 'rgba(246,241,224,0.9)';
-    ctx.fill();
-    var cx1 = x + 18 * s, cx2 = x + w * 0.56;
-    var row1 = y + h * 0.28, row2 = y + h * 0.72;
-    var lab = clamp(11.5 * s, 9, 14);
-    var val = clamp(14 * s, 11, 18);
+    var top = LAY.hudTop + LAY.hudH + 8 * s;
+    var pad = 10 * s;
+    var rightEdge = LAY.wide ? LAY.panelX - 8 * s : LAY.W;
+    var labSize = clamp(10.5 * s, 9, 13);
+    var valSize = clamp(12.5 * s, 10, 16);
+    var lineH = valSize + 6 * s;
+    LAY.statsBottom = top + 2 * lineH + 8 * s;
+    var leftRows = [
+      ['累计赚取', fmt(S.earned)],
+      ['点击次数', fmt(S.taps)]
+    ];
+    var rightRows = [
+      ['暴击率', pct(critChance()) + ' ×' + R.critMult],
+      ['离线收益', R.offlineHours + ' 小时']
+    ];
 
-    text('累计赚取', cx1, row1 - 9 * s, lab, '#9C8A5A');
-    text(fmt(S.earned), cx1, row1 + 9 * s, val, '#6B4E00', 'bold');
-    text('点击次数', cx2, row1 - 9 * s, lab, '#9C8A5A');
-    text(fmt(S.taps), cx2, row1 + 9 * s, val, '#6B4E00', 'bold');
-    text('暴击率', cx1, row2 - 9 * s, lab, '#9C8A5A');
-    text(pct(critChance()) + ' ×' + R.critMult, cx1, row2 + 9 * s, val, '#6B4E00', 'bold');
-    text('离线收益', cx2, row2 - 9 * s, lab, '#9C8A5A');
-    text(R.offlineHours + ' 小时', cx2, row2 + 9 * s, val, '#6B4E00', 'bold');
+    function measure(str, size, weight) {
+      font(size, weight || 'normal');
+      return ctx.measureText(str).width;
+    }
+    function block(rows, x) {
+      var w = 0;
+      for (var i = 0; i < rows.length; i++) {
+        w = Math.max(w, measure(rows[i][0], labSize) + 4 * s + measure(rows[i][1], valSize, 'bold'));
+      }
+      w = Math.min(w + 16 * s, rightEdge - 2 * pad);
+      var h = rows.length * lineH + 8 * s;
+      rr(x, top, w, h, 10 * s);
+      ctx.fillStyle = 'rgba(255,255,255,0.62)';
+      ctx.fill();
+      for (var j = 0; j < rows.length; j++) {
+        var y = top + 4 * s + j * lineH + lineH / 2;
+        text(rows[j][0], x + 8 * s, y, labSize, '#9C8A5A');
+        text(rows[j][1], x + 8 * s + measure(rows[j][0], labSize) + 4 * s, y, valSize, '#6B4E00', 'bold');
+      }
+    }
+
+    block(leftRows, pad);
+    var rightW = 0;
+    for (var k = 0; k < rightRows.length; k++) {
+      rightW = Math.max(rightW, measure(rightRows[k][0], labSize) + 4 * s + measure(rightRows[k][1], valSize, 'bold'));
+    }
+    block(rightRows, rightEdge - pad - Math.min(rightW + 16 * s, rightEdge - 2 * pad));
   }
 
   function drawRow(it, x, y, w, h) {
@@ -999,7 +1023,15 @@
     }
 
     if (!maxed) {
-      addHotspot(x, y, w, h, function () { buy(it, x + w / 2, y + h * 0.5); });
+      // 只让列表可见区域内的部分可点：滚到列表上方被裁掉的行不能盖住
+      // x1 / x10 / MAX 三个切换按钮。
+      var hotTop = Math.max(y, LAY.listTop);
+      var hotBottom = Math.min(y + h, LAY.listTop + LAY.listH);
+      if (hotBottom > hotTop) {
+        var fx = x + w / 2;
+        var fy = Math.min(Math.max(y + h * 0.5, hotTop), hotBottom);
+        addHotspot(x, hotTop, w, hotBottom - hotTop, function () { buy(it, fx, fy); });
+      }
     }
   }
   function drawTitle() {
@@ -1091,8 +1123,9 @@
   function drawToasts() {
     var W = LAY.W, s = LAY.s;
     var cx = LAY.wide ? LAY.lemonX : W / 2;
-    // Sits in the gap between the HUD and the shop panel, never over a button.
+    // Sits below the corner stats; never covers the tap-area parameter block.
     var baseY = LAY.hudTop + LAY.hudH + 22 * s;
+    if (phase === 'playing' && LAY.statsBottom) baseY = Math.max(baseY, LAY.statsBottom + 10 * s);
     for (var i = 0; i < toasts.length; i++) {
       var t = toasts[i];
       var a = Math.min(1, t.age * 6) * Math.min(1, (t.life - t.age) * 3);
@@ -1149,9 +1182,11 @@
     if (!rec) return;
     var p = pointerPos(e);
     rec.x = p.x; rec.y = p.y;
-    var d = Math.abs(p.y - rec.y0);
+    // Track drag distance in every mode, not only while scrolling the panel:
+    // a gesture that starts on the lemon and ends over the shop must not buy.
+    var d = Math.max(Math.abs(p.x - rec.x0), Math.abs(p.y - rec.y0));
+    rec.moved = Math.max(rec.moved, d);
     if (rec.mode === 'panel') {
-      rec.moved = Math.max(rec.moved, d);
       scroll = clamp(rec.scroll0 - (p.y - rec.y0), 0, maxScroll);
     }
     e.preventDefault();

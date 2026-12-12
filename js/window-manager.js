@@ -6,11 +6,12 @@
   let zTop = 10;
   let lastFocused = null;
 
-  // 窄屏（手机）判定：与 CSS 的 900px 断点保持一致。
-  // 手机上窗口一律整屏、没有拖拽缩放，红黄绿圆点也被 CSS 收起来了，
+  // 窄屏（手机）判定：与 CSS 的断点保持一致。
+  // 900px 以下，以及 1100px 以下的横屏手机（高度 ≤520px），都按手机处理：
+  // 窗口一律整屏、没有拖拽缩放，红黄绿圆点也被 CSS 收起来了，
   // 所以交互必须换一套「能点得到」的做法，见下面各处注释。
   function isNarrow() {
-    return window.matchMedia('(max-width: 900px)').matches;
+    return window.matchMedia('(max-width: 900px), (max-width: 1100px) and (max-height: 520px)').matches;
   }
 
   function windows() {
