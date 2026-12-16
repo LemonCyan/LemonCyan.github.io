@@ -267,6 +267,7 @@
     { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
     { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',  tencent: null },
     { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf', tencent: 'sh510300' },
+    { code: '588000', secid: '1.588000',  name: '科创50ETF',        assetType: 'cn_etf', tencent: 'sh588000' },
     { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf', tencent: 'sz159915' },
     { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf', tencent: 'sh513130' },
     { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf', tencent: 'sz159941' },
