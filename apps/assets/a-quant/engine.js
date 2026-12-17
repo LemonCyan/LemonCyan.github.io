@@ -264,19 +264,19 @@
   const MAX_SCAN_CONCURRENCY = 6;
   const KEEP_BARS = 320;
   const ALL_ITEMS = [
-    { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
-    { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',  tencent: null },
-    { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf', tencent: 'sh510300' },
-    { code: '588000', secid: '1.588000',  name: '科创50ETF',        assetType: 'cn_etf', tencent: 'sh588000' },
-    { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf', tencent: 'sz159915' },
-    { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf', tencent: 'sh513130' },
-    { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf', tencent: 'sz159941' },
-    { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf', tencent: 'sh512800' },
-    { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf', tencent: 'sh512010' },
-    { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf', tencent: 'sh515220' },
-    { code: '159934', secid: '0.159934',  name: '黄金ETF',          assetType: 'cn_etf', tencent: 'sz159934' },
-    { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf', tencent: 'sh510880' },
-    { code: '161129', secid: '0.161129',  name: '原油LOF易方达',    assetType: 'cn_lof', tencent: 'sz161129' },
+    { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf',   tencent: null },
+    { code: 'CLF',    secid: 'CL=F',      name: 'WTI 原油期货',     assetType: 'us_future', tencent: null },
+    { code: 'GCF',    secid: 'GC=F',      name: 'COMEX 黄金期货',   assetType: 'us_future', tencent: null },
+    { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',    tencent: null },
+    { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf',   tencent: null },
+    { code: '588000', secid: '1.588000',  name: '科创50ETF',        assetType: 'cn_etf',   tencent: null },
+    { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf',   tencent: null },
+    { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf',   tencent: null },
+    { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf',   tencent: null },
+    { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf',   tencent: null },
+    { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf',   tencent: null },
+    { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf',   tencent: null },
+    { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf',   tencent: null },
   ];
   const META_BY_CODE = new Map(ALL_ITEMS.map((item) => [item.code.toUpperCase(), item]));
   function toFinite(v) {

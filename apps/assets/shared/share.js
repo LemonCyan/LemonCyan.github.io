@@ -31,7 +31,7 @@
       var d = String(r.date || '');
       var v = num.toPosNum(r.v);
       if (d && v !== null) {
-        return { date: d, v: v, m5: Number(r.m5), records: records, idx: i };
+        return { date: d, v: v, records: records, idx: i };
       }
     }
     return null;
