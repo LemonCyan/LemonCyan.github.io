@@ -677,68 +677,14 @@
         renderIndexChart(blk);
       }
 
-      // ── 悬浮联动：把左侧卡片切到鼠标所指那天的数据 ──────────────────────
-      // 卡片默认显示 summary（最新交易日）。鼠标在图上移动时，用 rows[idx] 反推：
-      //   · 点位 / 涨跌幅 → 直接取当天和前一天的 close
-      //   · 申赎基准       → 用同一套两段线性模型系数，代入「截至当天的过去 N 日涨跌幅」
-      //   · R²             → 模型系数是全样本拟合的固定值，悬浮时不重算，只标注「全样本」
-      // 这样悬浮看到的是「如果站在那天，模型会给出的预测」，与右侧曲线严格同一天。
-      //
-      // 注意：模型要看「过去 N 日」，而图上只画了当前区间（6M 才 125 根）。
-      // 所以必须回到**完整历史**上定位，否则 6M 视图的前 60 根全都算不出预测。
-      // 两段线性模型的预测。r 超出训练集观测区间时先夹到边界再代入：
-      // 低段斜率很陡（HS300 约 -7.5），r 只偏离区间一点，预测就会被放大到离谱，
-      // 而边界外没有任何样本支撑。夹住 r 等于「按历史上最极端的情形估算」。
-      // 后端 b_etf.py 的 _predict_clamped 是同一套规则，两边必须一致。
-      function predictFlow(fr, r) {
-        const raw = fr.base + fr.slope_low * Math.min(r - fr.bp, 0) + fr.slope_high * Math.max(r - fr.bp, 0);
-        if (!fin(fr.r_min) || !fin(fr.r_max)) return { pred: raw, clamped: false, rUsed: r };
-        const rUsed = Math.min(Math.max(r, fr.r_min), fr.r_max);
-        const clamped = rUsed !== r;
-        if (!clamped) return { pred: raw, clamped: false, rUsed: r };
-        const pred = fr.base + fr.slope_low * Math.min(rUsed - fr.bp, 0) + fr.slope_high * Math.max(rUsed - fr.bp, 0);
-        return { pred, clamped: true, rUsed };
-      }
-
+      // ── 悬浮联动：逐日的 chg / 申赎基准由后端 /api/etf 的 daily_stats 提供（与 records 等长、同下标）──
       function dayStats(blk, idx) {
         const view = sliceByRange(blk.records || []);
         const row = view[idx];
         if (!row) return null;
         const all = blk.records || [];
         const full = all.length > view.length ? all.findIndex((r) => r.date === row.date) : idx;
-        const at = (k) => (full >= 0 ? all[k] : undefined);
-        const fr = blk.summary && blk.summary.flow_relation;
-        const close = fin(row.close) ? row.close : null;
-        let chg = null;
-        if (close !== null) {
-          for (let i = full - 1; i >= 0; i--) {
-            const prev = all[i].close;
-            if (fin(prev) && prev !== 0) {
-              chg = (close / prev - 1) * 100;
-              break;
-            }
-          }
-        }
-        let flow = null;
-        if (fr && fin(fr.bp) && close !== null) {
-          const lb = fr.lookback;
-          if (full >= lb) {
-            const base = (at(full - lb) || {}).close;
-            if (fin(base) && base !== 0) {
-              const past = (close / base - 1) * 100;
-              const p = predictFlow(fr, past);
-              flow = {
-                date: row.date,
-                past_return: past,
-                pred_next20: p.pred,
-                clamped: p.clamped,
-                r_used: p.rUsed,
-                band_pp: fr.band_pp,
-              };
-            }
-          }
-        }
-        return { date: row.date, close, chg, flow };
+        return Array.isArray(blk.daily_stats) && full >= 0 ? (blk.daily_stats[full] || null) : null;
       }
       function setHoverIndex(idx) {
         if (state.hoverIdx === idx) return;
@@ -918,7 +864,7 @@
       ];
       (async () => {
         try {
-          const apiBase = window.APP_API_BASE || "https://lemoncyan.cc.cd";
+          const apiBase = window.APP_API_BASE || "https://blogapi.lemoncyan.cyou";
           const res = await fetch(apiBase + "/api/etf", { cache: "no-store" });
           if (!res.ok) throw new Error("HTTP " + res.status);
           const json = await res.json();
