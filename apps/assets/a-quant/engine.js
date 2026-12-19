@@ -60,6 +60,7 @@
   const KEEP_BARS = 320;
   const ALL_ITEMS = [
     { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf',   tencent: null },
+    { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf',   tencent: null },
     { code: 'CLF',    secid: 'CL=F',      name: 'WTI 原油期货',     assetType: 'us_future', tencent: null },
     { code: 'GCF',    secid: 'GC=F',      name: 'COMEX 黄金期货',   assetType: 'us_future', tencent: null },
     { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',    tencent: null },
