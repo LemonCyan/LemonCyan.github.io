@@ -1,7 +1,8 @@
+// Quant 数据客户端（MarketClient）：解析 /api/quant/:code 的 K 线与指标，格式化 Lightweight Charts 序列。
 (function (global) {
   'use strict';
 
-  // 指标（EMA/RSI/MACD/TD9/Bias144）由后端 tools/indicators.py 计算，经 /api/quant/:code 的 indicators 返回。
+  // 指标（EMA/BIAS/MACD/TD9）由后端 tools/indicators.py 计算，经 /api/quant/:code 的 indicators 返回。
   function isFiniteNum(v) {
     return typeof v === 'number' && Number.isFinite(v);
   }
@@ -19,39 +20,43 @@
     }
     return out;
   }
-  function formatTd9CountSeries(contexts, field) {
-    const out = [];
-    for (let i = 0; i < contexts.length; i++) {
-      const ctx = contexts[i];
-      const v = Number(ctx?.[field]);
-      if (Number.isFinite(v)) {
-        out.push({ time: Number(ctx.timestamp), value: v });
-      }
+  // 网格策略回测点位：{params, trades:[{date:'YYYYMMDD', side:'B'|'S', price, stop}]}
+  // → 只保留 startTime（含）之后的点，并把日期换成 K 线用的 UTC 秒。
+  function formatGridTrades(grid, startTime) {
+    if (!grid || !Array.isArray(grid.trades)) return null;
+    const trades = [];
+    for (const t of grid.trades) {
+      const ds = String(t.date || '');
+      if (!/^\d{8}$/.test(ds)) continue;
+      const time = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
+      const price = toFinite(t.price);
+      if (time === null || price === null || time < startTime) continue;
+      trades.push({ time, price, side: t.side === 'B' ? 'B' : 'S', stop: !!t.stop });
     }
-    return out;
+    return { params: grid.params || null, trades };
   }
   function formatTd9Markers(contexts) {
     const markers = [];
     for (let i = 0; i < contexts.length; i++) {
       const ctx = contexts[i];
       const t = Number(ctx.timestamp);
-      if (ctx.td9_buy_setup === 9) {
+      if (ctx.td9_buy_setup === 7 || ctx.td9_buy_setup === 9) {
         markers.push({
           time: t,
           position: 'belowBar',
           color: '#a855f7',
           shape: 'circle',
           size: 0,
-          text: ctx.td9_perfect_buy ? 'P9' : '9',
+          text: String(ctx.td9_buy_setup),
         });
-      } else if (ctx.td9_sell_setup === 9) {
+      } else if (ctx.td9_sell_setup === 7 || ctx.td9_sell_setup === 9) {
         markers.push({
           time: t,
           position: 'aboveBar',
           color: '#f59e0b',
           shape: 'circle',
           size: 0,
-          text: ctx.td9_perfect_sell ? 'P9' : '9',
+          text: String(ctx.td9_sell_setup),
         });
       }
     }
@@ -59,20 +64,20 @@
   }
   const KEEP_BARS = 320;
   const ALL_ITEMS = [
-    { code: 'TQQQ',   secid: '105.TQQQ',  name: 'TQQQ 3x做多纳指', assetType: 'us_etf',   tencent: null },
-    { code: 'SQQQ',   secid: '105.SQQQ',  name: 'SQQQ 3x做空纳指', assetType: 'us_etf',   tencent: null },
-    { code: 'CLF',    secid: 'CL=F',      name: 'WTI 原油期货',     assetType: 'us_future', tencent: null },
-    { code: 'GCF',    secid: 'GC=F',      name: 'COMEX 黄金期货',   assetType: 'us_future', tencent: null },
-    { code: '899050', secid: '0.899050',  name: '北证50',           assetType: 'index',    tencent: null },
-    { code: '510300', secid: '1.510300',  name: '沪深300ETF',       assetType: 'cn_etf',   tencent: null },
-    { code: '588000', secid: '1.588000',  name: '科创50ETF',        assetType: 'cn_etf',   tencent: null },
-    { code: '159915', secid: '0.159915',  name: '创业板ETF',        assetType: 'cn_etf',   tencent: null },
-    { code: '513130', secid: '1.513130',  name: '恒生科技ETF',      assetType: 'cn_etf',   tencent: null },
-    { code: '159941', secid: '0.159941',  name: '纳指ETF',          assetType: 'cn_etf',   tencent: null },
-    { code: '512800', secid: '1.512800',  name: '银行ETF',          assetType: 'cn_etf',   tencent: null },
-    { code: '512010', secid: '1.512010',  name: '医药ETF',          assetType: 'cn_etf',   tencent: null },
-    { code: '515220', secid: '1.515220',  name: '煤炭ETF',          assetType: 'cn_etf',   tencent: null },
-    { code: '510880', secid: '1.510880',  name: '红利ETF',          assetType: 'cn_etf',   tencent: null },
+    { code: 'TQQQ', secid: '105.TQQQ', name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
+    { code: 'SQQQ', secid: '105.SQQQ', name: 'SQQQ 3x做空纳指', assetType: 'us_etf', tencent: null },
+    { code: 'CLF', secid: 'CL=F', name: 'WTI 原油期货', assetType: 'us_future', tencent: null },
+    { code: 'GCF', secid: 'GC=F', name: 'COMEX 黄金期货', assetType: 'us_future', tencent: null },
+    { code: '899050', secid: '0.899050', name: '北证50', assetType: 'index', tencent: null },
+    { code: '510300', secid: '1.510300', name: '沪深300ETF', assetType: 'cn_etf', tencent: null },
+    { code: '588000', secid: '1.588000', name: '科创50ETF', assetType: 'cn_etf', tencent: null },
+    { code: '159915', secid: '0.159915', name: '创业板ETF', assetType: 'cn_etf', tencent: null },
+    { code: '513130', secid: '1.513130', name: '恒生科技ETF', assetType: 'cn_etf', tencent: null },
+    { code: '159941', secid: '0.159941', name: '纳指ETF', assetType: 'cn_etf', tencent: null },
+    { code: '512800', secid: '1.512800', name: '银行ETF', assetType: 'cn_etf', tencent: null },
+    { code: '512010', secid: '1.512010', name: '医药ETF', assetType: 'cn_etf', tencent: null },
+    { code: '515220', secid: '1.515220', name: '煤炭ETF', assetType: 'cn_etf', tencent: null },
+    { code: '510880', secid: '1.510880', name: '红利ETF', assetType: 'cn_etf', tencent: null },
   ];
   const META_BY_CODE = new Map(ALL_ITEMS.map((item) => [item.code.toUpperCase(), item]));
   function toFinite(v) {
@@ -86,9 +91,7 @@
     return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 1000);
   }
   function apiBase() {
-    return (typeof window !== 'undefined' && window.APP_API_BASE)
-      ? String(window.APP_API_BASE).replace(/\/$/, '')
-      : '';
+    return typeof window !== 'undefined' && window.APP_API_BASE ? String(window.APP_API_BASE).replace(/\/$/, '') : '';
   }
   function parseBackendBars(rawBars) {
     if (!Array.isArray(rawBars)) return [];
@@ -118,7 +121,6 @@
     return out.sort((x, y) => x.time_sec - y.time_sec);
   }
   async function fetchBackendJson(url) {
-
     const sep = url.indexOf('?') >= 0 ? '&' : '?';
     const res = await fetch(`${url}${sep}_t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`后端接口异常 HTTP ${res.status}: ${url}`);
@@ -141,7 +143,7 @@
       if (!bars.length) throw new Error(`后端没有标的 ${meta.code} 的 K 线数据`);
       const contexts = Array.isArray(json && json.indicators) ? json.indicators : [];
       if (!contexts.length) throw new Error(`后端没有标的 ${meta.code} 的指标数据`);
-      return { bars, contexts };
+      return { bars, contexts, grid: (json && json.grid) || null };
     },
     async getKlinePayload(symbol, { days = 90 } = {}) {
       const meta = this.getSymbolMeta(symbol);
@@ -163,13 +165,10 @@
         close: b.close,
       }));
       const indicators = {
-        ema_fast: formatSeriesForTv(contexts, 'ema_fast'),
         ema_slow: formatSeriesForTv(contexts, 'ema_slow'),
-        rsi: formatSeriesForTv(contexts, 'rsi'),
         macd_hist: formatSeriesForTv(contexts, 'macd_hist'),
         td9_markers: formatTd9Markers(contexts),
-        td9_buy_count: formatTd9CountSeries(contexts, 'td9_buy_setup'),
-        td9_sell_count: formatTd9CountSeries(contexts, 'td9_sell_setup'),
+        bias60: formatSeriesForTv(contexts, 'bias60'),
       };
       const indicatorContexts = {};
       for (const ctx of contexts) {
@@ -179,6 +178,7 @@
         candles,
         indicators,
         indicator_contexts: indicatorContexts,
+        grid: formatGridTrades(entry.grid, bars.length ? bars[0].time_sec : 0),
       };
     },
     async scanRecentSignals({ lookback = 3 } = {}) {

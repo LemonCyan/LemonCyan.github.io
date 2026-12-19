@@ -1,3 +1,4 @@
+// 共享主题工具（UMD）：读取并切换 data-scheme，监听 prefers-color-scheme。
 (function (root, factory) {
   var api = factory();
 
@@ -8,7 +9,7 @@
   if (root) {
     root.SiteTheme = api;
   }
-})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
+})(typeof window !== 'undefined' ? window : typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
   var SCHEME_ATTR = 'data-scheme';
@@ -35,9 +36,7 @@
         var saved = normalizeScheme(localStorage.getItem(SCHEME_STORAGE_KEY));
         if (saved) return saved;
       }
-    } catch (e) {
-
-    }
+    } catch (e) {}
     return FALLBACK_SCHEME;
   }
 
@@ -50,7 +49,6 @@
     var stopped = false;
     if (typeof MutationObserver !== 'undefined' && hasDocument()) {
       observer = new MutationObserver(function () {
-
         if (stopped) return;
 
         fn(getScheme());
@@ -84,6 +82,6 @@
     onSchemeChange: onSchemeChange,
     applyTo: applyTo,
 
-    FALLBACK_SCHEME: FALLBACK_SCHEME
+    FALLBACK_SCHEME: FALLBACK_SCHEME,
   };
 });

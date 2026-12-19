@@ -1,5 +1,5 @@
+// 共享的 ETF 份额摘要工具（UMD）：latestShareRecord / flowNote。
 (function (root, factory) {
-
   var num = null;
   if (root && root.NumShared) {
     num = root.NumShared;
@@ -20,7 +20,7 @@
   if (root) {
     root.ShareShared = api;
   }
-})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function (num) {
+})(typeof window !== 'undefined' ? window : typeof globalThis !== 'undefined' ? globalThis : this, function (num) {
   'use strict';
 
   function latestShareRecord(records) {
@@ -59,6 +59,6 @@
 
   return {
     latestShareRecord: latestShareRecord,
-    flowNote: flowNote
+    flowNote: flowNote,
   };
 });

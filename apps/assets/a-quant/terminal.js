@@ -1,3 +1,4 @@
+// Quant 终端的主界面逻辑：自选列表、K 线图、指标图与交互。
 (function () {
   'use strict';
   function formatPrice(val) {
@@ -7,13 +8,16 @@
     if (Math.abs(n) >= 1000) {
       return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
-    return n.toFixed(Math.abs(n) >= 100 ? 2 : (Math.abs(n) >= 1 ? 3 : 4));
+    return n.toFixed(Math.abs(n) >= 100 ? 2 : Math.abs(n) >= 1 ? 3 : 4);
   }
   function escapeHtml(str) {
-    return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    return String(str ?? '').replace(
+      /[&<>"']/g,
+      (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m],
+    );
   }
   function fmtV(v, p = 2) {
-    return (v !== null && v !== undefined && !isNaN(v)) ? Number(v).toFixed(p) : '--';
+    return v !== null && v !== undefined && !isNaN(v) ? Number(v).toFixed(p) : '--';
   }
   function fmtPct(v, p = 2) {
     if (v === null || v === undefined || isNaN(v)) return '--';
@@ -29,7 +33,7 @@
     const n = Number(v);
     return Number.isFinite(n) ? n : 0;
   }
-function formatAxisDate(time) {
+  function formatAxisDate(time) {
     if (time === null || time === undefined || time === '') return '--';
     let year, month, day;
     if (typeof time === 'number') {
@@ -73,17 +77,98 @@ function formatAxisDate(time) {
     return prem < 0 ? 'c-emerald' : 'c-muted';
   }
   const ALPHA_SUB_FACTORS = {
-    spread_ema_144: {
-      name: 'Bias-144',
-      color: '#4ade80',
+    bias: {
+      name: 'Bias',
       zeroCenter: true,
-      fmt: (v) => fmtPct(v, 2),
+      fields: [{ key: 'bias60', label: 'Bias60', color: '#38bdf8' }],
     },
   };
+  // 网格策略回测买卖点：按成交价直接画在 K 线坐标上（不吸顶/贴底），同一天多档按各自价格分开。
+  // 买 = 蓝色上三角，卖 = 橙色下三角，止损 = 红色 ✕；只画当前可见区间内的点。
+  function createGridPrimitive() {
+    let series = null;
+    let chart = null;
+    let requestUpdate = null;
+    let visible = true;
+    let trades = [];
+
+    function drawMark(ctx, x, y, t) {
+      ctx.beginPath();
+      if (t.side === 'B') {
+        ctx.moveTo(x, y - 5.5);
+        ctx.lineTo(x + 5, y + 4);
+        ctx.lineTo(x - 5, y + 4);
+        ctx.closePath();
+        ctx.fillStyle = '#38bdf8';
+      } else if (t.stop) {
+        ctx.moveTo(x - 4, y - 4);
+        ctx.lineTo(x + 4, y + 4);
+        ctx.moveTo(x + 4, y - 4);
+        ctx.lineTo(x - 4, y + 4);
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        return;
+      } else {
+        ctx.moveTo(x, y + 5.5);
+        ctx.lineTo(x + 5, y - 4);
+        ctx.lineTo(x - 5, y - 4);
+        ctx.closePath();
+        ctx.fillStyle = '#f59e0b';
+      }
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(11,14,20,0.9)';
+      ctx.stroke();
+    }
+
+    const renderer = {
+      draw(target) {
+        if (!visible || !series || !chart || !trades.length) return;
+        target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+          const ts = chart.timeScale();
+          for (const t of trades) {
+            const x = ts.timeToCoordinate(t.time);
+            const y = series.priceToCoordinate(t.price);
+            if (x === null || y === null) continue;
+            if (x < -8 || x > mediaSize.width + 8 || y < -8 || y > mediaSize.height + 8) continue;
+            drawMark(ctx, x, y, t);
+          }
+        });
+      },
+    };
+
+    const views = [{ renderer: () => renderer, zOrder: () => 'top' }];
+    return {
+      attached(param) {
+        series = param.series;
+        chart = param.chart;
+        requestUpdate = param.requestUpdate;
+      },
+      detached() {
+        series = null;
+        chart = null;
+        requestUpdate = null;
+      },
+      paneViews() {
+        return views;
+      },
+      setData(grid) {
+        trades = grid && Array.isArray(grid.trades) ? grid.trades : [];
+        if (requestUpdate) requestUpdate();
+      },
+      setVisible(next) {
+        visible = next !== false;
+        if (requestUpdate) requestUpdate();
+      },
+    };
+  }
   const ChartController = {
     mainChart: null,
     subChart1: null,
     candleSeries: null,
+    gridPrimitive: null,
     sub1BaseSeries: null,
     mainLineSeries: {},
     sub1SeriesMap: {},
@@ -151,6 +236,8 @@ function formatAxisDate(time) {
         wickUpColor: '#089981',
         wickDownColor: '#f23645',
       });
+      this.gridPrimitive = createGridPrimitive();
+      this.candleSeries.attachPrimitive(this.gridPrimitive);
       this.subChart1 = LightweightCharts.createChart(subContainer, {
         ...commonOptions,
         rightPriceScale: {
@@ -174,7 +261,9 @@ function formatAxisDate(time) {
       if (!target || !range) return;
       this._suppress[key] = { from: range.from, to: range.to };
       target.timeScale().setVisibleLogicalRange({ from: range.from, to: range.to });
-      requestAnimationFrame(() => { this._suppress[key] = null; });
+      requestAnimationFrame(() => {
+        this._suppress[key] = null;
+      });
     },
     _isSelfEcho(sup, range) {
       if (!sup) return false;
@@ -261,6 +350,8 @@ function formatAxisDate(time) {
       if (this.sub1BaseSeries) this.sub1BaseSeries.setData(baseTimeline);
       this.renderMainLines(data.indicators);
       this.renderSubIndicators(data.indicators);
+      if (this.gridPrimitive) this.gridPrimitive.setData(data.grid || { params: null, trades: [] });
+      this.refreshGrid();
       this.mainChart.timeScale().fitContent();
       requestAnimationFrame(() => {
         if (!this.mainChart || !this.subChart1) return;
@@ -272,7 +363,9 @@ function formatAxisDate(time) {
     renderMainLines(indicators) {
       if (!indicators || !this.mainChart) return;
       Object.values(this.mainLineSeries).forEach((s) => {
-        try { this.mainChart.removeSeries(s); } catch (_) {}
+        try {
+          this.mainChart.removeSeries(s);
+        } catch (_) {}
       });
       this.mainLineSeries = {};
       const addLine = (key, data, color, options = {}) => {
@@ -291,45 +384,28 @@ function formatAxisDate(time) {
       };
       const layer = App.state.layerVisible;
       if (layer.EMA !== false) {
-        addLine('ema_fast', indicators.ema_fast, '#ffb74d');
         addLine('ema_slow', indicators.ema_slow, '#e040fb');
       }
     },
     renderSubIndicators(indicators) {
       if (!this.subChart1) return;
       Object.values(this.sub1SeriesMap).forEach((s) => {
-        try { this.subChart1.removeSeries(s); } catch (_) {}
+        try {
+          this.subChart1.removeSeries(s);
+        } catch (_) {}
       });
       this.sub1SeriesMap = {};
-      Object.values(this.sub1FactorSeries).forEach((s) => {
-        try { this.subChart1.removeSeries(s); } catch (_) {}
-      });
+      Object.values(this.sub1FactorSeries)
+        .flat()
+        .forEach((s) => {
+          try {
+            this.subChart1.removeSeries(s);
+          } catch (_) {}
+        });
       this.sub1FactorSeries = {};
       const layer = App.state.layerVisible;
       const isMacdVisible = layer.MACD !== false;
-      const isRsiVisible = layer.RSI !== false;
-      this.subChart1.priceScale('right').applyOptions({
-        scaleMargins: { top: 0.10, bottom: 0.10 },
-        visible: true,
-        borderVisible: true,
-        borderColor: '#232b3b',
-      });
-      if (indicators && indicators.rsi && indicators.rsi.length) {
-        const rsi = this.subChart1.addLineSeries({
-          priceScaleId: 'right',
-          color: '#e040fb',
-          lineWidth: 1.5,
-          visible: isRsiVisible,
-          lastValueVisible: isRsiVisible,
-          priceLineVisible: false,
-          priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
-          autoscaleInfoProvider: () => ({
-            priceRange: { minValue: 0, maxValue: 100 },
-          }),
-        });
-        rsi.setData(indicators.rsi);
-        this.sub1SeriesMap.rsi = rsi;
-      }
+      this.subChart1.priceScale('right').applyOptions({ visible: false });
       if (indicators && indicators.macd_hist && indicators.macd_hist.length) {
         const hist = this.subChart1.addHistogramSeries({
           priceScaleId: 'macd_hist_scale',
@@ -340,45 +416,17 @@ function formatAxisDate(time) {
           autoscaleInfoProvider: this._makeZeroCenteredAutoscale(1.15),
         });
         hist.priceScale().applyOptions({
-          scaleMargins: { top: 0.10, bottom: 0.10 },
+          scaleMargins: { top: 0.1, bottom: 0.1 },
           visible: false,
         });
-        hist.setData(indicators.macd_hist.map((i) => ({
-          time: i.time,
-          value: i.value,
-          color: i.value >= 0 ? 'rgba(41, 182, 246, 0.35)' : 'rgba(255, 167, 38, 0.35)',
-        })));
+        hist.setData(
+          indicators.macd_hist.map((i) => ({
+            time: i.time,
+            value: i.value,
+            color: i.value >= 0 ? 'rgba(41, 182, 246, 0.35)' : 'rgba(255, 167, 38, 0.35)',
+          })),
+        );
         this.sub1SeriesMap.macd_hist = hist;
-      }
-      if (layer.td9_count !== false && indicators
-        && indicators.td9_buy_count && indicators.td9_buy_count.length) {
-        const stepType = LightweightCharts.LineType?.WithSteps ?? 1;
-        const addCountLine = (key, data, color) => {
-          if (!data || !data.length) return;
-          const s = this.subChart1.addLineSeries({
-            priceScaleId: 'td9_count_scale',
-            color,
-            lineWidth: 1,
-            lineType: stepType,
-            visible: true,
-            lastValueVisible: false,
-            priceLineVisible: false,
-            crosshairMarkerVisible: false,
-            priceFormat: { type: 'price', precision: 0, minMove: 1 },
-            autoscaleInfoProvider: () => ({
-              priceRange: { minValue: 0, maxValue: 9.5 },
-            }),
-          });
-          s.setData(data);
-          this.sub1SeriesMap[key] = s;
-        };
-        this.subChart1.priceScale('td9_count_scale').applyOptions({
-          visible: false,
-          autoScale: true,
-          scaleMargins: { top: 0.05, bottom: 0.05 },
-        });
-        addCountLine('td9_buy_count', indicators.td9_buy_count, 'rgba(168, 85, 247, 0.85)');
-        addCountLine('td9_sell_count', indicators.td9_sell_count, 'rgba(245, 158, 11, 0.85)');
       }
       Object.entries(App.state.activeFactors).forEach(([factorKey, isActive]) => {
         if (isActive) this._createFactorSeries(factorKey);
@@ -393,10 +441,16 @@ function formatAxisDate(time) {
       if (!this.candleSeries) return;
       const inds = this.rawData?.indicators;
       const layer = App.state.layerVisible;
-      const markers = [
-        ...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : []),
-      ].sort((a, b) => Number(a.time) - Number(b.time));
+      const markers = [...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : [])].sort(
+        (a, b) => Number(a.time) - Number(b.time),
+      );
       this.candleSeries.setMarkers(markers);
+    },
+    refreshGrid() {
+      const visible = App.state.layerVisible.GRID !== false;
+      if (this.gridPrimitive) this.gridPrimitive.setVisible(visible);
+      const legend = document.getElementById('gridLegend');
+      if (legend) legend.style.display = visible ? '' : 'none';
     },
     toggleLayer(key) {
       const layer = App.state.layerVisible;
@@ -405,6 +459,10 @@ function formatAxisDate(time) {
       if (chip) chip.classList.toggle('active', layer[key]);
       if (key === 'TD9') {
         this.refreshMarkers();
+        return;
+      }
+      if (key === 'GRID') {
+        this.refreshGrid();
         return;
       }
       if (this.rawData && this.rawData.indicators) {
@@ -425,16 +483,6 @@ function formatAxisDate(time) {
         if (this.sub1SeriesMap.macd_hist) {
           this.sub1SeriesMap.macd_hist.applyOptions({ visible: vis });
         }
-      } else if (key === 'RSI') {
-        const vis = layer.RSI !== false;
-        if (this.sub1SeriesMap.rsi) {
-          this.sub1SeriesMap.rsi.applyOptions({ visible: vis, lastValueVisible: vis });
-        }
-      } else if (key === 'td9_count') {
-        const vis = layer.td9_count !== false;
-        ['td9_buy_count', 'td9_sell_count'].forEach((k) => {
-          if (this.sub1SeriesMap[k]) this.sub1SeriesMap[k].applyOptions({ visible: vis });
-        });
       }
       this.updateSubChartLegend(this.lastHoverTime);
     },
@@ -455,38 +503,47 @@ function formatAxisDate(time) {
       const meta = ALPHA_SUB_FACTORS[factorKey];
       if (!meta || !this.subChart1) return null;
       if (this.sub1FactorSeries[factorKey]) {
-        try { this.subChart1.removeSeries(this.sub1FactorSeries[factorKey]); } catch (_) {}
+        this.sub1FactorSeries[factorKey].forEach((s) => {
+          try {
+            this.subChart1.removeSeries(s);
+          } catch (_) {}
+        });
         delete this.sub1FactorSeries[factorKey];
       }
       const candles = this.rawData?.candles || [];
-      const factorData = [];
-      for (let i = 0; i < candles.length; i++) {
-        const t = candles[i].time;
-        const ctx = this.indicatorContextsMap.get(Number(t));
-        if (ctx && ctx[factorKey] !== undefined && ctx[factorKey] !== null && !isNaN(ctx[factorKey])) {
-          factorData.push({ time: t, value: Number(ctx[factorKey]) });
-        }
-      }
-      if (!factorData.length) return null;
       const scaleId = 'scale_' + factorKey;
-      const s = this.subChart1.addLineSeries({
-        priceScaleId: scaleId,
-        color: meta.color,
-        lineWidth: 1.5,
-        visible: true,
-        lastValueVisible: false,
-        priceLineVisible: false,
-        crosshairMarkerVisible: true,
-        autoscaleInfoProvider: meta.zeroCenter ? this._makeZeroCenteredAutoscale(1.15) : undefined,
-      });
       this.subChart1.priceScale(scaleId).applyOptions({
         visible: false,
         autoScale: true,
-        scaleMargins: { top: 0.10, bottom: 0.10 },
+        scaleMargins: { top: 0.1, bottom: 0.1 },
       });
-      s.setData(factorData);
-      this.sub1FactorSeries[factorKey] = s;
-      return s;
+      const seriesList = [];
+      for (const field of meta.fields) {
+        const factorData = [];
+        for (let i = 0; i < candles.length; i++) {
+          const t = candles[i].time;
+          const ctx = this.indicatorContextsMap.get(Number(t));
+          if (ctx && ctx[field.key] !== undefined && ctx[field.key] !== null && !isNaN(ctx[field.key])) {
+            factorData.push({ time: t, value: Number(ctx[field.key]) });
+          }
+        }
+        if (!factorData.length) continue;
+        const s = this.subChart1.addLineSeries({
+          priceScaleId: scaleId,
+          color: field.color,
+          lineWidth: 1.5,
+          visible: true,
+          lastValueVisible: false,
+          priceLineVisible: false,
+          crosshairMarkerVisible: true,
+          autoscaleInfoProvider: meta.zeroCenter ? this._makeZeroCenteredAutoscale(1.15) : undefined,
+        });
+        s.setData(factorData);
+        seriesList.push(s);
+      }
+      if (!seriesList.length) return null;
+      this.sub1FactorSeries[factorKey] = seriesList;
+      return seriesList;
     },
     toggleFactor(factorKey) {
       const meta = ALPHA_SUB_FACTORS[factorKey];
@@ -496,7 +553,11 @@ function formatAxisDate(time) {
       if (activeFactors[factorKey]) {
         this._createFactorSeries(factorKey);
       } else if (this.sub1FactorSeries[factorKey]) {
-        try { this.subChart1.removeSeries(this.sub1FactorSeries[factorKey]); } catch (_) {}
+        this.sub1FactorSeries[factorKey].forEach((s) => {
+          try {
+            this.subChart1.removeSeries(s);
+          } catch (_) {}
+        });
         delete this.sub1FactorSeries[factorKey];
       }
       this.syncFactorUIState();
@@ -533,38 +594,22 @@ function formatAxisDate(time) {
           const n = Number(histVal);
           const col = n >= 0 ? '#38bdf8' : '#ffa726';
           const txt = (n >= 0 ? '+' : '') + n.toFixed(3);
-          items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${col};"></span><span class="sub-leg-lbl">MACD柱:</span><span class="sub-leg-val font-mono" style="color:${col};">${txt}</span></span>`);
+          items.push(
+            `<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${col};"></span><span class="sub-leg-lbl">MACD柱:</span><span class="sub-leg-val font-mono" style="color:${col};">${txt}</span></span>`,
+          );
         }
-      }
-      if (layer.RSI !== false) {
-        const rsiVal = ctx ? ctx.rsi : null;
-        if (rsiVal !== null && rsiVal !== undefined && !isNaN(rsiVal)) {
-          items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:#e040fb;"></span><span class="sub-leg-lbl">RSI(12):</span><span class="sub-leg-val font-mono" style="color:#e040fb;">${Number(rsiVal).toFixed(1)}</span></span>`);
-        }
-      }
-      if (layer.td9_count !== false && ctx) {
-        const buyN = Number(ctx.td9_buy_setup) || 0;
-        const sellN = Number(ctx.td9_sell_setup) || 0;
-        const perfectBuy = !!ctx.td9_perfect_buy;
-        const perfectSell = !!ctx.td9_perfect_sell;
-        let td9Txt = '无计数 ⚪';
-        let td9Col = '#8492a6';
-        if (buyN > 0) {
-          td9Txt = `${perfectBuy ? '完美' : ''}买 ${buyN}${buyN === 9 ? ' ★' : ''} 🟢`;
-          td9Col = '#a855f7';
-        } else if (sellN > 0) {
-          td9Txt = `${perfectSell ? '完美' : ''}卖 ${sellN}${sellN === 9 ? ' ★' : ''} 🔴`;
-          td9Col = '#f59e0b';
-        }
-        items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${td9Col};"></span><span class="sub-leg-lbl">TD9:</span><span class="sub-leg-val font-mono" style="color:${td9Col};">${td9Txt}</span></span>`);
       }
       Object.entries(App.state.activeFactors).forEach(([k, isActive]) => {
         if (!isActive) return;
         const meta = ALPHA_SUB_FACTORS[k];
         if (!meta) return;
-        const v = ctx ? ctx[k] : null;
-        const txt = (v !== null && v !== undefined && !isNaN(v)) ? meta.fmt(v) : '--';
-        items.push(`<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${meta.color};"></span><span class="sub-leg-lbl">${meta.name}:</span><span class="sub-leg-val font-mono" style="color:${meta.color};">${txt}</span></span>`);
+        meta.fields.forEach((field) => {
+          const v = ctx ? ctx[field.key] : null;
+          const txt = v !== null && v !== undefined && !isNaN(v) ? fmtPct(v, 2) : '--';
+          items.push(
+            `<span class="sub-leg-item"><span class="sub-leg-dot" style="background:${field.color};"></span><span class="sub-leg-lbl">${field.label}:</span><span class="sub-leg-val font-mono" style="color:${field.color};">${txt}</span></span>`,
+          );
+        });
       });
       el.innerHTML = items.join('');
     },
@@ -591,10 +636,7 @@ function formatAxisDate(time) {
     setupResizeObserver() {
       if (typeof ResizeObserver === 'undefined') return;
       if (this._sizeObserver) return;
-      const targets = [
-        document.getElementById('tv_chart'),
-        document.getElementById('tv_sub1'),
-      ].filter(Boolean);
+      const targets = [document.getElementById('tv_chart'), document.getElementById('tv_sub1')].filter(Boolean);
       if (!targets.length) return;
       this._lastBox = new Map();
       let raf = 0;
@@ -653,60 +695,69 @@ function formatAxisDate(time) {
         return;
       }
       const currentSym = (App.state.symbol || '').toUpperCase();
-      container.innerHTML = list.map((item) => {
-        const symStr = item.code || '';
-        const symKey = symStr.toUpperCase();
-        const isActive = symKey === currentSym;
-        const chgVal = num(item.change_pct);
-        const pillClass = chgVal > 0 ? 'card-change-pill pos' : (chgVal < 0 ? 'card-change-pill neg' : 'card-change-pill zero');
-        const priceText = formatPrice(num(item.price));
-        const fmtChg = fmtPctDirect(chgVal);
-        const displayName = item.name || symStr;
-        const openChgVal = item.open_change_pct;
-        const hasOpenChg = openChgVal !== null && openChgVal !== undefined && !isNaN(Number(openChgVal));
-        const pillTip = `相对昨收实际涨跌: ${fmtChg}`
-          + (hasOpenChg ? `&#10;日内实体走势 (基准今开): ${fmtPctDirect(Number(openChgVal))}` : '');
-        let extraTag = '';
-        if (item.premium_pct !== null && item.premium_pct !== undefined) {
-          const prem = Number(item.premium_pct);
-          if (!isNaN(prem) && Math.abs(prem) >= 0.05) {
-            extraTag = `<span class="card-tag ${premiumClass(prem)}">${fmtPctDirect(prem)}溢</span>`;
+      container.innerHTML = list
+        .map((item) => {
+          const symStr = item.code || '';
+          const symKey = symStr.toUpperCase();
+          const isActive = symKey === currentSym;
+          const chgVal = num(item.change_pct);
+          const pillClass =
+            chgVal > 0 ? 'card-change-pill pos' : chgVal < 0 ? 'card-change-pill neg' : 'card-change-pill zero';
+          const priceText = formatPrice(num(item.price));
+          const fmtChg = fmtPctDirect(chgVal);
+          const displayName = item.name || symStr;
+          const openChgVal = item.open_change_pct;
+          const hasOpenChg = openChgVal !== null && openChgVal !== undefined && !isNaN(Number(openChgVal));
+          const pillTip =
+            `相对昨收实际涨跌: ${fmtChg}` +
+            (hasOpenChg ? `&#10;日内实体走势 (基准今开): ${fmtPctDirect(Number(openChgVal))}` : '');
+          let extraTag = '';
+          if (item.premium_pct !== null && item.premium_pct !== undefined) {
+            const prem = Number(item.premium_pct);
+            if (!isNaN(prem) && Math.abs(prem) >= 0.05) {
+              extraTag = `<span class="card-tag ${premiumClass(prem)}">${fmtPctDirect(prem)}溢</span>`;
+            }
+          } else if (Number.isFinite(Number(item.pe_ttm)) && Number(item.pe_ttm) > 0) {
+            extraTag = `<span class="card-tag c-cyan">PE ${fmtV(item.pe_ttm, 1)}</span>`;
           }
-        } else if (Number.isFinite(Number(item.pe_ttm)) && Number(item.pe_ttm) > 0) {
-          extraTag = `<span class="card-tag c-cyan">PE ${fmtV(item.pe_ttm, 1)}</span>`;
-        }
-        const symSafe = escapeHtml(symStr);
-        const nameSafe = escapeHtml(displayName);
-        const signals = this.signalMap[symKey] || [];
-        let signalBadgeHtml = '';
-        if (signals.length > 0) {
-          const latest = signals.reduce((a, b) => (a.bar_offset <= b.bar_offset ? a : b));
-          const dir = latest.direction;
-          let dirEmoji = '🟢';
-          let dirLabel = '多';
-          let sigBadgeCls = 'card-signal-badge long';
-          if (dir === 'short') { dirEmoji = '🔴'; dirLabel = '空'; sigBadgeCls = 'card-signal-badge short'; }
-          else if (dir === 'conflict') { dirEmoji = '⚡'; dirLabel = '冲'; sigBadgeCls = 'card-signal-badge conflict'; }
-          const sources = Array.isArray(latest.sources) && latest.sources.length > 0 ? latest.sources : [];
-          const srcLabel = sources.length > 0 ? `(${sources.join('+')})` : '';
-          const srcTitle = sources.length > 0 ? ` title="触发信号来源: ${escapeHtml(sources.join(', '))}"` : '';
-          const barText = latest.bar_offset === 0 ? '最新K线' : `前${latest.bar_offset}根`;
-          signalBadgeHtml = `<span class="${sigBadgeCls}"${srcTitle}>${dirEmoji}${dirLabel}${srcLabel} · ${barText}</span>`;
-        }
-        const renderPeriodTag = (val, lbl, daysText) => {
-          if (val === null || val === undefined || isNaN(val)) return '';
-          const n = num(val);
-          const cls = n > 0 ? 'pos' : (n < 0 ? 'neg' : 'zero');
-          const tip = `近${daysText}涨跌幅: ${fmtPctDirect(n)}`;
-          return `<span class="card-period-item ${cls}" title="${tip}"><span class="p-lbl">${lbl}</span><span class="p-val">${fmtPctDirect(n, 1)}</span></span>`;
-        };
-        const tag3d = renderPeriodTag(item.chg_3d, '3d', '3日');
-        const tag5d = renderPeriodTag(item.chg_5d, '5d', '5日');
-        const tag20d = renderPeriodTag(item.chg_20d, '20d', '20日');
-        const multiChgHtml = (tag3d || tag5d || tag20d)
-          ? `<div class="card-multi-chg">${tag3d}${tag5d}${tag20d}</div>`
-          : '';
-        return `
+          const symSafe = escapeHtml(symStr);
+          const nameSafe = escapeHtml(displayName);
+          const signals = this.signalMap[symKey] || [];
+          let signalBadgeHtml = '';
+          if (signals.length > 0) {
+            const latest = signals.reduce((a, b) => (a.bar_offset <= b.bar_offset ? a : b));
+            const dir = latest.direction;
+            let dirEmoji = '🟢';
+            let dirLabel = '多';
+            let sigBadgeCls = 'card-signal-badge long';
+            if (dir === 'short') {
+              dirEmoji = '🔴';
+              dirLabel = '空';
+              sigBadgeCls = 'card-signal-badge short';
+            } else if (dir === 'conflict') {
+              dirEmoji = '⚡';
+              dirLabel = '冲';
+              sigBadgeCls = 'card-signal-badge conflict';
+            }
+            const sources = Array.isArray(latest.sources) && latest.sources.length > 0 ? latest.sources : [];
+            const srcLabel = sources.length > 0 ? `(${sources.join('+')})` : '';
+            const srcTitle = sources.length > 0 ? ` title="触发信号来源: ${escapeHtml(sources.join(', '))}"` : '';
+            const barText = latest.bar_offset === 0 ? '最新K线' : `前${latest.bar_offset}根`;
+            signalBadgeHtml = `<span class="${sigBadgeCls}"${srcTitle}>${dirEmoji}${dirLabel}${srcLabel} · ${barText}</span>`;
+          }
+          const renderPeriodTag = (val, lbl, daysText) => {
+            if (val === null || val === undefined || isNaN(val)) return '';
+            const n = num(val);
+            const cls = n > 0 ? 'pos' : n < 0 ? 'neg' : 'zero';
+            const tip = `近${daysText}涨跌幅: ${fmtPctDirect(n)}`;
+            return `<span class="card-period-item ${cls}" title="${tip}"><span class="p-lbl">${lbl}</span><span class="p-val">${fmtPctDirect(n, 1)}</span></span>`;
+          };
+          const tag5d = renderPeriodTag(item.chg_5d, '5d', '5日');
+          const tag20d = renderPeriodTag(item.chg_20d, '20d', '20日');
+          const tag60d = renderPeriodTag(item.chg_60d, '60d', '60日');
+          const multiChgHtml =
+            tag5d || tag20d || tag60d ? `<div class="card-multi-chg">${tag5d}${tag20d}${tag60d}</div>` : '';
+          return `
           <div class="symbol-card ${isActive ? 'active' : ''}" data-action="selectSymbol" data-symbol="${symSafe}">
             <div class="card-top-row">
               <div class="card-sym-row">
@@ -725,7 +776,8 @@ function formatAxisDate(time) {
             </div>
           </div>
         `;
-      }).join('');
+        })
+        .join('');
     },
     async fetchKlineAndRender() {
       const seq = ++this._klineSeq;
@@ -777,12 +829,11 @@ function formatAxisDate(time) {
       layerVisible: {
         EMA: true,
         TD9: true,
+        GRID: true,
         MACD: true,
-        RSI: true,
-        td9_count: true,
       },
       activeFactors: {
-        spread_ema_144: true,
+        bias: true,
       },
     },
     _resizeTimer: null,
@@ -856,7 +907,12 @@ function formatAxisDate(time) {
       await this.switchSymbol(this.state.symbol);
     },
   };
-  window.addEventListener('DOMContentLoaded', () => {
-    App.init();
-  });
+  if (typeof window !== 'undefined') {
+    window.addEventListener('DOMContentLoaded', () => {
+      App.init();
+    });
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { createGridPrimitive };
+  }
 })();

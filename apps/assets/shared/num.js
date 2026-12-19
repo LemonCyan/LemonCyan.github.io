@@ -1,3 +1,4 @@
+// 共享数值格式化工具（UMD）：toNum / toPosNum / fmtPrice。
 (function (root, factory) {
   var api = factory();
 
@@ -8,7 +9,7 @@
   if (root) {
     root.NumShared = api;
   }
-})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
+})(typeof window !== 'undefined' ? window : typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
   function isNum(v) {
@@ -41,6 +42,6 @@
     isNum: isNum,
     toNum: toNum,
     toPosNum: toPosNum,
-    fmtPrice: fmtPrice
+    fmtPrice: fmtPrice,
   };
 });
