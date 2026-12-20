@@ -448,9 +448,10 @@
       if (!this.candleSeries) return;
       const inds = this.rawData?.indicators;
       const layer = App.state.layerVisible;
-      const markers = [...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : [])].sort(
-        (a, b) => Number(a.time) - Number(b.time),
-      );
+      const markers = [
+        ...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : []),
+        ...(layer.HL !== false && inds?.high_low_markers ? inds.high_low_markers : []),
+      ].sort((a, b) => Number(a.time) - Number(b.time));
       this.candleSeries.setMarkers(markers);
     },
     refreshGrid() {
@@ -464,7 +465,7 @@
       layer[key] = !layer[key];
       const chip = document.getElementById('chip_' + key);
       if (chip) chip.classList.toggle('active', layer[key]);
-      if (key === 'TD9') {
+      if (key === 'TD9' || key === 'HL') {
         this.refreshMarkers();
         return;
       }
@@ -836,6 +837,7 @@
       layerVisible: {
         EMA: true,
         TD9: true,
+        HL: true,
         GRID: true,
         MACD: true,
       },

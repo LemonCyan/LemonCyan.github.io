@@ -62,6 +62,25 @@
     }
     return markers;
   }
+  // 10 日新高/新低：{date:'YYYYMMDD', side:'H'|'L'} → 主图标记，H 在 K 线上方、L 在下方。
+  function formatHighLowMarkers(points, startTime) {
+    const markers = [];
+    for (const p of points || []) {
+      const ds = String(p.date || '');
+      if (!/^\d{8}$/.test(ds)) continue;
+      const time = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
+      if (time === null || time < startTime) continue;
+      markers.push({
+        time,
+        position: p.side === 'H' ? 'aboveBar' : 'belowBar',
+        color: p.side === 'H' ? '#fb7185' : '#34d399',
+        shape: 'circle',
+        size: 0,
+        text: p.side === 'H' ? 'H' : 'L',
+      });
+    }
+    return markers;
+  }
   const KEEP_BARS = 900;
   const ALL_ITEMS = [
     { code: 'TQQQ', secid: '105.TQQQ', name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
@@ -143,7 +162,12 @@
       if (!bars.length) throw new Error(`后端没有标的 ${meta.code} 的 K 线数据`);
       const contexts = Array.isArray(json && json.indicators) ? json.indicators : [];
       if (!contexts.length) throw new Error(`后端没有标的 ${meta.code} 的指标数据`);
-      return { bars, contexts, grid: (json && json.grid) || null };
+      return {
+        bars,
+        contexts,
+        grid: (json && json.grid) || null,
+        high_low: Array.isArray(json && json.high_low) ? json.high_low : [],
+      };
     },
     async getKlinePayload(symbol, { days = 90 } = {}) {
       const meta = this.getSymbolMeta(symbol);
@@ -169,6 +193,7 @@
         ema_slow: formatSeriesForTv(contexts, 'ema_slow'),
         macd_hist: formatSeriesForTv(contexts, 'macd_hist'),
         td9_markers: formatTd9Markers(contexts),
+        high_low_markers: formatHighLowMarkers(entry.high_low, bars.length ? bars[0].time_sec : 0),
         bias60: formatSeriesForTv(contexts, 'bias60'),
       };
       const indicatorContexts = {};
