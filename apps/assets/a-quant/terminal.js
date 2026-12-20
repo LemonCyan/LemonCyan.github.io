@@ -84,14 +84,19 @@
       fields: [{ key: 'bias60', label: 'Bias60', color: '#38bdf8' }],
     },
   };
-  // 网格策略点位提醒：按触发日收盘价直接画在 K 线坐标上（不吸顶/贴底）。
-  // 买 = 蓝色上三角，卖 = 橙色下三角（不依赖持仓/份数）；stop 字段保留兼容但当前恒为 false。
+  // 网格策略点位提醒：和 TD9 的 7/9 一样画在 K 线外侧（买 ▲ 在最低价下方，卖 ▼ 在最高价上方），
+  // 不再按信号价压在 K 线上。用 bottom 层绘制，TD9 的 7/9（normal 层）与 K 线都画在它上面，
+  // 重叠时 7/9 仍在三角形上面。三角形在 K 线外侧，不会被蜡烛实体挡住。
+  // stop 字段保留兼容但当前恒为 false；止损 ✕ 同样画在最高价上方。
   function createGridPrimitive() {
     let series = null;
     let chart = null;
     let requestUpdate = null;
     let visible = true;
     let trades = [];
+    let bars = new Map();
+
+    const GAP = 1; // 三角尖与 K 线最高/最低价之间的像素间隔
 
     function drawMark(ctx, x, y, t) {
       ctx.beginPath();
@@ -131,16 +136,26 @@
           const ts = chart.timeScale();
           for (const t of trades) {
             const x = ts.timeToCoordinate(t.time);
-            const y = series.priceToCoordinate(t.price);
-            if (x === null || y === null) continue;
-            if (x < -8 || x > mediaSize.width + 8 || y < -8 || y > mediaSize.height + 8) continue;
+            if (x === null) continue;
+            const bar = bars.get(t.time);
+            let y;
+            if (bar) {
+              // 买 ▲：底边在下、尖朝上，贴在最低价下方；卖 ▼ / 止损 ✕：贴在最高价上方。
+              const edge = series.priceToCoordinate(t.side === 'B' ? bar.low : bar.high);
+              if (edge === null) continue;
+              y = t.side === 'B' ? edge + GAP + 5.5 : edge - GAP - 5.5;
+            } else {
+              y = series.priceToCoordinate(t.price);
+            }
+            if (y === null) continue;
+            if (x < -8 || x > mediaSize.width + 8 || y < -16 || y > mediaSize.height + 16) continue;
             drawMark(ctx, x, y, t);
           }
         });
       },
     };
 
-    const views = [{ renderer: () => renderer, zOrder: () => 'top' }];
+    const views = [{ renderer: () => renderer, zOrder: () => 'bottom' }];
     return {
       attached(param) {
         series = param.series;
@@ -155,8 +170,10 @@
       paneViews() {
         return views;
       },
-      setData(grid) {
+      setData(grid, candles) {
         trades = grid && Array.isArray(grid.trades) ? grid.trades : [];
+        bars = new Map();
+        for (const c of candles || []) bars.set(c.time, c);
         if (requestUpdate) requestUpdate();
       },
       setVisible(next) {
@@ -351,7 +368,7 @@
       if (this.sub1BaseSeries) this.sub1BaseSeries.setData(baseTimeline);
       this.renderMainLines(data.indicators);
       this.renderSubIndicators(data.indicators);
-      if (this.gridPrimitive) this.gridPrimitive.setData(data.grid || { params: null, trades: [] });
+      if (this.gridPrimitive) this.gridPrimitive.setData(data.grid || { params: null, trades: [] }, candles);
       this.refreshGrid();
       this.mainChart.timeScale().fitContent();
       requestAnimationFrame(() => {
