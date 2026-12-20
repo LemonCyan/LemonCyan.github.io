@@ -84,8 +84,8 @@
       fields: [{ key: 'bias60', label: 'Bias60', color: '#38bdf8' }],
     },
   };
-  // 网格策略回测买卖点：按成交价直接画在 K 线坐标上（不吸顶/贴底），同一天多档按各自价格分开。
-  // 买 = 蓝色上三角，卖 = 橙色下三角，止损 = 红色 ✕；只画当前可见区间内的点。
+  // 网格策略点位提醒：按触发日收盘价直接画在 K 线坐标上（不吸顶/贴底）。
+  // 买 = 蓝色上三角，卖 = 橙色下三角（不依赖持仓/份数）；stop 字段保留兼容但当前恒为 false。
   function createGridPrimitive() {
     let series = null;
     let chart = null;

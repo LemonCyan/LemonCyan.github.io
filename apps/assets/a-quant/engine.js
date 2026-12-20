@@ -20,7 +20,7 @@
     }
     return out;
   }
-  // 网格策略回测点位：{params, trades:[{date:'YYYYMMDD', side:'B'|'S', price, stop}]}
+  // 网格策略点位提醒：{params, trades:[{date:'YYYYMMDD', side:'B'|'S', price, stop}]}
   // → 只保留 startTime（含）之后的点，并把日期换成 K 线用的 UTC 秒。
   function formatGridTrades(grid, startTime) {
     if (!grid || !Array.isArray(grid.trades)) return null;
