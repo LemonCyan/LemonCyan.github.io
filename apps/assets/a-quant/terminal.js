@@ -1,6 +1,7 @@
 // Quant 终端的主界面逻辑：自选列表、K 线图、指标图与交互。
 (function () {
   'use strict';
+  const DAY_RANGES = [90, 300, 900];
   function formatPrice(val) {
     if (val === null || val === undefined || val === '') return '--';
     const n = Number(val);
@@ -793,7 +794,7 @@
     },
     _klineSeq: 0,
     setDays(days) {
-      const nextDays = Number(days) === 300 ? 300 : 90;
+      const nextDays = DAY_RANGES.includes(Number(days)) ? Number(days) : 90;
       if (App.state.days === nextDays) return;
       App.state.days = nextDays;
       App.syncDaysButtonStates();
@@ -868,7 +869,7 @@
             break;
           case 'setDays': {
             const days = Number(target.dataset.days);
-            if (days === 90 || days === 300) {
+            if (DAY_RANGES.includes(days)) {
               MarketController.setDays(days);
             }
             break;
@@ -883,7 +884,7 @@
       });
     },
     syncDaysButtonStates() {
-      const currentDays = this.state.days === 300 ? 300 : 90;
+      const currentDays = DAY_RANGES.includes(this.state.days) ? this.state.days : 90;
       document.querySelectorAll('#chartDaysSelector [data-days]').forEach((btn) => {
         const active = Number(btn.dataset.days) === currentDays;
         btn.classList.toggle('active', active);

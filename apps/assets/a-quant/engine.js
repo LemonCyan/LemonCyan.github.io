@@ -62,7 +62,7 @@
     }
     return markers;
   }
-  const KEEP_BARS = 320;
+  const KEEP_BARS = 900;
   const ALL_ITEMS = [
     { code: 'TQQQ', secid: '105.TQQQ', name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
     { code: 'SQQQ', secid: '105.SQQQ', name: 'SQQQ 3x做空纳指', assetType: 'us_etf', tencent: null },
@@ -135,10 +135,10 @@
       const live = await fetchBackendJson(`${apiBase()}/api/quant/quotes`);
       return Array.isArray(live && live.items) ? live.items : [];
     },
-    async getKlineEntry(symbol) {
+    async getKlineEntry(symbol, days = KEEP_BARS) {
       const meta = this.getSymbolMeta(symbol);
       if (!meta) throw new Error(`未定义的监控标的: ${symbol}`);
-      const json = await fetchBackendJson(`${apiBase()}/api/quant/${encodeURIComponent(meta.code)}?days=${KEEP_BARS}`);
+      const json = await fetchBackendJson(`${apiBase()}/api/quant/${encodeURIComponent(meta.code)}?days=${days}`);
       const bars = parseBackendBars(json && json.bars);
       if (!bars.length) throw new Error(`后端没有标的 ${meta.code} 的 K 线数据`);
       const contexts = Array.isArray(json && json.indicators) ? json.indicators : [];
@@ -148,10 +148,11 @@
     async getKlinePayload(symbol, { days = 90 } = {}) {
       const meta = this.getSymbolMeta(symbol);
       if (!meta) throw new Error(`未定义的监控标的: ${symbol}`);
-      const entry = await this.getKlineEntry(meta.code);
+      const cap = days > 0 ? Math.max(1, Math.round(days)) : KEEP_BARS;
+      // 只向后端要当前要显示的根数（最多 900），90D/300D 不下载整份 900 根。
+      const entry = await this.getKlineEntry(meta.code, Math.min(cap, KEEP_BARS));
       let bars = entry.bars;
       let contexts = entry.contexts;
-      const cap = days > 0 ? Math.max(1, Math.round(days)) : bars.length;
       if (bars.length > cap) {
         const sliceStart = bars.length - cap;
         bars = bars.slice(sliceStart);
