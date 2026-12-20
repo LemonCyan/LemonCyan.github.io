@@ -87,7 +87,6 @@
   // 网格策略点位提醒：和 TD9 的 7/9 一样画在 K 线外侧（买 ▲ 在最低价下方，卖 ▼ 在最高价上方），
   // 不再按信号价压在 K 线上。用 bottom 层绘制，TD9 的 7/9（normal 层）与 K 线都画在它上面，
   // 重叠时 7/9 仍在三角形上面。三角形在 K 线外侧，不会被蜡烛实体挡住。
-  // stop 字段保留兼容但当前恒为 false；止损 ✕ 同样画在最高价上方。
   function createGridPrimitive() {
     let series = null;
     let chart = null;
@@ -106,16 +105,6 @@
         ctx.lineTo(x - 5, y + 4);
         ctx.closePath();
         ctx.fillStyle = '#38bdf8';
-      } else if (t.stop) {
-        ctx.moveTo(x - 4, y - 4);
-        ctx.lineTo(x + 4, y + 4);
-        ctx.moveTo(x + 4, y - 4);
-        ctx.lineTo(x - 4, y + 4);
-        ctx.strokeStyle = '#fb7185';
-        ctx.lineWidth = 2.4;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-        return;
       } else {
         ctx.moveTo(x, y + 5.5);
         ctx.lineTo(x + 5, y - 4);
@@ -140,7 +129,7 @@
             const bar = bars.get(t.time);
             let y;
             if (bar) {
-              // 买 ▲：底边在下、尖朝上，贴在最低价下方；卖 ▼ / 止损 ✕：贴在最高价上方。
+              // 买 ▲：底边在下、尖朝上，贴在最低价下方；卖 ▼：贴在最高价上方。
               const edge = series.priceToCoordinate(t.side === 'B' ? bar.low : bar.high);
               if (edge === null) continue;
               y = t.side === 'B' ? edge + GAP + 5.5 : edge - GAP - 5.5;

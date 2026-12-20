@@ -20,7 +20,7 @@
     }
     return out;
   }
-  // 网格策略点位提醒：{params, trades:[{date:'YYYYMMDD', side:'B'|'S', price, stop}]}
+  // 网格策略点位提醒：{params, trades:[{date:'YYYYMMDD', side:'B'|'S', price}]}
   // → 只保留 startTime（含）之后的点，并把日期换成 K 线用的 UTC 秒。
   function formatGridTrades(grid, startTime) {
     if (!grid || !Array.isArray(grid.trades)) return null;
@@ -31,7 +31,7 @@
       const time = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
       const price = toFinite(t.price);
       if (time === null || price === null || time < startTime) continue;
-      trades.push({ time, price, side: t.side === 'B' ? 'B' : 'S', stop: !!t.stop });
+      trades.push({ time, price, side: t.side === 'B' ? 'B' : 'S' });
     }
     return { params: grid.params || null, trades };
   }
