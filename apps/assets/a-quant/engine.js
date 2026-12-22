@@ -82,21 +82,23 @@
     return markers;
   }
   const KEEP_BARS = 900;
+  // 标的表来自唯一事实源 3.app/assets/symbols.json 的 items（这里是它生成的静态字面量，
+  // tests/test_symbols.py 校验两边一致；加标的改 JSON 后同步这里）。
   const ALL_ITEMS = [
-    { code: 'TQQQ', secid: '105.TQQQ', name: 'TQQQ 3x做多纳指', assetType: 'us_etf', tencent: null },
-    { code: 'SQQQ', secid: '105.SQQQ', name: 'SQQQ 3x做空纳指', assetType: 'us_etf', tencent: null },
-    { code: 'CLF', secid: 'CL=F', name: 'WTI 原油期货', assetType: 'us_future', tencent: null },
-    { code: 'GCF', secid: 'GC=F', name: 'COMEX 黄金期货', assetType: 'us_future', tencent: null },
-    { code: '899050', secid: '0.899050', name: '北证50', assetType: 'index', tencent: null },
-    { code: '510300', secid: '1.510300', name: '沪深300ETF', assetType: 'cn_etf', tencent: null },
-    { code: '588000', secid: '1.588000', name: '科创50ETF', assetType: 'cn_etf', tencent: null },
-    { code: '159915', secid: '0.159915', name: '创业板ETF', assetType: 'cn_etf', tencent: null },
-    { code: '513130', secid: '1.513130', name: '恒生科技ETF', assetType: 'cn_etf', tencent: null },
-    { code: '159941', secid: '0.159941', name: '纳指ETF', assetType: 'cn_etf', tencent: null },
-    { code: '512800', secid: '1.512800', name: '银行ETF', assetType: 'cn_etf', tencent: null },
-    { code: '512010', secid: '1.512010', name: '医药ETF', assetType: 'cn_etf', tencent: null },
-    { code: '515220', secid: '1.515220', name: '煤炭ETF', assetType: 'cn_etf', tencent: null },
-    { code: '510880', secid: '1.510880', name: '红利ETF', assetType: 'cn_etf', tencent: null },
+    {"code": "TQQQ", "secid": "105.TQQQ", "name": "TQQQ 3x做多纳指", "assetType": "us_etf", "tencent": null, "source": "yahoo", "source_symbol": "TQQQ", "always_fetch": true},
+    {"code": "SQQQ", "secid": "105.SQQQ", "name": "SQQQ 3x做空纳指", "assetType": "us_etf", "tencent": null, "source": "yahoo", "source_symbol": "SQQQ", "always_fetch": true},
+    {"code": "CLF", "secid": "CL=F", "name": "WTI 原油期货", "assetType": "us_future", "tencent": null, "source": "yahoo", "source_symbol": "CL=F", "always_fetch": true},
+    {"code": "GCF", "secid": "GC=F", "name": "COMEX 黄金期货", "assetType": "us_future", "tencent": null, "source": "yahoo", "source_symbol": "GC=F", "always_fetch": true},
+    {"code": "899050", "secid": "0.899050", "name": "北证50", "assetType": "index", "tencent": null, "source": "sina", "source_symbol": "bj899050", "always_fetch": false},
+    {"code": "510300", "secid": "1.510300", "name": "沪深300ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh510300", "always_fetch": false},
+    {"code": "588000", "secid": "1.588000", "name": "科创50ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh588000", "always_fetch": false},
+    {"code": "159915", "secid": "0.159915", "name": "创业板ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sz159915", "always_fetch": false},
+    {"code": "513130", "secid": "1.513130", "name": "恒生科技ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh513130", "always_fetch": false},
+    {"code": "159941", "secid": "0.159941", "name": "纳指ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sz159941", "always_fetch": false},
+    {"code": "512800", "secid": "1.512800", "name": "银行ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh512800", "always_fetch": false},
+    {"code": "512010", "secid": "1.512010", "name": "医药ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh512010", "always_fetch": false},
+    {"code": "515220", "secid": "1.515220", "name": "煤炭ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh515220", "always_fetch": false},
+    {"code": "510880", "secid": "1.510880", "name": "红利ETF", "assetType": "cn_etf", "tencent": null, "source": "sina", "source_symbol": "sh510880", "always_fetch": false},
   ];
   const META_BY_CODE = new Map(ALL_ITEMS.map((item) => [item.code.toUpperCase(), item]));
   function toFinite(v) {

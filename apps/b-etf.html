@@ -18,8 +18,63 @@
 <script src="./assets/b-etf/chart.umd.min.js?v=71fc34f3"></script>
 <script src="./assets/shared/num.js"></script>
 <script src="./assets/shared/share.js"></script>
+<script src="./assets/shared/api-base.js?v=5faaee1a"></script>
 <link rel="stylesheet" href="./assets/b-etf/b-etf.css" />
-
+<style>
+      /* 示例数据兜底态的可见标记：全部规则挂在 .idx-root 下，颜色沿用明暗主题令牌。 */
+      .idx-root .idx-notice {
+        flex: 0 0 auto;
+        margin: 0;
+        padding: 7px 9px;
+        border: 1px solid var(--warning);
+        border-radius: var(--r-md);
+        background: rgb(245 158 11 / 0.12);
+        color: var(--text-main);
+        font-size: var(--fs-md);
+        line-height: 1.5;
+      }
+      .idx-root .idx-notice-error {
+        border-color: var(--danger);
+        background: rgb(220 38 38 / 0.1);
+        font-weight: 600;
+      }
+      .idx-root .idx-notice[hidden],
+      .idx-root .idx-sample-flag[hidden] {
+        display: none;
+      }
+      .idx-root .idx-kpi.is-sample:not(.on) {
+        border-style: dashed;
+        border-color: var(--warning);
+      }
+      .idx-root .idx-sample-badge {
+        flex: 0 0 auto;
+        margin-left: auto;
+        padding: 0 4px;
+        border: 1px solid var(--warning);
+        border-radius: 3px;
+        background: rgb(245 158 11 / 0.12);
+        color: var(--warning);
+        font-size: var(--fs-xs);
+        font-weight: 700;
+        line-height: 1.5;
+        white-space: nowrap;
+      }
+      .idx-root .idx-sample-flag {
+        position: absolute;
+        top: 10px;
+        right: 16px;
+        z-index: 13;
+        padding: 2px 6px;
+        border: 1px solid var(--warning);
+        border-radius: var(--r-md);
+        background: var(--bg-panel);
+        color: var(--warning);
+        font-size: var(--fs-md);
+        font-weight: 700;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+    </style>
 </head>
 <body data-wallpaper="grid" data-scheme="dark" data-page="app">
 
@@ -167,6 +222,8 @@
 <div id="appRoot" class="idx-root" style="height: 100%">
       <div class="idx-layout">
         <aside class="idx-sidebar">
+          <div class="idx-notice idx-notice-error" id="loadError" role="alert" hidden></div>
+          <div class="idx-notice" id="loadPartial" role="status" hidden></div>
           <section class="idx-panel" style="flex: 1 1 auto; min-height: 0">
             <div class="idx-kpi-grid" id="kpiGrid"></div>
           </section>
@@ -184,6 +241,7 @@
                 </div>
                 <div class="idx-metric-float" id="metricGroup" role="group" aria-label="叠加哪些指标"></div>
               </div>
+              <span class="idx-sample-flag" id="sampleFlag" hidden>示例数据 · 非真实行情</span>
               <canvas id="mainChart"></canvas>
             </div>
           </div>
@@ -192,8 +250,28 @@
     </div>
 
     <script>
-      (function () {
-        const INDEX_ORDER = ['HS300', 'CHINEXT', 'SSE', 'CSI500', 'STAR50'];
+      (async function () {
+        // 面板清单（panel/key/name/code/market/顺序）来自唯一事实源 ./assets/symbols.json，
+        // 与 4.server/b_etf.py 的 INDEX_SPECS 同源，这里不再手写第二份列表。
+        let symbolsMeta = null;
+        try {
+          const res = await fetch('./assets/symbols.json', { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          symbolsMeta = await res.json();
+        } catch (e) {
+          console.warn('symbols.json 加载失败：', e);
+        }
+        const ETF_PANELS = symbolsMeta && Array.isArray(symbolsMeta.etf_panels) ? symbolsMeta.etf_panels : [];
+        if (!ETF_PANELS.length) {
+          const errorEl = document.getElementById('loadError');
+          if (errorEl) {
+            errorEl.textContent = '标的表 symbols.json 加载失败，无法确定面板清单。';
+            errorEl.hidden = false;
+          }
+          return;
+        }
+        const INDEX_ORDER = ETF_PANELS.map((p) => p.key);
+        const PANEL_KEYS = ETF_PANELS.map((p) => [p.panel, p.key]);
 
         const METRICS = [
           { key: 'close', label: '点位', colorVar: '--series-close', axis: 'yClose' },
@@ -227,7 +305,8 @@
         const rootEl = document.getElementById('appRoot');
         const state = {
           store: null,
-          selectedKey: 'HS300',
+          sampleKeys: new Set(INDEX_ORDER),
+          selectedKey: INDEX_ORDER[0],
           range: '6m',
           active: new Set(['share']),
           chart: null,
@@ -272,13 +351,16 @@
             const u2 = rand();
             return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
           }
-          const specs = [
-            { key: 'HS300', name: '沪深300', code: '000300', market: 'CN', start: '2021-11-26', baseC: 3900 },
-            { key: 'CHINEXT', name: '创业板指', code: '399006', market: 'CN', start: '2021-11-26', baseC: 2300 },
-            { key: 'SSE', name: '上证指数', code: '000001', market: 'CN', start: '2021-11-26', baseC: 3600 },
-            { key: 'CSI500', name: '中证500', code: '000905', market: 'CN', start: '2021-11-26', baseC: 6500 },
-            { key: 'STAR50', name: '科创50', code: '000688', market: 'CN', start: '2021-11-26', baseC: 1350 },
-          ];
+          // 仅示例数据的基准点位按 key 给默认值；面板清单本身来自 symbols.json。
+          const SAMPLE_BASE = { HS300: 3900, CHINEXT: 2300, SSE: 3600, CSI500: 6500, STAR50: 1350 };
+          const specs = ETF_PANELS.map((p) => ({
+            key: p.key,
+            name: p.name,
+            code: p.code,
+            market: p.market,
+            start: '2021-11-26',
+            baseC: SAMPLE_BASE[p.key] || 3000,
+          }));
           const end = new Date('2026-11-25T00:00:00');
           const indices = {};
           specs.forEach((sp) => {
@@ -318,18 +400,14 @@
           return { indices };
         }
         function applyRealBlocks(store) {
-          const sources = [
-            { key: 'HS300', data: typeof HS300_REAL !== 'undefined' ? HS300_REAL : null },
-            { key: 'CHINEXT', data: typeof CHINEXT_REAL !== 'undefined' ? CHINEXT_REAL : null },
-            { key: 'SSE', data: typeof SSE_REAL !== 'undefined' ? SSE_REAL : null },
-            { key: 'CSI500', data: typeof CSI500_REAL !== 'undefined' ? CSI500_REAL : null },
-            { key: 'STAR50', data: typeof STAR50_REAL !== 'undefined' ? STAR50_REAL : null },
-          ];
+          const sources = PANEL_KEYS.map(([, key]) => ({ key, data: window[key + '_REAL'] }));
           for (const { key, data } of sources) {
             if (!data || !data.indices || !data.indices[key]) continue;
             const blk = data.indices[key];
-            if (!blk.summary || !Array.isArray(blk.records) || !blk.records.length) continue;
+            if (!blk || typeof blk !== 'object' || !blk.summary || typeof blk.summary !== 'object') continue;
+            if (!Array.isArray(blk.records) || !blk.records.some((r) => r && (fin(r.close) || fin(r.v)))) continue;
             store.indices[key] = blk;
+            state.sampleKeys.delete(key);
           }
           let maxDate = '';
           Object.keys(store.indices).forEach((k) => {
@@ -387,16 +465,18 @@
         function buildIndexCard(key, blk) {
           const s = blk.summary;
           const active = state.selectedKey === key;
+          const isSample = state.sampleKeys.has(key);
           const chg = s.change_pct;
           const chgCls = chg === null || chg === undefined ? 'idx-flat' : chg >= 0 ? 'idx-up' : 'idx-down';
           const chgText = chg === null || chg === undefined ? '--' : (chg >= 0 ? '+' : '') + fmtNum(chg, 2) + '%';
           const card = document.createElement('button');
           card.type = 'button';
           card.dataset.key = key;
-          card.className = 'idx-kpi' + (active ? ' on' : '');
+          card.className = 'idx-kpi' + (active ? ' on' : '') + (isSample ? ' is-sample' : '');
           card.innerHTML = `
           <div class="idx-kpi-head">
             <span class="idx-kpi-name">${s.name}</span>
+            ${isSample ? '<span class="idx-sample-badge" title="内置模拟数据，非真实行情">示例数据</span>' : ''}
           </div>
           <div class="idx-kpi-main">
             <span class="idx-kpi-value" data-f="close">${fmtNum(s.close, 2)}</span>
@@ -666,6 +746,8 @@
         function renderChart() {
           const blk = state.store.indices[state.selectedKey];
           if (!blk) return;
+          const flag = document.getElementById('sampleFlag');
+          if (flag) flag.hidden = !state.sampleKeys.has(state.selectedKey);
           renderIndexChart(blk);
         }
 
@@ -846,25 +928,31 @@
           }
           renderAll();
         });
+        function renderLoadNotice() {
+          const missing = INDEX_ORDER.filter((key) => state.sampleKeys.has(key));
+          const allSample = missing.length === INDEX_ORDER.length;
+          const errorEl = document.getElementById('loadError');
+          if (errorEl) {
+            errorEl.textContent = allSample ? '行情接口加载失败，当前显示的是示例数据，不是真实行情。' : '';
+            errorEl.hidden = !allSample;
+          }
+          const partialEl = document.getElementById('loadPartial');
+          if (partialEl) {
+            const names = missing.map((key) => (state.store.indices[key] && state.store.indices[key].name) || key);
+            const text =
+              !allSample && missing.length ? `部分面板暂无真实行情，仍显示示例数据：${names.join('、')}。` : '';
+            partialEl.textContent = text;
+            partialEl.hidden = !text;
+          }
+        }
         state.store = buildBuiltInSample();
-        const PANEL_KEYS = [
-          ['csi300', 'HS300'],
-          ['chinext', 'CHINEXT'],
-          ['sse', 'SSE'],
-          ['csi500', 'CSI500'],
-          ['star50', 'STAR50'],
-        ];
         (async () => {
           try {
-            const apiBase =
-              window.APP_API_BASE ||
-              (location.hostname === '127.0.0.1' || location.hostname === 'localhost'
-                ? 'http://127.0.0.1:8780'
-                : 'https://blogapi.lemoncyan.cyou');
-            const res = await fetch(apiBase + '/api/etf', { cache: 'no-store' });
+            const res = await fetch(window.resolveApiBase() + '/api/etf', { cache: 'no-store' });
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const json = await res.json();
-            const panels = json.panels || {};
+            const panels = json && json.panels;
+            if (!panels || typeof panels !== 'object') throw new Error('响应缺少 panels');
             for (const [panel, key] of PANEL_KEYS) {
               const blk = panels[panel] && panels[panel].block;
               if (blk) window[key + '_REAL'] = blk;
@@ -873,6 +961,7 @@
             console.warn('真实数据加载失败（API /api/etf），沿用示例数据：', e);
           }
           applyRealBlocks(state.store);
+          renderLoadNotice();
           requestAnimationFrame(() => renderAll());
         })();
       })();

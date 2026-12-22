@@ -6,6 +6,7 @@
 
 | 目录 | 内容 |
 |---|---|
+| `symbols.json` | 标的表与 ETF 面板清单的唯一事实源（quant 的 `items` + b-etf 的 `etf_panels`，前后端共用） |
 | `a-quant/` | `a-quant.html` 专用：`terminal.css` / `terminal.js` / `engine.js` / `lightweight-charts.standalone.production.js` |
 | `b-etf/` | `b-etf.html` 专用：`b-etf.css` / `chart.umd.min.js` |
 | `f-tiktok/` | `f-tiktok.html` 专用：`f-tiktok.css` |
