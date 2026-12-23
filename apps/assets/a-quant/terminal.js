@@ -171,11 +171,74 @@
       },
     };
   }
+  // 缠论线段：橙色向上、蓝色向下；最后一段未确认时用虚线。
+  // 用和网格点位一样的 Lightweight Charts primitive，直接画在时间/价格坐标里。
+  function createSegPrimitive() {
+    let series = null;
+    let chart = null;
+    let requestUpdate = null;
+    let visible = true;
+    let segments = [];
+
+    const renderer = {
+      draw(target) {
+        if (!visible || !series || !chart || !segments.length) return;
+        target.useMediaCoordinateSpace(({ context: ctx }) => {
+          const ts = chart.timeScale();
+          for (const s of segments) {
+            const x1 = ts.timeToCoordinate(s.start);
+            const x2 = ts.timeToCoordinate(s.end);
+            if (x1 === null || x2 === null) continue;
+            const y1 = series.priceToCoordinate(s.start_price);
+            const y2 = series.priceToCoordinate(s.end_price);
+            if (y1 === null || y2 === null) continue;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.strokeStyle = s.direction === 'up' ? '#f59e0b' : '#38bdf8';
+            ctx.lineWidth = 2;
+            ctx.globalAlpha = s.confirmed ? 0.95 : 0.55;
+            ctx.setLineDash(s.confirmed ? [] : [6, 4]);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          ctx.setLineDash([]);
+        });
+      },
+    };
+
+    const views = [{ renderer: () => renderer, zOrder: () => 'normal' }];
+    return {
+      attached(param) {
+        series = param.series;
+        chart = param.chart;
+        requestUpdate = param.requestUpdate;
+      },
+      detached() {
+        series = null;
+        chart = null;
+        requestUpdate = null;
+      },
+      paneViews() {
+        return views;
+      },
+      setData(list) {
+        segments = Array.isArray(list) ? list : [];
+        if (requestUpdate) requestUpdate();
+      },
+      setVisible(next) {
+        visible = next !== false;
+        if (requestUpdate) requestUpdate();
+      },
+    };
+  }
+
   const ChartController = {
     mainChart: null,
     subChart1: null,
     candleSeries: null,
     gridPrimitive: null,
+    segPrimitive: null,
     sub1BaseSeries: null,
     mainLineSeries: {},
     sub1SeriesMap: {},
@@ -245,6 +308,8 @@
       });
       this.gridPrimitive = createGridPrimitive();
       this.candleSeries.attachPrimitive(this.gridPrimitive);
+      this.segPrimitive = createSegPrimitive();
+      this.candleSeries.attachPrimitive(this.segPrimitive);
       this.subChart1 = LightweightCharts.createChart(subContainer, {
         ...commonOptions,
         rightPriceScale: {
@@ -358,7 +423,9 @@
       this.renderMainLines(data.indicators);
       this.renderSubIndicators(data.indicators);
       if (this.gridPrimitive) this.gridPrimitive.setData(data.grid || { params: null, trades: [] }, candles);
+      if (this.segPrimitive) this.segPrimitive.setData(data.chan_segments || []);
       this.refreshGrid();
+      this.refreshSegments();
       this.mainChart.timeScale().fitContent();
       requestAnimationFrame(() => {
         if (!this.mainChart || !this.subChart1) return;
@@ -451,8 +518,14 @@
       const markers = [
         ...(layer.TD9 !== false && inds?.td9_markers ? inds.td9_markers : []),
         ...(layer.HL !== false && inds?.high_low_markers ? inds.high_low_markers : []),
+        ...(layer.CHAN !== false && inds?.chan_markers ? inds.chan_markers : []),
+        ...(layer.PATTERN !== false && inds?.pattern_markers ? inds.pattern_markers : []),
       ].sort((a, b) => Number(a.time) - Number(b.time));
       this.candleSeries.setMarkers(markers);
+      const chanLegend = document.getElementById('chanLegend');
+      if (chanLegend) chanLegend.style.display = layer.CHAN !== false ? '' : 'none';
+      const patternLegend = document.getElementById('patternLegend');
+      if (patternLegend) patternLegend.style.display = layer.PATTERN !== false ? '' : 'none';
     },
     refreshGrid() {
       const visible = App.state.layerVisible.GRID !== false;
@@ -460,17 +533,27 @@
       const legend = document.getElementById('gridLegend');
       if (legend) legend.style.display = visible ? '' : 'none';
     },
+    refreshSegments() {
+      const visible = App.state.layerVisible.SEG !== false;
+      if (this.segPrimitive) this.segPrimitive.setVisible(visible);
+      const legend = document.getElementById('segLegend');
+      if (legend) legend.style.display = visible ? '' : 'none';
+    },
     toggleLayer(key) {
       const layer = App.state.layerVisible;
       layer[key] = !layer[key];
       const chip = document.getElementById('chip_' + key);
       if (chip) chip.classList.toggle('active', layer[key]);
-      if (key === 'TD9' || key === 'HL') {
+      if (key === 'TD9' || key === 'HL' || key === 'CHAN' || key === 'PATTERN') {
         this.refreshMarkers();
         return;
       }
       if (key === 'GRID') {
         this.refreshGrid();
+        return;
+      }
+      if (key === 'SEG') {
+        this.refreshSegments();
         return;
       }
       if (this.rawData && this.rawData.indicators) {
@@ -839,6 +922,9 @@
         TD9: true,
         HL: true,
         GRID: true,
+        CHAN: true,
+        SEG: true,
+        PATTERN: true,
         MACD: true,
       },
       activeFactors: {

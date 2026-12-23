@@ -81,6 +81,105 @@
     }
     return markers;
   }
+  // 缠论买卖点：{points:[{date,side:'B'|'S',price,types:[1|2|3],confirm}]} → 主图标记。
+  // 一类/二类/三类合并到同一个标记上（1B/2B/3B），买点绿字在 K 线下方、卖点红字在上方。
+  function formatChanMarkers(chan, startTime) {
+    const markers = [];
+    if (!chan || !Array.isArray(chan.points)) return markers;
+    for (const p of chan.points) {
+      const ds = String(p.date || '');
+      if (!/^\d{8}$/.test(ds)) continue;
+      const time = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
+      if (time === null || time < startTime) continue;
+      const side = p.side === 'B' ? 'B' : 'S';
+      const types = Array.isArray(p.types) && p.types.length ? p.types : [];
+      const text = types.length
+        ? types.map((t) => `${t}${side}`).join('/')
+        : side;
+      markers.push({
+        time,
+        position: side === 'B' ? 'belowBar' : 'aboveBar',
+        color: side === 'B' ? '#22c55e' : '#ef4444',
+        shape: 'circle',
+        size: 0,
+        text,
+      });
+    }
+    return markers;
+  }
+  const PATTERN_SHORT = {
+    doji: '十',
+    dragonfly: '蜻十',
+    gravestone: '墓十',
+    hammer: '锤',
+    hanging_man: '吊',
+    inverted_hammer: '倒锤',
+    shooting_star: '流星',
+    long_lower_shadow: '长下',
+    long_upper_shadow: '长上',
+    bullish_engulfing: '阳吞',
+    bearish_engulfing: '阴吞',
+    bullish_harami: '阳孕',
+    bearish_harami: '阴孕',
+    piercing: '刺透',
+    dark_cloud: '乌云',
+    tweezers_bottom: '平底',
+    tweezers_top: '平顶',
+    morning_star: '启明',
+    evening_star: '黄昏',
+    three_white_soldiers: '三兵',
+    three_black_crows: '三鸦',
+  };
+  // K 线形态：{points:[{date,side:'B'|'S'|'N',price,patterns:[key...],names[...]}]} → 主图标记。
+  // 看涨绿字在 K 线下方、看跌红字在上方、中性灰字在上方；同日同向多个形态合并成一条。
+  function formatPatternMarkers(pattern, startTime) {
+    const markers = [];
+    if (!pattern || !Array.isArray(pattern.points)) return markers;
+    for (const p of pattern.points) {
+      const ds = String(p.date || '');
+      if (!/^\d{8}$/.test(ds)) continue;
+      const time = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
+      if (time === null || time < startTime) continue;
+      const side = p.side === 'B' || p.side === 'N' ? p.side : 'S';
+      const keys = Array.isArray(p.patterns) ? p.patterns : [];
+      const text = keys.length ? keys.map((k) => PATTERN_SHORT[k] || k).join('/') : side;
+      markers.push({
+        time,
+        position: side === 'B' ? 'belowBar' : 'aboveBar',
+        color: side === 'B' ? '#22c55e' : side === 'S' ? '#ef4444' : '#94a3b8',
+        shape: 'circle',
+        size: 0,
+        text,
+      });
+    }
+    return markers;
+  }
+  // 缠论线段：{segments:[{start,end,start_price,end_price,direction,confirmed}]}
+  // 后端已按 days 裁过起点；这里只把日期换成 K 线用的 UTC 秒。
+  function formatChanSegments(chan, startTime) {
+    const out = [];
+    if (!chan || !Array.isArray(chan.segments)) return out;
+    for (const s of chan.segments) {
+      const ds = String(s.start || '');
+      const de = String(s.end || '');
+      if (!/^\d{8}$/.test(ds) || !/^\d{8}$/.test(de)) continue;
+      const start = parseDateUtcSec(`${ds.slice(0, 4)}-${ds.slice(4, 6)}-${ds.slice(6, 8)}`);
+      const end = parseDateUtcSec(`${de.slice(0, 4)}-${de.slice(4, 6)}-${de.slice(6, 8)}`);
+      const startPrice = toFinite(s.start_price);
+      const endPrice = toFinite(s.end_price);
+      if (start === null || end === null || startPrice === null || endPrice === null) continue;
+      if (start < startTime || end < startTime) continue;
+      out.push({
+        start,
+        end,
+        start_price: startPrice,
+        end_price: endPrice,
+        direction: s.direction === 'down' ? 'down' : 'up',
+        confirmed: s.confirmed !== false,
+      });
+    }
+    return out;
+  }
   const KEEP_BARS = 900;
   // 标的表来自唯一事实源 3.app/assets/symbols.json 的 items（这里是它生成的静态字面量，
   // tests/test_symbols.py 校验两边一致；加标的改 JSON 后同步这里）。
@@ -168,6 +267,8 @@
         bars,
         contexts,
         grid: (json && json.grid) || null,
+        chan: (json && json.chan) || null,
+        pattern: (json && json.pattern) || null,
         high_low: Array.isArray(json && json.high_low) ? json.high_low : [],
       };
     },
@@ -196,6 +297,8 @@
         macd_hist: formatSeriesForTv(contexts, 'macd_hist'),
         td9_markers: formatTd9Markers(contexts),
         high_low_markers: formatHighLowMarkers(entry.high_low, bars.length ? bars[0].time_sec : 0),
+        chan_markers: formatChanMarkers(entry.chan, bars.length ? bars[0].time_sec : 0),
+        pattern_markers: formatPatternMarkers(entry.pattern, bars.length ? bars[0].time_sec : 0),
         bias60: formatSeriesForTv(contexts, 'bias60'),
       };
       const indicatorContexts = {};
@@ -207,6 +310,7 @@
         indicators,
         indicator_contexts: indicatorContexts,
         grid: formatGridTrades(entry.grid, bars.length ? bars[0].time_sec : 0),
+        chan_segments: formatChanSegments(entry.chan, bars.length ? bars[0].time_sec : 0),
       };
     },
     async scanRecentSignals({ lookback = 3 } = {}) {
