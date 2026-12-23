@@ -185,7 +185,6 @@
   // tests/test_symbols.py 校验两边一致；加标的改 JSON 后同步这里）。
   const ALL_ITEMS = [
     {"code": "TQQQ", "secid": "105.TQQQ", "name": "TQQQ 3x做多纳指", "assetType": "us_etf", "tencent": null, "source": "yahoo", "source_symbol": "TQQQ", "always_fetch": true},
-    {"code": "SQQQ", "secid": "105.SQQQ", "name": "SQQQ 3x做空纳指", "assetType": "us_etf", "tencent": null, "source": "yahoo", "source_symbol": "SQQQ", "always_fetch": true},
     {"code": "CLF", "secid": "CL=F", "name": "WTI 原油期货", "assetType": "us_future", "tencent": null, "source": "yahoo", "source_symbol": "CL=F", "always_fetch": true},
     {"code": "GCF", "secid": "GC=F", "name": "COMEX 黄金期货", "assetType": "us_future", "tencent": null, "source": "yahoo", "source_symbol": "GC=F", "always_fetch": true},
     {"code": "899050", "secid": "0.899050", "name": "北证50", "assetType": "index", "tencent": null, "source": "sina", "source_symbol": "bj899050", "always_fetch": false},
