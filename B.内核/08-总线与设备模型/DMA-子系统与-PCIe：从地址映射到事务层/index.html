@@ -413,7 +413,7 @@ CPU 只认虚拟地址。设备只认总线地址。
 <p><strong>二、地址隔离与保护。</strong> 设备只能访问被显式映射过的页。驱动把错误地址写进寄存器，DMA 打到未映射区间会被 IOMMU 直接拒绝并报错（x86 上是 <code>DMAR: [DMA Write] Request device ... fault</code>），而不是悄悄踩坏别人的内存。没有 IOMMU 时同一个 bug 的表现是「几小时后系统在无关位置 panic」。</p>
 <p><strong>三、把分散的页聚成连续的 IOVA。</strong> 这是 <code>dma_map_sg()</code> 能被软件「合并」的基础。物理页散在四处，IOMMU 可以把它们映射成一段首尾相接的 IOVA 区间，设备只需要一个基址就能连续访问。这就是「不支持 SG 的控制器也能工作」的实现原理。</p>
 <p><strong>四、扮演历史遗留物里「映射寄存器」的角色。</strong> 在支持映射寄存器的系统上，每个 DMA 映射都要占用总线上一个或多个映射寄存器；寄存器数量有限，而一致性映射生命周期很长，会长期独占这些资源，<strong>即使它根本没在传输</strong>。耗尽后新的映射只能失败或退化成 bounce buffer，吞吐直接崩掉。现代平台上这个角色由 IOMMU 承担，问题本质没变——IOMMU 的地址转换条目同样是稀缺资源。判断标准因此很简单：<strong>这块内存是不是长期被 CPU 与设备交替访问？是才用一致性映射，否则用流式。</strong></p>
-<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>笔记</span></div><div class="callout-body"><p>内核里 IOMMU 的抽象是 <code>struct iommu_domain</code> 与 <code>-&gt;dma_map_ops</code>。<code>dma-direct</code> 是 <strong>4.20</strong> 引入的直通路径：没有 IOMMU 时 <code>dma_map_ops</code> 指向 <code>dma_direct_ops</code>，有 IOMMU 时指向厂商的 <code>*_iommu_ops</code>（Intel 的 <code>intel_iommu_ops</code>、AMD 的 <code>amd_iommu_ops</code>、ARM 的 <code>iommu_dma_ops</code>）。4.20 之前这套分层散在 <code>arch/*/kernel/dma-mapping.c</code> 和各架构的 <code>struct dma_map_ops</code> 里，读旧代码时别套新结构。</p>
+<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>笔记</span></div><div class="callout-body"><p>内核里 IOMMU 的抽象是 <code>struct iommu_domain</code> 与 <code>-&gt;dma_map_ops</code>。<code>dma-direct</code> 是 <strong>4.18</strong> 引入的直通路径：没有 IOMMU 时 <code>dma_map_ops</code> 指向 <code>dma_direct_ops</code>，有 IOMMU 时指向厂商的 <code>*_iommu_ops</code>（Intel 的 <code>intel_iommu_ops</code>、AMD 的 <code>amd_iommu_ops</code>、ARM 的 <code>iommu_dma_ops</code>）。4.18 之前这套分层散在 <code>arch/*/kernel/dma-mapping.c</code> 和各架构的 <code>struct dma_map_ops</code> 里，读旧代码时别套新结构。</p>
 </div></div>
 <h2 id="七哪些内存能做-dma一致性内存与流式内存" tabindex="-1">七、哪些内存能做 DMA：一致性内存与流式内存 <a class="header-anchor" href="#七哪些内存能做-dma一致性内存与流式内存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核把 DMA 映射分成两类，区别在<strong>生命周期</strong>和<strong>谁负责维护 cache 一致性</strong>。</p>
@@ -538,7 +538,7 @@ CPU 只认虚拟地址。设备只认总线地址。
 <span class="hljs-type">void</span> <span class="hljs-title function_">dma_free_coherent</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">size_t</span> size,
                        <span class="hljs-type">void</span> *cpu_addr, <span class="hljs-type">dma_addr_t</span> dma_handle)</span>;
 </code></pre></div></code></pre>
-<p>返回值是 <strong>CPU 侧的虚拟地址</strong>，通过 <code>dma_handle</code> 带回 <strong>设备侧的总线地址</strong>。两个地址指向同一块内存，绝不能互相替代：CPU 只能用前者解引用，设备寄存器里只能写后者。几条容易踩的性质：起始地址与 <code>size</code> 都按 page 对齐，行为类似 <code>__get_free_pages()</code>，所以申请 100 字节也会占一页；buffer 不会跨越 page 边界，天然满足「DMA buffer 物理连续」的要求；可以在中断上下文调用，但此时 <code>gfp</code> 必须传 <code>GFP_ATOMIC</code>；即使设备的 streaming mask 支持 64 位，只要没显式设过 coherent mask，返回地址一般仍在 32 位窗口内。</p>
+<p>返回值是 <strong>CPU 侧的虚拟地址</strong>，通过 <code>dma_handle</code> 带回 <strong>设备侧的总线地址</strong>。两个地址指向同一块内存，绝不能互相替代：CPU 只能用前者解引用，设备寄存器里只能写后者。几条容易踩的性质：起始地址与 <code>size</code> 都按 page 对齐，行为类似 <code>__get_free_pages()</code>，所以申请 100 字节也会占一页；buffer 占用的物理页连续（多页就是一段连续页），天然满足「DMA buffer 物理连续」的要求；可以在中断上下文调用，但此时 <code>gfp</code> 必须传 <code>GFP_ATOMIC</code>；即使设备的 streaming mask 支持 64 位，只要没显式设过 coherent mask，返回地址一般仍在 32 位窗口内。</p>
 <div class="callout callout-warning"><div class="callout-title"><span class="callout-icon">⚠</span><span>警告</span></div><div class="callout-body"><p><code>dma_free_coherent()</code> <strong>不能在中断上下文调用</strong>。某些平台上释放一致性内存会触发 TLB 维护，进而需要核间通信（IPI）；在关中断的上下文里调用会直接死在 SMP 的 IPI 代码中（<code>BUG: scheduling while atomic</code> 或更难查的挂死）。中断里只能释放用 <code>dma_pool</code> 分配的小块，或把释放动作丢到 workqueue。</p>
 </div></div>
 <h3 id="dma-pool大量小块一致内存" tabindex="-1">dma pool：大量小块一致内存 <a class="header-anchor" href="#dma-pool大量小块一致内存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -552,22 +552,16 @@ CPU 只认虚拟地址。设备只认总线地址。
 <p><code>boundary</code> 是关键参数：分配到的小块<strong>不会跨越 boundary 边界</strong>（传 <code>4096</code> 就不会跨 4K 页）。这对地址受限的设备很有用——某些老设备要求一次 DMA 不跨页，边界约束能在分配时就保证，而不是运行期再拆。池的 <code>size</code> 一旦定下就不可变，所以要把结构体大小算准并留出对齐余量；实际分配到的块大小会被向上取整，<code>align</code> 取 cacheline 大小或硬件要求的最小对齐。</p>
 <h3 id="一致性内存仍需内存屏障" tabindex="-1">一致性内存仍需内存屏障 <a class="header-anchor" href="#一致性内存仍需内存屏障"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>「一致」只保证 cache 层面的可见性，<strong>不保证访问顺序</strong>。CPU 和编译器都会重排对一致性内存的访问指令。如果硬件要求 word0 必须先于 word1 更新（典型的描述符「先填内容、最后置 valid 位」），必须显式加屏障：</p>
-<p>```c`c
-desc-&gt;addr = dma_handle;
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>desc-&gt;addr = dma_handle;
 desc-&gt;len  = size;
-wmb();                  /* 保证前两条写入对设备可见后，才写下面的 valid 位 */
-WRITE_ONCE(desc-&gt;valid, 1);</p>
-<pre><code><div class="code-block"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>
-有些平台上，修改一致性 buffer 后还需要 flush write buffer（`mb()` 或平台特有的 flush），设备才能看到，这类需求写在 SoC 手册里。cache 同步与顺序屏障是两件事，`wmb()` 只解决后者。
-
-## 十、streaming DMA：dma_map_single / dma_map_page
-
-流式映射（streaming DMA mapping）是一次性的：要传的时候才 map，传完立刻 unmap。硬件可以针对这种顺序访问做优化，因此它是数据面（收发路径）的默认选择。使用约束有四条：生命周期等于一次传输，map 与 unmap 之间才是设备可访问的窗口；需要指明方向，因为方向决定了要 flush 还是 invalidate，方向错就是数据错；默认情况下 map 之后 CPU 不应碰 buffer，确实要在中间读写必须用 `dma_sync_*()` 交还控制权；这些接口是按性能优先设计的，**调用前必须清楚知道它做了什么**，不能靠猜。典型场景是网卡收发的数据 buffer、文件系统的数据 buffer（最终交给 SCSI 设备）。
-
-### 方向参数
-
-```c
-enum dma_data_direction {
+wmb();                  <span class="hljs-comment">/* 保证前两条写入对设备可见后，才写下面的 valid 位 */</span>
+WRITE_ONCE(desc-&gt;valid, <span class="hljs-number">1</span>);
+</code></pre></div></code></pre>
+<p>有些平台上，修改一致性 buffer 后还需要 flush write buffer（<code>mb()</code> 或平台特有的 flush），设备才能看到，这类需求写在 SoC 手册里。cache 同步与顺序屏障是两件事，<code>wmb()</code> 只解决后者。</p>
+<h2 id="十streaming-dmadma_map_single--dma_map_page" tabindex="-1">十、streaming DMA：dma_map_single / dma_map_page <a class="header-anchor" href="#十streaming-dmadma_map_single--dma_map_page"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>流式映射（streaming DMA mapping）是一次性的：要传的时候才 map，传完立刻 unmap。硬件可以针对这种顺序访问做优化，因此它是数据面（收发路径）的默认选择。使用约束有四条：生命周期等于一次传输，map 与 unmap 之间才是设备可访问的窗口；需要指明方向，因为方向决定了要 flush 还是 invalidate，方向错就是数据错；默认情况下 map 之后 CPU 不应碰 buffer，确实要在中间读写必须用 <code>dma_sync_*()</code> 交还控制权；这些接口是按性能优先设计的，<strong>调用前必须清楚知道它做了什么</strong>，不能靠猜。典型场景是网卡收发的数据 buffer、文件系统的数据 buffer（最终交给 SCSI 设备）。</p>
+<h3 id="方向参数" tabindex="-1">方向参数 <a class="header-anchor" href="#方向参数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">dma_data_direction</span> {</span>
     DMA_BIDIRECTIONAL,
     DMA_TO_DEVICE,
     DMA_FROM_DEVICE,
@@ -761,7 +755,7 @@ dma_unmap_single(dev, dma_unmap_addr(ringp, mapping),
 <span class="hljs-type">void</span> <span class="hljs-title function_">dma_unmap_sg</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-keyword">struct</span> scatterlist *sglist,
                   <span class="hljs-type">int</span> nents, <span class="hljs-keyword">enum</span> dma_data_direction dir)</span>;
 </code></pre></div></code></pre>
-<p><strong>返回值是成功映射的段数，这个值会小于传入的 <code>nents</code>。</strong> 返回 0 表示失败。少掉的那几段是被合并了。内部到底做了什么，按 <code>dma-direct</code>（4.20+）的路径展开：</p>
+<p><strong>返回值是成功映射的段数，这个值会小于传入的 <code>nents</code>。</strong> 返回 0 表示失败。少掉的那几段是被合并了。内部到底做了什么，按 <code>dma-direct</code>（4.18+）的路径展开：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>dma_map_sg(dev, sglist, nents, dir)
   │
   ├─ dma_direct_map_sg（无 IOMMU）
@@ -1052,7 +1046,7 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 <td style="text-align:left">直通</td>
 <td style="text-align:left"><code>dma_direct_map_page()</code> / <code>dma_direct_map_sg()</code></td>
 <td style="text-align:left">无 IOMMU 的直通映射</td>
-<td style="text-align:left">4.20+ 内部接口，驱动不直接调</td>
+<td style="text-align:left">4.18+ 内部接口，驱动不直接调</td>
 </tr>
 </tbody>
 </table></div><h2 id="十五pcie-是什么从并行总线到串行链路" tabindex="-1">十五、PCIe 是什么：从并行总线到串行链路 <a class="header-anchor" href="#十五pcie-是什么从并行总线到串行链路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1153,7 +1147,7 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 <td style="text-align:left">数据链路层</td>
 <td style="text-align:left">保证相邻两端口间可靠传输</td>
 <td style="text-align:left">序列号（12 位）、LCRC（32 位）、ACK/NAK、重传</td>
-<td style="text-align:left">序列号 + LCRC，共 4+4 字节</td>
+<td style="text-align:left">序列号（2 字节）+ LCRC（4 字节），共 6 字节</td>
 </tr>
 <tr>
 <td style="text-align:left">物理层</td>
@@ -1164,7 +1158,7 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 </tbody>
 </table></div><p>三层的分工可以从「谁负责什么可靠性」来记：事务层管<strong>语义</strong>（这个包是读还是写、读哪个地址、要不要回应），数据链路层管<strong>相邻两跳的完整性</strong>（包丢了错了靠 LCRC + ACK/NAK 重传补回来，它不关心包里装的是什么），物理层管<strong>电压和时序</strong>（把字节序列变成线上能恢复出时钟的比特流）。</p>
 <p>这个分工带来一个推论：<strong>数据链路层的重传对事务层是透明的</strong>。驱动看到的 DMA 数据不会因为线上一次 LCRC 错就出错，只会慢一点。但链路彻底断了就是另一回事，见 AER。</p>
-<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>笔记</span></div><div class="callout-body"><p>AER（Advanced Error Reporting）把错误分两类。可纠正错误（Correctable）如 LCRC 错、输入缓冲区瞬时溢出，由物理层/链路层的重传机制在硬件上自行消化，软件看不到。不可纠正错误（Uncorrectable）分非致命（Non-fatal，如投毒 TLP Poisoned TLP、目的地址不存在）与致命（Fatal，如链路断开）。非致命错误会触发内核 AER 服务调用 <code>pci_driver</code> 的 <code>struct pci_error_handlers</code> 回调链：<code>error_detected</code> → <code>slot_reset</code> → <code>resume</code>，对应返回值是 <code>PCI_ERS_RESULT_NEED_RESET</code>、<code>PCI_ERS_RESULT_RECOVERED</code> 等。这里只标出它与 DMA 的关系：<strong><code>error_detected</code> 里必须停掉设备的 DMA 通路，否则复位期间设备还在往已释放的 buffer 里写。</strong></p>
+<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>笔记</span></div><div class="callout-body"><p>AER（Advanced Error Reporting）把错误分两类。可纠正错误（Correctable）如 LCRC 错、输入缓冲区瞬时溢出，由物理层/链路层的重传机制在硬件上自行消化，软件侧一般只记录计数或日志。不可纠正错误（Uncorrectable）分非致命（Non-fatal，如投毒 TLP Poisoned TLP、目的地址不存在）与致命（Fatal，如链路断开）。非致命错误会触发内核 AER 服务调用 <code>pci_driver</code> 的 <code>struct pci_error_handlers</code> 回调链：<code>error_detected</code> → <code>slot_reset</code> → <code>resume</code>，对应返回值是 <code>PCI_ERS_RESULT_NEED_RESET</code>、<code>PCI_ERS_RESULT_RECOVERED</code> 等。这里只标出它与 DMA 的关系：<strong><code>error_detected</code> 里必须停掉设备的 DMA 通路，否则复位期间设备还在往已释放的 buffer 里写。</strong></p>
 </div></div>
 <h2 id="十七tlp-包格式与常见事务类型" tabindex="-1">十七、TLP 包格式与常见事务类型 <a class="header-anchor" href="#十七tlp-包格式与常见事务类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>TLP（Transaction Layer Packet）由四段组成，前后顺序固定：</p>
@@ -1175,7 +1169,7 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
    事务层生成           │           数据链路层加          物理层加
                         └── 数据载荷，长度由 Length 字段与 TC 决定
 </code></pre></div></code></pre>
-<p>能不能带数据由事务类型决定，读请求与不带数据的写请求后面没有 Data 段。以 32 位 Memory 请求头（<code>Fmt=10</code>，3DW）为例，前几个双字承载所有路由信息：</p>
+<p>能不能带数据由事务类型决定，读请求与不带数据的写请求后面没有 Data 段。以 32 位 Memory Write 请求头（<code>Fmt=10</code>，3DW）为例，前几个双字承载所有路由信息：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">字段</th>
@@ -1213,7 +1207,7 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 <td style="text-align:left"><code>Length</code></td>
 <td style="text-align:left">10 bit</td>
 <td style="text-align:left">数据载荷长度，<strong>单位是 DW（4 字节）</strong></td>
-<td style="text-align:left">最大 <code>0x3FF</code> DW，规范上界约 4 KB</td>
+<td style="text-align:left">值 <code>0</code> 表示 1024 DW，最大载荷 1024 DW（4 KB）</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>Requester ID</code></td>
@@ -1257,6 +1251,12 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 <td style="text-align:left">DMA 读内存，32/64 位地址</td>
 </tr>
 <tr>
+<td style="text-align:left"><code>0_0000</code></td>
+<td style="text-align:left">Memory Write Request</td>
+<td style="text-align:left">是</td>
+<td style="text-align:left">DMA 写内存（与读共用 Type，靠 Fmt 区分）</td>
+</tr>
+<tr>
 <td style="text-align:left"><code>0_0001</code></td>
 <td style="text-align:left">Memory Read Lock</td>
 <td style="text-align:left">否</td>
@@ -1264,33 +1264,27 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 </tr>
 <tr>
 <td style="text-align:left"><code>0_0010</code></td>
-<td style="text-align:left">Memory Write Request</td>
-<td style="text-align:left">是</td>
-<td style="text-align:left">DMA 写内存</td>
-</tr>
-<tr>
-<td style="text-align:left"><code>0_0100</code></td>
 <td style="text-align:left">IO Read Request</td>
 <td style="text-align:left">否</td>
 <td style="text-align:left">老式 ISA 兼容 IO 空间访问</td>
 </tr>
 <tr>
-<td style="text-align:left"><code>0_0101</code></td>
+<td style="text-align:left"><code>0_0010</code></td>
 <td style="text-align:left">IO Write Request</td>
 <td style="text-align:left">是</td>
-<td style="text-align:left">同上</td>
+<td style="text-align:left">同上（与读共用 Type）</td>
 </tr>
 <tr>
-<td style="text-align:left"><code>1_0100</code></td>
-<td style="text-align:left">Configuration Read Type 0/1</td>
-<td style="text-align:left">否</td>
+<td style="text-align:left"><code>0_0100</code></td>
+<td style="text-align:left">Configuration Read / Write Type 0</td>
+<td style="text-align:left">写带、读不带</td>
 <td style="text-align:left">枚举与 BAR 探测</td>
 </tr>
 <tr>
-<td style="text-align:left"><code>1_0101</code></td>
-<td style="text-align:left">Configuration Write Type 0/1</td>
-<td style="text-align:left">是</td>
-<td style="text-align:left">写 BAR、使能 MSI</td>
+<td style="text-align:left"><code>0_0101</code></td>
+<td style="text-align:left">Configuration Read / Write Type 1</td>
+<td style="text-align:left">写带、读不带</td>
+<td style="text-align:left">穿过桥访问下游</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>0_1010</code></td>
@@ -1300,21 +1294,33 @@ dma_unmap_sg(dev, sg, page_count, DMA_TO_DEVICE);   <span class="hljs-comment">/
 </tr>
 <tr>
 <td style="text-align:left"><code>0_1011</code></td>
+<td style="text-align:left">Completion for Locked Read（CplLk / CplDLk）</td>
+<td style="text-align:left">后者带</td>
+<td style="text-align:left">锁定读的应答，少用</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>1_0rrr</code></td>
 <td style="text-align:left">Message（Msg / MsgD）</td>
-<td style="text-align:left">可选</td>
+<td style="text-align:left">后者带</td>
 <td style="text-align:left"><strong>MSI/MSI-X 中断就是它</strong></td>
 </tr>
 <tr>
 <td style="text-align:left"><code>0_1100</code></td>
-<td style="text-align:left">FetchAdd / Swap（原子操作）</td>
+<td style="text-align:left">FetchAdd（原子操作）</td>
 <td style="text-align:left">是</td>
-<td style="text-align:left">原子 RMW</td>
+<td style="text-align:left">原子加</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>0_1101</code></td>
+<td style="text-align:left">Swap（原子操作）</td>
+<td style="text-align:left">是</td>
+<td style="text-align:left">原子交换</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>0_1110</code></td>
 <td style="text-align:left">CompareAndSwap（原子操作）</td>
 <td style="text-align:left">是</td>
-<td style="text-align:left">同上</td>
+<td style="text-align:left">原子 CAS</td>
 </tr>
 </tbody>
 </table></div><p><code>Fmt</code> 与 <code>Type</code> 的位编码请以 PCIe 基础规范为准，上表是讲解级近似。若要写硬件仿真或抓包工具，请对照规范原文核对。</p>
@@ -1462,7 +1468,7 @@ writel(val, base + REG_CTRL);         <span class="hljs-comment">/* 写寄存器
    ④ 设备：发 MSI-X 消息 TLP（Memory Write 到 LAPIC 地址），通知完成
    ⑤ CPU：进中断，dma_unmap_single() / dma_unmap_sg() 收回映射
 </code></pre></div></code></pre>
-<p>注意第 ② 步：<strong>设备要读描述符，本身就是一次 DMA 读</strong>，代价算在 DMA 带宽里。所以描述符环的布局对性能有直接影响——紧凑、cacheline 对齐、不跨页的环比散着放快得多。第 ③ 步里那些 Write TLP 的数据来自设备内部 FIFO 或设备自己的一片内存，CPU 完全看不到。TSO/GSO 之类的卸载功能就是在设备内部完成分段，把多个小包合成一两个大 TLP 发出去。</p>
+<p>注意第 ② 步：<strong>设备要读描述符，本身就是一次 DMA 读</strong>，代价算在 DMA 带宽里。所以描述符环的布局对性能有直接影响——紧凑、cacheline 对齐、不跨页的环比散着放快得多。第 ③ 步里那些 Write TLP 的数据来自设备内部 FIFO 或设备自己的一片内存，CPU 完全看不到。TSO 这类卸载功能就是在设备内部完成分段：主机交来一个大的 TCP 段，网卡拆成多个小包再发出去。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">DMA 方向</th>
@@ -1835,6 +1841,10 @@ dmesg | grep -i aer        AER 事件
                     <a class="toc-item toc-lv3" href="#dma-pool大量小块一致内存" data-toc-target="dma-pool大量小块一致内存">dma pool：大量小块一致内存</a>
                     
                     <a class="toc-item toc-lv3" href="#一致性内存仍需内存屏障" data-toc-target="一致性内存仍需内存屏障">一致性内存仍需内存屏障</a>
+                    
+                    <a class="toc-item toc-lv2" href="#十streaming-dmadma_map_single--dma_map_page" data-toc-target="十streaming-dmadma_map_single--dma_map_page">十、streaming DMA：dma_map_single / dma_map_page</a>
+                    
+                    <a class="toc-item toc-lv3" href="#方向参数" data-toc-target="方向参数">方向参数</a>
                     
                     <a class="toc-item toc-lv3" href="#map_single-与-map_page" data-toc-target="map_single-与-map_page">map_single 与 map_page</a>
                     

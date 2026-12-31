@@ -228,14 +228,14 @@
 </tbody>
 </table></div><p>一个 SoC 可以有多条 SPI 总线，一条总线对应一个控制器，一条总线上又能挂多个从设备。控制器负责片选、时钟、读写周期；从设备驱动只调 <code>spi_write</code>/<code>spi_read</code>/<code>spi_sync</code>，不碰寄存器。代码都在 <code>drivers/spi/</code>：<code>spi.c</code> 是核心，<code>spi-stm32.c</code>、<code>spi-s3c24xx.c</code> 这类是厂家控制器驱动。</p>
 <h2 id="二分层与分离spi-为什么这样设计" tabindex="-1">二、分层与分离：SPI 为什么这样设计 <a class="header-anchor" href="#二分层与分离spi-为什么这样设计"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>给同类设备设计一个框架、核心层实现通用功能、具体设备不想要就重载——这就是分层。光有分层不够，还要分离：设备驱动和主机控制器驱动一旦强绑定，同一个外设换一种主机就得再写一版，n 种主机就是 n 份代码。分离让两端互不相识：</p>
+<p>给同类设备设计一个框架、核心层实现通用功能、具体设备不想要就重载，这就是分层。光有分层不够，还要分离：设备驱动和主机控制器驱动一旦强绑定，同一个外设换一种主机就得再写一版，n 种主机就是 n 份代码。分离让两端互不相识：</p>
 <p>主机控制器驱动不关心外设是谁，外设驱动不关心主机是谁，外设只访问核心层的通用 API 做数据传输，两边在核心层调度下任意组合。等于在控制器驱动和设备驱动之间插了一层核心层，对两端都隐藏了对端的不确定性。<code>USB</code>、<code>SPI</code>、<code>PCI</code> 的代码里都是这个套路。</p>
 <p>设备模型这边就是<strong>总线、设备、驱动</strong>三个实体，总线负责把设备和驱动绑定：注册设备时找匹配的驱动，注册驱动时找匹配的设备，匹配动作由总线完成。所以一个现实的 Linux 设备和驱动都得挂在某种总线上，否则没人管匹配。本来就依附 PCI、USB、I2C、SPI 的设备不成问题；麻烦的是集成在 SoC 内部、挂在内存空间上、不依附任何实体总线的外设控制器。内核为此造了一条虚拟总线 <code>platform</code>，设备叫 <code>platform_device</code>，驱动叫 <code>platform_driver</code>，SPI 控制器就挂在这条虚拟总线上。</p>
 <p>这一点在源码里能直接看到：<code>__spi_alloc_controller</code> 里给 <code>ctlr-&gt;dev</code> 只设了 <code>class = &amp;spi_master_class</code> 和 <code>parent = dev</code>，没有设 <code>bus</code>。也就是说 SPI 控制器本身不在 <code>spi</code> 总线上，它是 platform 设备；挂到 <code>spi</code> 总线上的是它下面的 <code>spi_device</code>。分清这两件事，后面看 sysfs 目录才不会乱。</p>
 <h2 id="三spi_controller一个控制器的抽象" tabindex="-1">三、spi_controller：一个控制器的抽象 <a class="header-anchor" href="#三spi_controller一个控制器的抽象"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct spi_controller</code> 抽象控制器硬件，指的就是 SoC 内部的 SPI 控制器。向核心层注册控制器，就得提供这么一个结构体变量。定义在 <code>include/linux/spi/spi.h</code>。</p>
 <blockquote>
-<p>版本注记：<strong>Linux 5.0 起 <code>struct spi_master</code> 改名为 <code>struct spi_controller</code></strong>，源码里只有一个 <code>#define spi_master spi_controller</code> 的宏别名。素材原代码用的是后者，照抄到 5.0 以下的内核会报错。</p>
+<p>版本注记：<strong>Linux 4.13 起 <code>struct spi_master</code> 已改名 <code>struct spi_controller</code></strong>（commit <code>8caab75fd2c2</code>，随 v4.13 合入），源码里的 <code>spi_master</code> 只是 <code>#define spi_master spi_controller</code> 的兼容别名。素材原代码用的是后者，照抄到 4.13 以下的内核会报错。</p>
 </blockquote>
 <p>别名在，但语义要按新名字理解：这个结构体既能描述主机控制器，也能描述从机控制器，靠 <code>slave</code> 字段区分。下面是 5.2 的完整布局。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">spi_controller</span> {</span>
@@ -304,7 +304,7 @@
 <p><code>dev</code> 是内嵌的 <code>struct device</code>（把控制器当成 device 的子类），<code>list</code> 挂到全局 <code>spi_controller_list</code>；<code>bus_num</code> 是控制器编号（负数交给核心层动态分配）；<code>num_chipselect</code> 是片选数量，从设备的 <code>chip_select</code> 必须小于它；<code>mode_bits</code> 是控制器能理解的模式位（<code>SPI_CPHA</code>/<code>SPI_CPOL</code>/<code>SPI_CS_HIGH</code> 等，见第四章）；<code>bits_per_word_mask</code> 是字长位图，第 n 位置位表示支持 n+1 位，置了核心层就拒绝不支持的字长，不置则全交给驱动校验；<code>min_speed_hz</code>/<code>max_speed_hz</code> 是速率上下限，<code>flags</code> 是控制器级约束（半双工、不能收、不能发），<code>slave</code> 标记从机控制器，<code>io_mutex</code> 是物理总线访问锁，<code>bus_lock_*</code> 三件套见第八章。</p>
 <p><code>setup</code> 设置控制器的工作方式和时钟，协议驱动可以多次调用。<code>transfer</code> 把消息加进控制器传输队列、<strong>不可睡眠</strong>，不指定时核心层默认填 <code>spi_queued_transfer</code>；<code>transfer_one_message</code> 传输一个完整 <code>spi_message</code>，完成后调 <code>spi_finalize_current_message</code>，不指定时默认填 <code>spi_transfer_one_message</code>；<code>transfer_one</code> 传输一个 <code>spi_transfer</code>，返回 0 已完成、返回 1 还在传输中、完成时要调 <code>spi_finalize_current_transfer</code>，<strong>一般由 SoC 厂家实现</strong>。<code>cleanup</code> 释放控制器私有状态（在 <code>spidev_release</code> 里被调），<code>set_cs</code> 是片选钩子（指定了 <code>cs_gpios</code>/<code>cs_gpiods</code> 后不生效）。</p>
 <p><code>cs_gpios</code>/<code>cs_gpiods</code> 是片选 GPIO 编号数组 / 描述符数组，一个从设备一个片选引脚；<code>queue</code> 是消息队列，可同时排多条 <code>spi_message</code>；<code>kworker</code>/<code>kworker_task</code>/<code>pump_messages</code> 是内核工作线程、它的 <code>task_struct</code>、挂上去的具体工作项；<code>busy</code> 标记当前是否在传输，<code>cur_msg</code> 是当前正在处理的 <code>spi_message</code>，<code>idling</code> 表示工作线程空闲，<code>running</code> 表示消息队列已启用，<code>rt</code> 决定消息泵是否跑实时优先级。</p>
-<p>三个钩子容易混：<code>transfer</code> 把 message <strong>加进队列</strong>，<code>transfer_one_message</code> 传输<strong>一个 message</strong>，<code>transfer_one</code> 传输<strong>一个 transfer</strong>。三者互斥——用了 <code>transfer_one</code>，核心层就不会再调 <code>transfer_one_message</code>。</p>
+<p>三个钩子容易混：<code>transfer</code> 把 message <strong>加进队列</strong>，<code>transfer_one_message</code> 传输<strong>一个 message</strong>，<code>transfer_one</code> 传输<strong>一个 transfer</strong>。驱动自己实现了 <code>transfer_one_message</code> 时，核心层就不走默认的 <code>spi_transfer_one_message</code>，你的 <code>transfer_one</code> 也就不会被调用；只实现 <code>transfer_one</code> 时，核心层用默认的 <code>transfer_one_message</code> 逐个调用它。<code>transfer</code> 不能和这两个队列钩子同时由驱动指定，5.2 的 <code>spi.h</code> 注释原话是 must NOT be specified。</p>
 <h2 id="四spi_device总线上的一个从设备" tabindex="-1">四、spi_device：总线上的一个从设备 <a class="header-anchor" href="#四spi_device总线上的一个从设备"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct spi_device</code> 抽象挂在 SPI 总线上的从设备，是从设备的最终形态。它的成员值大量来自 <code>spi_board_info</code>（板级信息）或设备树解析结果。定义也在 <code>include/linux/spi/spi.h</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">spi_device</span> {</span>
@@ -362,8 +362,8 @@
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_driver</span> <span class="hljs-title">driver</span>;</span>               <span class="hljs-comment">/* 驱动基类，name/bus 参与匹配 */</span>
 };
 </code></pre></div></code></pre>
-<p>字段的作用都写在注释里：<code>id_table</code> 让一个驱动同时支持多颗芯片，<code>probe</code> 是资源注册和初始化的唯一入口，<code>remove</code>/<code>shutdown</code> 负责释放，<code>driver</code> 是必须内嵌的基类——<code>driver.name</code> 参与匹配，<code>driver.bus</code> 由核心层填成 <code>spi_bus_type</code>。</p>
-<p>内核里叫它「protocol driver」，因为它只通过 message 和硬件打交道，不直接碰寄存器——碰寄存器的是它下面的控制器驱动。设备驱动上面还能再接一层 MTD、网络、MMC、RTC、字符设备节点、hwmon 之类的框架。它对应一个 <code>spi_device</code>，和 <code>platform_driver</code> 对应 <code>platform_device</code> 是一个套路，区别在 <code>platform_device</code> 的板级信息写在 arch 目录，<code>spi_device</code> 的用 <code>spi_board_info</code> 描述，第六章讲。</p>
+<p>字段的作用都写在注释里：<code>id_table</code> 让一个驱动同时支持多颗芯片，<code>probe</code> 是资源注册和初始化的唯一入口，<code>remove</code>/<code>shutdown</code> 负责释放，<code>driver</code> 是必须内嵌的基类：<code>driver.name</code> 参与匹配，<code>driver.bus</code> 由核心层填成 <code>spi_bus_type</code>。</p>
+<p>内核里叫它「protocol driver」，因为它只通过 message 和硬件打交道，不直接碰寄存器，碰寄存器的是它下面的控制器驱动。设备驱动上面还能再接一层 MTD、网络、MMC、RTC、字符设备节点、hwmon 之类的框架。它对应一个 <code>spi_device</code>，和 <code>platform_driver</code> 对应 <code>platform_device</code> 是一个套路，区别在 <code>platform_device</code> 的板级信息写在 arch 目录，<code>spi_device</code> 的用 <code>spi_board_info</code> 描述，第六章讲。</p>
 <p>注册模板照这个写：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">of_device_id</span> <span class="hljs-title">ssd1306_of_match</span>[] =</span> {
         { .compatible = <span class="hljs-string">&quot;solomon,ssd1306fb&quot;</span> },   <span class="hljs-comment">/* 示例写法，实际兼容名按芯片手册核对 */</span>
@@ -434,9 +434,9 @@ module_spi_driver(ssd1306_driver);
 }
 </code></pre></div></code></pre>
 <p>核心动作两步：把 n 个 <code>spi_board_info</code> 各自包一层 <code>struct boardinfo</code> 挂到全局 <code>board_list</code>，同时遍历已有的 <code>spi_controller_list</code>，看有没有控制器的 <code>bus_num</code> 已经对得上，对上就直接建设备。</p>
-<p>这里有一条硬顺序：<strong>必须在 <code>spi_register_controller</code> 之前调用 <code>spi_register_board_info</code></strong>。反过来，注册控制器时扫 <code>board_list</code> 扫不到，板级设备就永远建不出来，除非之后手动补一次 <code>spi_new_device</code>。还有更直接的一条：<code>platform_data</code> 是<strong>按指针拷贝</strong>的，板级信息标了 <code>__initdata</code> 的话，那块内存 <code>free_initmem</code> 之后就被回收，从设备驱动再读 <code>dev.platform_data</code> 就是野指针。</p>
+<p>顺序本身有弹性：<strong>谁后注册就扫对方的表</strong>。控制器注册时扫 <code>board_list</code>，<code>spi_register_board_info()</code> 也扫 <code>spi_controller_list</code>，所以后补板级信息同样能把设备建出来。更直接的一条：<code>platform_data</code> 是<strong>按指针拷贝</strong>的，板级信息标了 <code>__initdata</code> 的话，那块内存 <code>free_initmem</code> 之后就被回收，从设备驱动再读 <code>dev.platform_data</code> 就是野指针。</p>
 <blockquote>
-<p>版本注记：<code>struct spi_board_info</code> 的 <code>properties</code> 字段是 <strong>4.15 前后</strong>加入的（未验证精确版本）。3.x 的 <code>spi_board_info</code> 没有这个字段，<code>spi_register_board_info</code> 里也没有 <code>property_entries_dup</code> 那一段。另外内核里从来没有 <code>spi_register_device()</code> 这个函数，要让 <code>spi_device</code> 上线只能走 <code>spi_new_device()</code> 或 <code>spi_add_device()</code>，素材 2 的写法是笔误。</p>
+<p>版本注记：<code>struct spi_board_info</code> 的 <code>properties</code> 字段是 <strong>4.15 前后</strong>加入的（未验证精确版本）。3.x 的 <code>spi_board_info</code> 没有这个字段，<code>spi_register_board_info</code> 里也没有 <code>property_entries_dup</code> 那一段。内核里从来没有 <code>spi_register_device()</code> 这个函数，要让 <code>spi_device</code> 上线只能走 <code>spi_new_device()</code> 或 <code>spi_add_device()</code>，素材 2 的写法是笔误。</p>
 </blockquote>
 <h2 id="七spi_transfer-与-spi_message一次传输怎么描述" tabindex="-1">七、spi_transfer 与 spi_message：一次传输怎么描述 <a class="header-anchor" href="#七spi_transfer-与-spi_message一次传输怎么描述"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct spi_transfer</code> 是一对读写缓冲区，是传输的最小单位。定义在 <code>include/linux/spi/spi.h</code>。</p>
@@ -530,7 +530,7 @@ module_spi_driver(ssd1306_driver);
 <p>别看它们简单，你写的每个寄存器读写在源码里都长这个样子。</p>
 <h2 id="八spi_sync-与-spi_async同步与异步" tabindex="-1">八、spi_sync 与 spi_async：同步与异步 <a class="header-anchor" href="#八spi_sync-与-spi_async同步与异步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个入口：<code>int spi_sync(struct spi_device *spi, struct spi_message *message)</code> 和 <code>int spi_async(struct spi_device *spi, struct spi_message *message)</code>。同步方式下发起者必须等本次传输结束，函数不返回就干不了别的；异步方式下函数立刻返回，你在 <code>message-&gt;complete</code> 上挂个回调，传完由核心层来叫你。少量数据的单次传输用同步，数据量大、次数多的场景用异步。</p>
-<p>异步对控制器有额外要求：返回之后调用者可以立刻再提交一条 message，而上一条还没处理完；不同调用者也会同时提交。核心层统一处理——无论同步异步，都是把 <code>spi_message</code> 放进 <code>spi_controller</code> 的消息队列，多条按队列顺序依次执行。</p>
+<p>异步对控制器有额外要求：返回之后调用者可以立刻再提交一条 message，而上一条还没处理完；不同调用者也会同时提交。核心层统一处理：无论同步异步，都是把 <code>spi_message</code> 放进 <code>spi_controller</code> 的消息队列，多条按队列顺序依次执行。</p>
 <h3 id="异步路径" tabindex="-1">异步路径 <a class="header-anchor" href="#异步路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __spi_async(<span class="hljs-keyword">struct</span> spi_device *spi, <span class="hljs-keyword">struct</span> spi_message *message)
 {
@@ -567,7 +567,7 @@ module_spi_driver(ssd1306_driver);
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p><code>spi_async</code> 可以在中断上下文调用，整条路径不睡眠，完成回调也在不能睡眠的上下文里被调。回调进来之前 <code>message-&gt;status</code> 未定义；进来时要么是 0，要么是负的 errno。回调返回之后你提交的缓冲区才重新归你管——<strong>在 <code>complete</code> 返回之前，别碰 <code>spi_transfer</code> 里的缓冲区，更不能释放</strong>。传输中一旦故障，整条 message 中止、设备取消片选，直到完成回调返回，该设备上排队的其它 message 都不处理。</p>
+<p><code>spi_async</code> 可以在中断上下文调用，整条路径不睡眠，完成回调也在不能睡眠的上下文里被调。回调进来之前 <code>message-&gt;status</code> 未定义；进来时要么是 0，要么是负的 errno。回调返回之后你提交的缓冲区才重新归你管：<strong>在 <code>complete</code> 返回之前，别碰 <code>spi_transfer</code> 里的缓冲区，更不能释放</strong>。传输中一旦故障，整条 message 中止、设备取消片选，直到完成回调返回，该设备上排队的其它 message 都不处理。</p>
 <p><code>ctlr-&gt;transfer</code> 在队列模式下是 <code>spi_queued_transfer</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">spi_queued_transfer</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> spi_device *spi, <span class="hljs-keyword">struct</span> spi_message *msg)</span>
 {
@@ -647,8 +647,9 @@ module_spi_driver(ssd1306_driver);
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
+<p>（上面这个代码块是素材把两个函数拼在一起了：第一段实际是 <code>int spi_sync(struct spi_device *spi, struct spi_message *message)</code> 的外层包装，负责 <code>bus_lock_mutex</code> 并调用 <code>__spi_sync()</code>；第二段标着 <code>int spi_sync(...)</code> 的函数体其实是 <code>static int __spi_sync(struct spi_device *spi, struct spi_message *message)</code>。下面消息泵那个代码块同理，实际是 <code>static void __spi_pump_messages(struct spi_controller *ctlr, bool in_kthread)</code>。）</p>
 <p><code>spi_sync</code> 用 <code>bus_lock_mutex</code> 做互斥，睡眠的是调用者自己，所以只能在能睡眠的上下文调用。同步与异步的差别就在两处：异步把 <code>__spi_pump_messages</code> 作为 work 挂到内核工作线程由线程干活；同步在 <code>__spi_sync</code> 里直接调 <code>__spi_pump_messages(ctlr, false)</code>，第二个参数 <code>in_kthread</code> 传 false。</p>
-<p>等待靠 completion。<code>DECLARE_COMPLETION_ONSTACK(done)</code> 在栈上建完成量，<code>struct completion</code> 只有 <code>unsigned int done</code>（同步用的原子量）和 <code>wait_queue_head_t wait</code>（等待队列头）。<code>wait_for_completion</code> 把 <code>done</code> 减一，减成负数就进睡眠、挂进 <code>wait</code>；传输完成后核心层调 <code>spi_complete(arg)</code>，里面只做一件事——<code>complete(arg)</code>，在 <code>kernel/sched/completion.c</code> 里把 <code>done</code> 加一，再 <code>__wake_up_locked</code> 唤醒等待线程。</p>
+<p>等待靠 completion。<code>DECLARE_COMPLETION_ONSTACK(done)</code> 在栈上建完成量，<code>struct completion</code> 只有 <code>unsigned int done</code>（同步用的原子量）和 <code>wait_queue_head_t wait</code>（等待队列头）。<code>wait_for_completion</code> 把 <code>done</code> 减一，减成负数就进睡眠、挂进 <code>wait</code>；传输完成后核心层调 <code>spi_complete(arg)</code>，里面只做一件事：<code>complete(arg)</code>，在 <code>kernel/sched/completion.c</code> 里把 <code>done</code> 加一，再 <code>__wake_up_locked</code> 唤醒等待线程。</p>
 <h3 id="消息泵__spi_pump_messages" tabindex="-1">消息泵：__spi_pump_messages <a class="header-anchor" href="#消息泵__spi_pump_messages"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这是整条链路的枢纽，kthread 会调它，<code>spi_sync</code> 也会调它。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __spi_sync(<span class="hljs-keyword">struct</span> spi_device *spi, <span class="hljs-keyword">struct</span> spi_message *message)
@@ -742,7 +743,7 @@ out:
                 cond_resched();   <span class="hljs-comment">/* transfer_one() 忙等时让一下调度器 */</span>
 }
 </code></pre></div></code></pre>
-<p>逐段对上。<code>cur_msg</code> 不为 <code>NULL</code> 说明已有消息在处理，直接返回——不丢消息，消息早在队列里，当前消息处理完会调 <code>spi_finalize_current_message</code>，那里再把 <code>__spi_pump_messages</code> 挂回线程。<code>idling</code> 为真说明另一上下文正在做空闲收尾，先让路。队列空或 <code>running</code> 为假且不 busy，直接返回；队列空但 busy 说明上一轮还没收尾，同步调用进来（<code>in_kthread == false</code>）时不能自己收尾、挂回线程，线程里才做 <code>busy = false</code>、<code>idling = true</code>、释放 <code>dummy_rx</code>/<code>dummy_tx</code>、调 <code>unprepare_transfer_hardware</code>、处理 runtime PM。</p>
+<p>逐段对上。<code>cur_msg</code> 不为 <code>NULL</code> 说明已有消息在处理，直接返回；不丢消息，消息早在队列里，当前消息处理完会调 <code>spi_finalize_current_message</code>，那里再把 <code>__spi_pump_messages</code> 挂回线程。<code>idling</code> 为真说明另一上下文正在做空闲收尾，先让路。队列空或 <code>running</code> 为假且不 busy，直接返回；队列空但 busy 说明上一轮还没收尾，同步调用进来（<code>in_kthread == false</code>）时不能自己收尾、挂回线程，线程里才做 <code>busy = false</code>、<code>idling = true</code>、释放 <code>dummy_rx</code>/<code>dummy_tx</code>、调 <code>unprepare_transfer_hardware</code>、处理 runtime PM。</p>
 <p>前面都没拦就从 <code>ctlr-&gt;queue</code> 摘第一条给 <code>cur_msg</code>，<code>busy</code> 置 true，<code>was_busy</code> 记住摘之前的状态（第一次 false，之后都是 true）。<code>was_busy</code> 为 false 时才走 <code>prepare_transfer_hardware</code> 和 <code>pm_runtime_get_sync</code>；<code>prepare_message</code> 有就调，失败把错误码塞进 <code>cur_msg-&gt;status</code> 并结束这条消息，成功则置 <code>cur_msg_prepared</code>；<code>spi_map_msg</code> 处理 DMA 映射；最后调 <code>ctlr-&gt;transfer_one_message</code> 发数据，这个钩子可以不实现，核心层默认填 <code>spi_transfer_one_message</code>。一句话：从队列取消息、交给控制器驱动的 <code>transfer_one</code> 发出去、发完调 <code>spi_finalize_current_message</code>，后者又把 <code>__spi_pump_messages</code> 挂回线程形成循环，队列排空后靠那几个状态判断让循环停下来。</p>
 <h3 id="核心层默认的-transfer_one_message" tabindex="-1">核心层默认的 transfer_one_message <a class="header-anchor" href="#核心层默认的-transfer_one_message"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">spi_transfer_one_message</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> spi_controller *ctlr,
@@ -795,7 +796,7 @@ out:
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>按顺序走一遍：先 <code>spi_set_cs(msg-&gt;spi, true)</code> 选中片选（落到控制器驱动的 <code>set_cs</code> 或 GPIO 片选），再从 <code>msg-&gt;transfers</code> 逐个取 transfer 调控制器驱动的 <code>transfer_one</code>，中间按 <code>delay_usecs</code> 决定要不要 <code>udelay</code>/<code>usleep_range</code>、按 <code>cs_change</code> 决定要不要翻片选，同时累加 <code>actual_length</code>，最后 <code>spi_finalize_current_message</code> 收尾。<code>transfer_one</code> 的返回值很关键：负数是出错，0 是已传完，1 是还在传——此时核心层调 <code>spi_transfer_wait</code> 等 <code>xfer_completion</code>，等控制器驱动发完成信号。</p>
+<p>按顺序走一遍：先 <code>spi_set_cs(msg-&gt;spi, true)</code> 选中片选（落到控制器驱动的 <code>set_cs</code> 或 GPIO 片选），再从 <code>msg-&gt;transfers</code> 逐个取 transfer 调控制器驱动的 <code>transfer_one</code>，中间按 <code>delay_usecs</code> 决定要不要 <code>udelay</code>/<code>usleep_range</code>、按 <code>cs_change</code> 决定要不要翻片选，同时累加 <code>actual_length</code>，最后 <code>spi_finalize_current_message</code> 收尾。<code>transfer_one</code> 的返回值很关键：负数是出错，0 是已传完，1 是还在传，此时核心层调 <code>spi_transfer_wait</code> 等 <code>xfer_completion</code>，等控制器驱动发完成信号。</p>
 <p>收尾：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">spi_finalize_current_message</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> spi_controller *ctlr)</span>
 {
@@ -925,7 +926,7 @@ out:
 <p>片选是 SPI 区别于 I2C 的地方：没有地址，选谁全靠一根片选线。内核里两条实现路径。<strong>路径一：控制器硬件片选</strong>，用 <code>spi_controller.num_chipselect</code> 声明数量，驱动实现 <code>set_cs</code> 钩子，<code>enable</code> 为 true 是选中；这个函数会在中断上下文被调用，实现里不能睡眠，S3C2410 这类控制器的片选就是直接写控制寄存器。<strong>路径二：GPIO 片选</strong>，由 <code>spi_controller</code> 拿 <code>cs_gpios</code>（旧的编号数组）或 <code>cs_gpiods</code>（新的描述符数组），核心层每次传输前后拉电平。</p>
 <p>钩子原型是 <code>void (*set_cs)(struct spi_device *spi, bool enable)</code>；GPIO 片选那边对应的是 <code>cs_gpios</code>（编号数组）、<code>cs_gpiods</code>（描述符数组）和开关 <code>use_gpio_descriptors</code>。</p>
 <p>两者的关系是<strong>描述符优先</strong>：<code>spi_add_device</code> 里先看 <code>ctlr-&gt;cs_gpiods</code>，有就把 <code>cs_gpiods[chip_select]</code> 赋给 <code>spi-&gt;cs_gpiod</code>；只有它为空时才退回去看 <code>ctlr-&gt;cs_gpios</code>，把 <code>cs_gpios[chip_select]</code> 赋给 <code>spi-&gt;cs_gpio</code>。</p>
-<p><code>use_gpio_descriptors</code> 置位后核心层自己解析并抓取 GPIO 描述符，这时别再用 <code>cs_gpios</code>，从设备拿到的是 <code>cs_gpiod</code>。<code>spi_register_controller</code> 里如果它为真，会调 <code>spi_get_gpio_descs(ctlr)</code>，顺手给 <code>mode_bits</code> 或上 <code>SPI_CS_HIGH</code>——GPIO 片选天然支持高电平选中。</p>
+<p><code>use_gpio_descriptors</code> 置位后核心层自己解析并抓取 GPIO 描述符，这时别再用 <code>cs_gpios</code>，从设备拿到的是 <code>cs_gpiod</code>。<code>spi_register_controller</code> 里如果它为真，会调 <code>spi_get_gpio_descs(ctlr)</code>，顺手给 <code>mode_bits</code> 或上 <code>SPI_CS_HIGH</code>，GPIO 片选天然支持高电平选中。</p>
 <blockquote>
 <p>版本注记：<code>use_gpio_descriptors</code> 与 <code>cs_gpiods</code> 是 <strong>4.20 前后</strong>引入的（未验证精确版本），3.x/4.4 只有 <code>cs_gpios</code>。素材 2 里的 <code>spi_master</code> 结构只有 <code>num_chipselect</code> 和 <code>cs</code>，那是更早的形态。</p>
 </blockquote>
@@ -936,9 +937,9 @@ out:
 <p>顺序很讲究：<strong>必须在 <code>spi_setup()</code> 之前查冲突</strong>，否则会把别人的配置冲掉。</p>
 <p><code>SPI_NO_CS</code>（0x40）是个特例：一条总线只挂一个设备时可以不占片选线，置这一位，控制器就不动片选了。<code>SPI_CS_WORD</code>（0x1000）是另一个特例：每传完一个字翻一次片选，给那些用片选当字节边界的芯片用；控制器不原生支持它有软件兜底，所以 <code>spi_setup</code> 的 <code>bad_bits</code> 计算里把它排除了。</p>
 <h2 id="十二注册流程controller-怎么注册" tabindex="-1">十二、注册流程：controller 怎么注册 <a class="header-anchor" href="#十二注册流程controller-怎么注册"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>控制器注册分三步：分配、填钩子、注册。分配用 <code>spi_alloc_master</code>（旧名）或 <code>spi_alloc_controller</code>（新名）。</p>
+<p>控制器注册分三步：分配、填钩子、注册。分配用 <code>spi_alloc_master(host, size)</code>；从机控制器用 <code>spi_alloc_slave()</code>。两者都返回 <code>struct spi_controller *</code>。</p>
 <blockquote>
-<p>版本注记：<strong><code>spi_alloc_master()</code> 在 5.0 之后改名为 <code>spi_alloc_controller()</code></strong>，<code>spi_register_master()</code> 改名 <code>spi_register_controller()</code>，<code>spi_unregister_master()</code> 改名 <code>spi_unregister_controller()</code>。内核保留了旧名做兼容，但新驱动不要再写旧名。</p>
+<p>版本注记：<strong><code>struct spi_master</code> 在 4.13 就改名 <code>struct spi_controller</code></strong>（见第三章的 commit）；<code>spi_register_master()</code> / <code>spi_unregister_master()</code> 则分别以宏映射到 <code>spi_register_controller()</code> / <code>spi_unregister_controller()</code>。<code>spi_alloc_master()</code> 这个名字没有改，它一直存在并返回 <code>struct spi_controller *</code>，内核里也没有 <code>spi_alloc_controller()</code> 这个函数。</p>
 </blockquote>
 <p><code>spi_alloc_master(host, size)</code> 只是个 <code>static inline</code> 壳，直接 <code>return __spi_alloc_controller(host, size, false)</code>；真正的实现在这里：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">spi_controller</span> *__<span class="hljs-title">spi_alloc_controller</span>(<span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> *<span class="hljs-title">dev</span>,
@@ -997,7 +998,7 @@ out:
     <span class="hljs-keyword">return</span> devm_spi_register_controller(&amp;pdev-&gt;dev, ctlr);
 }
 </code></pre></div></code></pre>
-<p>两者结构一致，差别只有三处：分配函数名、注册函数名、以及 5.x 一般用 <code>devm_</code> 版本省掉 <code>remove</code> 里的注销。这段是按 5.2 接口拼的示意，寄存器操作省略，具体看《SPI 控制器驱动实战（S3C2410）》。传入的 <code>host</code> 参数就是 <code>xxx_spi_probe(struct platform_device *pdev)</code> 里的 <code>&amp;pdev-&gt;dev</code>；控制器驱动和 I2C 适配器一样，都挂在 platform 模型下。</p>
+<p>两者结构一致，差别在注册函数（5.x 一般用 <code>devm_spi_register_controller()</code> 省掉 <code>remove</code> 里的注销）和钩子写法；分配函数 <code>spi_alloc_master()</code> 的名字没变，只是返回类型改叫 <code>struct spi_controller *</code>。上面代码块注释里的「函数改名」说得不准确。这段是按 5.2 接口拼的示意，寄存器操作省略，具体看《SPI 控制器驱动实战（S3C2410）》。传入的 <code>host</code> 参数就是 <code>xxx_spi_probe(struct platform_device *pdev)</code> 里的 <code>&amp;pdev-&gt;dev</code>；控制器驱动和 I2C 适配器一样，都挂在 platform 模型下。</p>
 <p>注册用 <code>spi_register_controller</code>（旧名 <code>spi_register_master</code>），定义在 <code>drivers/spi/spi.c</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">spi_register_controller</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> spi_controller *ctlr)</span>
 {
@@ -1068,7 +1069,7 @@ done:
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
-<p>整个流程拆成五步：<code>spi_controller_check_ops</code> 检查钩子（<code>transfer</code>、<code>transfer_one</code>、<code>transfer_one_message</code> 至少得有一个，都没有核心层就跑不起来）；分配 <code>bus_num</code>（<code>idr_alloc</code> 往 <code>spi_master_idr</code> 插节点，节点 ID 就是 <code>bus_num</code>，固定编号按固定编号插、DT alias 用 alias 编号、都没有就从 <code>of_alias_get_highest_id(&quot;spi&quot;) + 1</code> 起动态分配）；锁与链表初始化，<code>max_dma_len</code> 未给设 <code>INT_MAX</code>，<code>dev_set_name</code> 把设备名设成 <code>spi%u</code>；抓 GPIO 片选描述符、<code>num_chipselect</code> 为 0 直接 <code>-EINVAL</code>、<code>device_add</code> 挂进系统并生成 <code>/sys/devices/platform/xxx-spi.x/spi_master/spi%d</code>；队列初始化后把控制器挂上 <code>spi_controller_list</code>，扫 <code>board_list</code>，再按 DT 和 ACPI 建设备。</p>
+<p>整个流程拆成五步：<code>spi_controller_check_ops</code> 检查钩子（<code>transfer</code>、<code>transfer_one</code>、<code>transfer_one_message</code> 至少得有一个，都没有核心层就跑不起来；实现了 <code>mem_ops</code> 的控制器走另一条校验，要求有 <code>mem_ops-&gt;exec_op</code>）；分配 <code>bus_num</code>（<code>idr_alloc</code> 往 <code>spi_master_idr</code> 插节点，节点 ID 就是 <code>bus_num</code>，固定编号按固定编号插、DT alias 用 alias 编号、都没有就从 <code>of_alias_get_highest_id(&quot;spi&quot;) + 1</code> 起动态分配）；锁与链表初始化，<code>max_dma_len</code> 未给设 <code>INT_MAX</code>，<code>dev_set_name</code> 把设备名设成 <code>spi%u</code>；抓 GPIO 片选描述符、<code>num_chipselect</code> 为 0 直接 <code>-EINVAL</code>、<code>device_add</code> 挂进系统并生成 <code>/sys/devices/platform/xxx-spi.x/spi_master/spi%d</code>；队列初始化后把控制器挂上 <code>spi_controller_list</code>，扫 <code>board_list</code>，再按 DT 和 ACPI 建设备。</p>
 <p>最后两步的顺序决定了一件事：<strong>从设备是在控制器注册的尾声里被创建的</strong>，不是在 arch 初始化时创建的。原因在下一节。</p>
 <p><code>spi_match_controller_to_boardinfo</code> 就三步：<code>ctlr-&gt;bus_num != bi-&gt;bus_num</code> 直接返回，对上了 <code>dev = spi_new_device(ctlr, bi)</code>，建不出来就把 <code>can't create new device for %s</code> 打到 <code>ctlr-&gt;dev.parent</code> 上。</p>
 <h3 id="队列初始化" tabindex="-1">队列初始化 <a class="header-anchor" href="#队列初始化"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1232,6 +1233,7 @@ done:
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
+<p>（这个代码块实际是 <code>int spi_add_device(struct spi_device *spi)</code>，素材把函数头错写成了 <code>__spi_register_driver</code>；真正的 <code>__spi_register_driver()</code> 是上面 <code>spi_register_driver</code> 那段。）</p>
 <p>顺序严格：查片选范围 → 起名 → 加锁查冲突 → 拿 GPIO → <code>spi_setup</code> → <code>device_add</code>。<code>device_add</code> 那一步会触发总线匹配，匹配上就直接调驱动 <code>probe</code>，所以 <code>spi_add_device</code> 返回时设备已被驱动接管。</p>
 <p><code>spi_new_device</code> 是分配加添加的组合拳：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">struct</span> spi_device *<span class="hljs-title function_">spi_new_device</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> spi_controller *ctlr,
@@ -1278,7 +1280,7 @@ err_dev_put:
 </code></pre></div></code></pre>
 <p><code>spi_board_info</code> 到 <code>spi_device</code> 的字段映射就在这几行里落下。<strong>不要自己分别调 <code>spi_alloc_device</code> 和 <code>spi_add_device</code></strong>，直接调 <code>spi_new_device</code>，错误清理它都做好了。</p>
 <blockquote>
-<p>版本注记：<code>spi_new_device()</code> 在 <strong>5.0 之前</strong>参数类型是 <code>struct spi_master *</code>，5.0 跟着改名成 <code>struct spi_controller *</code>；老版本也没有 <code>chip-&gt;properties</code> 那段。<code>spi_add_device()</code> 的片选冲突检查在 <strong>4.0 前后</strong>改过一次（未验证精确版本），早期用 <code>device_find_child</code> 遍历，不是 <code>bus_for_each_dev</code> + <code>spi_dev_check</code>。</p>
+<p>版本注记：<code>spi_new_device()</code> 在 <strong>4.13 之前</strong>参数类型是 <code>struct spi_master *</code>，<strong>4.13 起</strong>跟着改名成 <code>struct spi_controller *</code>；老版本也没有 <code>chip-&gt;properties</code> 那段。<code>spi_add_device()</code> 的片选冲突检查在 <strong>4.0 前后</strong>改过一次（未验证精确版本），早期用 <code>device_find_child</code> 遍历，不是 <code>bus_for_each_dev</code> + <code>spi_dev_check</code>。</p>
 </blockquote>
 <h2 id="十四匹配机制spi_device_id-与-of_match_table" tabindex="-1">十四、匹配机制：spi_device_id 与 of_match_table <a class="header-anchor" href="#十四匹配机制spi_device_id-与-of_match_table"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>SPI 总线本身是个 <code>bus_type</code> 实例，只填了四个成员：<code>.name = &quot;spi&quot;</code>、<code>.dev_groups = spi_dev_groups</code>、<code>.match = spi_match_device</code>、<code>.uevent = spi_uevent</code>。<code>match</code> 是全篇的主线。</p>
@@ -1308,7 +1310,7 @@ err_dev_put:
         <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
 }
 </code></pre></div></code></pre>
-<p>表的最后一项 <code>name</code> 为空，循环靠它停下来——<strong>漏写这个结尾项会越界读</strong>。</p>
+<p>表的最后一项 <code>name</code> 为空，循环靠它停下来。<strong>漏写这个结尾项会越界读</strong>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>对比项</th>
@@ -1333,7 +1335,7 @@ err_dev_put:
 <td>现代 ARM 板，<code>dts</code> 里描述</td>
 </tr>
 </tbody>
-</table></div><p>两条路不是二选一，现代驱动两边都写：老平台走 <code>id_table</code>，新平台走 <code>of_match_table</code>。只写 <code>id_table</code> 而设备树里的 <code>compatible</code> 又对不上，<code>probe</code> 不会进来——移植旧驱动时这种问题最常见。<code>spi_match_id</code> 的返回值只用来判断「匹配还是没匹配」，你要拿 <code>driver_data</code> 区分芯片型号就在 <code>probe</code> 里自己查表。</p>
+</table></div><p>两条路不是二选一，现代驱动两边都写：老平台走 <code>id_table</code>，新平台走 <code>of_match_table</code>。只写 <code>id_table</code> 而设备树里的 <code>compatible</code> 又对不上，<code>probe</code> 不会进来，移植旧驱动时这种问题最常见。<code>spi_match_id</code> 的返回值只用来判断「匹配还是没匹配」，你要拿 <code>driver_data</code> 区分芯片型号就在 <code>probe</code> 里自己查表。</p>
 <h2 id="十五从设备树实例化-spi-设备" tabindex="-1">十五、从设备树实例化 SPI 设备 <a class="header-anchor" href="#十五从设备树实例化-spi-设备"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>Linux 3.x 之后支持设备树，板级 SPI 信息就不用在 <code>arch/arm/mach-xxx</code> 里写死了，改成在控制器节点下面挂子节点。</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-variable">&amp;spi1</span> <span class="hljs-punctuation">{</span>
@@ -1352,7 +1354,7 @@ err_dev_put:
 </code></pre></div></code></pre>
 <p>解析由 <code>of_register_spi_devices</code> 在 <code>spi_register_controller</code> 末尾完成：逐个遍历控制器节点的子节点，转成 <code>spi_board_info</code>，再走 <code>spi_new_device</code>。属性名是固定的，写错一个字母核心层就不认。</p>
 <p>属性和字段的对应：<code>compatible</code> 决定匹配（与驱动 <code>of_match_table</code> 比对）；<code>reg</code> 落到 <code>chip_select</code>，必须小于 <code>num_cs</code>；<code>spi-max-frequency</code> 落到 <code>max_speed_hz</code>（单位 Hz）；<code>spi-cpol</code>/<code>spi-cpha</code>/<code>spi-cs-high</code>/<code>spi-3wire</code>/<code>spi-lsb-first</code>/<code>spi-cs-word</code> 这几个布尔属性分别给 <code>mode</code> 或上 <code>SPI_CPOL</code>/<code>SPI_CPHA</code>/<code>SPI_CS_HIGH</code>/<code>SPI_3WIRE</code>/<code>SPI_LSB_FIRST</code>/<code>SPI_CS_WORD</code>；<code>spi-tx-bus-width</code>/<code>spi-rx-bus-width</code> 落到 <code>tx_nbits</code>/<code>rx_nbits</code>（1/2/4/8）；<code>interrupts</code> 落到 <code>irq</code>。</p>
-<p>控制器节点上还有两个关键属性：<code>cs-gpios</code> 给 GPIO 片选，<code>num-cs</code> 给片选数量；<code>num-cs</code> 不写时默认 1，所以只挂一个从设备的控制器经常省略它，<code>cs-gpios</code> 里可以写 <code>0</code> 占位表示该号片选不走 GPIO。设备树这条路的优势是板级信息不再是代码，换板子只改 dts；缺点也直接：<code>compatible</code> 打错、<code>reg</code> 超范围、<code>spi-max-frequency</code> 超上限都会在启动日志里报，但不阻止系统继续跑——从设备干脆不存在，<code>probe</code> 永远不进。</p>
+<p>控制器节点上还有两个关键属性：<code>cs-gpios</code> 给 GPIO 片选，<code>num-cs</code> 给片选数量；<code>num-cs</code> 不写时默认 1，所以只挂一个从设备的控制器经常省略它，<code>cs-gpios</code> 里可以写 <code>0</code> 占位表示该号片选不走 GPIO。设备树这条路的优势是板级信息不再是代码，换板子只改 dts；缺点也直接：<code>compatible</code> 打错、<code>reg</code> 超范围、<code>spi-max-frequency</code> 超上限都会在启动日志里报，但不阻止系统继续跑，从设备干脆不存在，<code>probe</code> 永远不进。</p>
 <h2 id="十六dma-传输与-pio-传输" tabindex="-1">十六、DMA 传输与 PIO 传输 <a class="header-anchor" href="#十六dma-传输与-pio-传输"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两种数据搬运方式，选哪个由控制器驱动的能力决定，不是你说了算。<strong>PIO</strong>：CPU 一个字节一个字节地读/写数据寄存器。所以你会看到 <code>hw_txbyte()</code> 这种函数，把数据段的第一个字节写进 <code>XXX_SPIDAT</code> 触发一次传输，后面的字节在中断处理函数里接着灌。<strong>哪怕只是收数据，也得先往数据寄存器写一个字节</strong>，因为时钟是主设备发出去的，不写就没有时钟。<strong>DMA</strong>：控制器自己搬数据，CPU 只在开始和结束时介入，适合大块数据、高速率场景。</p>
 <p>核心层给 DMA 留的接口就是这几个成员：<code>dma_alignment</code> 是控制器对 DMA 缓冲区的对齐要求，不对齐就 DMA 不了；<code>max_dma_len</code> 是单次 DMA 的最大长度，未设时 <code>spi_register_controller</code> 里补成 <code>INT_MAX</code>；<code>can_dma</code> 判断这一次 <code>spi_transfer</code> 能不能走 DMA，返回 true 才会在 <code>transfer_one</code> 之前做映射；<code>dma_tx</code>/<code>dma_rx</code> 是收发 DMA 通道；<code>dummy_rx</code>/<code>dummy_tx</code> 是全双工控制器的哑缓冲区，队列收尾时被 <code>kfree</code> 掉。</p>
@@ -1364,7 +1366,7 @@ err_dev_put:
 </blockquote>
 <h2 id="十七调试手段与常见故障" tabindex="-1">十七、调试手段与常见故障 <a class="header-anchor" href="#十七调试手段与常见故障"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先看 sysfs，八成问题第一眼就能定位。<code>/sys/bus/spi/devices/</code> 是该总线上所有 SPI 设备的链接（含控制器），<code>/sys/bus/spi/drivers/</code> 是所有驱动的链接，<code>/sys/class/spi_master/spi0/</code> 是控制器 0（控制器挂的是 class 不是 bus），<code>/sys/bus/spi/devices/spi0.0/</code> 是控制器 0 上片选 0 的设备，<code>/sys/class/spi_master/spi0/statistics/</code> 有该控制器的消息与字节计数。</p>
-<p><code>spi_bus_type</code> 的链表里除了从设备<strong>还有 SPI 控制器</strong>，所以 <code>/sys/bus/spi/devices/</code> 下看到控制器别惊讶，那是 <code>spi_register_controller</code> 里 <code>device_add(&amp;ctlr-&gt;dev)</code> 的结果。</p>
+<p>控制器不在 spi 总线上：<code>spi_register_controller()</code> 里的 <code>device_add(&amp;ctlr-&gt;dev)</code> 只把它挂到 <code>spi_master</code> class（以及它的 platform 父设备下），所以 <code>/sys/bus/spi/devices/</code> 里只有 <code>spi0.0</code> 这类从设备，控制器要去 <code>/sys/class/spi_master/</code> 找。</p>
 <p>设备名是 <code>spi_dev_set_name</code> 拼出来的，格式是 <code>spi-%s</code> 或 <code>%s.%u</code>，也就是「控制器名 + 点 + 片选号」，例如 <code>spi0.0</code>。这个命名规则在排查片选冲突时特别好用。</p>
 <p>看模式是否生效，先 <code>cat /sys/bus/spi/devices/spi0.0/modalias</code> 对一下名字，再 <code>dmesg | grep -i spi</code> 看初始化日志。</p>
 <p><code>spi_setup</code> 里那句 <code>dev_dbg</code> 打印最终生效的模式，形如 <code>spi spi0.0: setup mode 3, 8 bits/w, 8000000 Hz max --&gt; 0</code>；<code>mode 3</code> 即 CPOL=1、CPHA=1，末尾数字是 <code>controller-&gt;setup</code> 的返回值，0 为成功。统计计数器在 <code>/sys/class/spi_master/spi0/statistics/</code> 下，<code>errors</code> 涨而 <code>transfers</code> 不涨说明控制器在报错，直接看 <code>dmesg</code>。打开调试输出靠编译内核时开 <code>CONFIG_SPI_DEBUG</code>，或临时在 <code>spi_transfer_one_message</code> 里加 <code>printk</code>。</p>
@@ -1408,7 +1410,7 @@ err_dev_put:
 <td>查 <code>bus_lock_mutex</code> 持有者、控制器注册是否失败、迁到 <code>transfer_one</code></td>
 </tr>
 </tbody>
-</table></div><p>再补两个非常规手段。一是 <code>/proc/interrupts</code>：SPI 传输完成中断在涨说明控制器在工作，问题在数据不在通道，完全不涨说明传输根本没启动。二是 <code>spidev</code>：把从设备挂到它上面（<code>compatible = &quot;rohm,dh2228fv&quot;</code> 这类临时兼容名），从用户空间用 <code>SPI_IOC_MESSAGE</code> ioctl 直接发 message，不写驱动就能验证硬件通路——确认「是硬件问题还是驱动问题」时这一招最省时间。</p>
+</table></div><p>再补两个非常规手段。一是 <code>/proc/interrupts</code>：SPI 传输完成中断在涨说明控制器在工作，问题在数据不在通道，完全不涨说明传输根本没启动。二是 <code>spidev</code>：把从设备挂到它上面（<code>compatible = &quot;rohm,dh2228fv&quot;</code> 这类临时兼容名），从用户空间用 <code>SPI_IOC_MESSAGE</code> ioctl 直接发 message，不写驱动就能验证硬件通路，确认「是硬件问题还是驱动问题」时这一招最省时间。</p>
 <h2 id="十八易错点速查" tabindex="-1">十八、易错点速查 <a class="header-anchor" href="#十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1421,12 +1423,12 @@ err_dev_put:
 <tr>
 <td>1</td>
 <td>用 <code>spi_master</code> 类型名写新驱动</td>
-<td>5.0 起用 <code>spi_controller</code>，旧名只是宏别名</td>
+<td>4.13 起用 <code>spi_controller</code>，旧名只是宏别名</td>
 </tr>
 <tr>
 <td>2</td>
-<td><code>spi_register_board_info</code> 放在 <code>spi_register_controller</code> 之后；用 <code>__initdata</code> 装 <code>platform_data</code></td>
-<td>板级信息必须先注册；<code>__initdata</code> 释放后 <code>platform_data</code> 就是野指针</td>
+<td>用 <code>__initdata</code> 装 <code>platform_data</code>；以为 <code>spi_register_board_info</code> 和 <code>spi_register_controller</code> 有固定先后</td>
+<td>先后无所谓，后注册的一方会扫对方的表；<code>__initdata</code> 释放后 <code>platform_data</code> 就是野指针</td>
 </tr>
 <tr>
 <td>3</td>
@@ -1456,7 +1458,7 @@ err_dev_put:
 <tr>
 <td>8</td>
 <td>同时实现 <code>transfer_one</code> 和 <code>transfer_one_message</code>，或一个都不实现</td>
-<td>两者互斥；都不实现则 <code>spi_controller_check_ops</code> 报错</td>
+<td>两个都实现时核心只调 <code>transfer_one_message</code>，<code>transfer_one</code> 成了死代码；<code>transfer</code>/<code>transfer_one</code>/<code>transfer_one_message</code> 一个都没有（也没有 <code>mem_ops</code>）时 <code>spi_controller_check_ops()</code> 返回 <code>-EINVAL</code></td>
 </tr>
 <tr>
 <td>9</td>

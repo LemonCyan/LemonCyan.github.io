@@ -206,8 +206,8 @@ OBJS := $(SRCS:.c=.o)
 <span class="hljs-section">%.o: %.c</span>
 	<span class="hljs-variable">$(CC)</span> <span class="hljs-variable">$(CFLAGS)</span> -c <span class="hljs-variable">$&lt;</span> -o <span class="hljs-variable">$@</span>
 </code></pre></div></code></pre>
-<p>这段代码能跑。问题从第二个星期开始显现：头文件依赖是断的——<code>%.o: %.c</code> 只认 <code>.c</code> 不认 <code>.h</code>，你改了 <code>include/core.h</code> 里一个结构体字段，<code>make</code> 回你一句 <code>make: 'app' is up to date.</code>，得补 <code>-MMD -MP</code> 生成 <code>.d</code> 文件、再用 <code>-include $(OBJS:.o=.d)</code> 接回来。加库要动 <code>LDFLAGS</code> 的顺序——GNU ld 单趟扫描，<code>-lfoo</code> 写在使用它的目标文件前面就报 <code>undefined reference</code>，依赖一深就出现 <code>-la -lb -la</code> 这种回环写法。</p>
-<p>换平台等于重写——Windows 上 <code>cl.exe</code> 的 <code>-Wall</code> 变 <code>/W3</code>、<code>-o</code> 变 <code>/Fe</code>、<code>-I</code> 变 <code>/I</code>，想同时喂 gcc 和 cl 就得两套变量加一堆 <code>ifeq ($(OS),Windows_NT)</code>；Debug / Release / RelWithDebInfo 三套 flag 再乘上 sanitizer、乘上 LTO，<code>ifeq</code> 就套到三层。递归 make 的并行是假的——顶层 <code>$(MAKE) -C src</code> 一个个进子目录，<code>-j8</code> 只在子目录内部生效，子目录之间的依赖顶层并不知道。第三方库全靠手工探测——想用 zlib 得自己判断头文件在 <code>/usr/include</code> 还是 <code>/usr/local/include</code>、库是 <code>libz.a</code> 还是 <code>libz.so</code>，再手写 <code>-I</code> <code>-L</code> <code>-lz</code>，换台机器路径一变又得改。把这些需求列成一张表，手写方案的代价一眼就看出来了：</p>
+<p>这段代码能跑。问题从第二个星期开始显现：头文件依赖是断的，<code>%.o: %.c</code> 只认 <code>.c</code> 不认 <code>.h</code>，你改了 <code>include/core.h</code> 里一个结构体字段，<code>make</code> 回你一句 <code>make: 'app' is up to date.</code>，得补 <code>-MMD -MP</code> 生成 <code>.d</code> 文件、再用 <code>-include $(OBJS:.o=.d)</code> 接回来。加库要动 <code>LDFLAGS</code> 的顺序：GNU ld 单趟扫描，<code>-lfoo</code> 写在使用它的目标文件前面就报 <code>undefined reference</code>，依赖一深就出现 <code>-la -lb -la</code> 这种回环写法。</p>
+<p>换平台等于重写：Windows 上 <code>cl.exe</code> 的 <code>-Wall</code> 变 <code>/W3</code>、<code>-o</code> 变 <code>/Fe</code>、<code>-I</code> 变 <code>/I</code>，想同时喂 gcc 和 cl 就得两套变量加一堆 <code>ifeq ($(OS),Windows_NT)</code>；Debug / Release / RelWithDebInfo 三套 flag 再乘上 sanitizer、乘上 LTO，<code>ifeq</code> 就套到三层。递归 make 也能并行，但得靠 GNU make 的 jobserver：子 make 必须用 <code>$(MAKE)</code>（不是裸 <code>make</code>）启动，<code>-j8</code> 的任务槽才会跨子目录共享；而各子目录之间的依赖关系顶层并不知道，得手写顺序，否则要么退化成串行，要么并行时互相踩。第三方库全靠手工探测：想用 zlib 得自己判断头文件在 <code>/usr/include</code> 还是 <code>/usr/local/include</code>、库是 <code>libz.a</code> 还是 <code>libz.so</code>，再手写 <code>-I</code> <code>-L</code> <code>-lz</code>，换台机器路径一变又得改。把这些需求列成一张表，手写方案的代价就摆在那里：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>需求</th>
@@ -321,7 +321,7 @@ meson.build    ──┘       生成器               生成物（不手改） 
 <td>按改动量</td>
 </tr>
 </tbody>
-</table></div><p>configure 只跑一次，build 跑几百次——这就是两段式划得来的地方。三个实际好处：依赖图在配置阶段就摊平了，Ninja 拿到的是一张扁平的静态 DAG，构建时不解析规则、不求值字符串，这是它比 Make 快的原因；换后端只改一个参数，同一份 <code>CMakeLists.txt</code> 在 Linux 上 <code>-G Ninja</code> 出 <code>build.ninja</code>、<code>-G &quot;Unix Makefiles&quot;</code> 出 Makefile、在 Windows 上 <code>-G &quot;Visual Studio 17 2022&quot;</code> 出 <code>.sln</code>，IDE 直接打开就能调试；平台差异集中到一处，<code>if(WIN32)</code> / <code>if(APPLE)</code> / <code>if(CMAKE_SYSTEM_NAME STREQUAL &quot;Linux&quot;)</code> 写在配置里，执行层的 Makefile 不需要知道自己在哪个系统上跑。</p>
+</table></div><p>configure 只跑一次，build 跑几百次，这就是两段式划得来的地方。三个实际好处：依赖图在配置阶段就摊平了，Ninja 拿到的是一张扁平的静态 DAG，构建时不解析规则、不求值字符串，这是它比 Make 快的原因；换后端只改一个参数，同一份 <code>CMakeLists.txt</code> 在 Linux 上 <code>-G Ninja</code> 出 <code>build.ninja</code>、<code>-G &quot;Unix Makefiles&quot;</code> 出 Makefile、在 Windows 上 <code>-G &quot;Visual Studio 17 2022&quot;</code> 出 <code>.sln</code>，IDE 直接打开就能调试；平台差异集中到一处，<code>if(WIN32)</code> / <code>if(APPLE)</code> / <code>if(CMAKE_SYSTEM_NAME STREQUAL &quot;Linux&quot;)</code> 写在配置里，执行层的 Makefile 不需要知道自己在哪个系统上跑。</p>
 <h3 id="out-of-source构建必须在源码目录之外" tabindex="-1">out-of-source：构建必须在源码目录之外 <a class="header-anchor" href="#out-of-source构建必须在源码目录之外"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>第二个必须建立的习惯：所有生成物都落在独立的 <code>build/</code> 里。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>myproj/
@@ -342,8 +342,8 @@ where CMakeCache.txt was created.
 </code></pre></div></code></pre>
 <p>遇到这个报错，唯一解法是删掉缓存重配。老写法 <code>mkdir build &amp;&amp; cd build &amp;&amp; cmake ..</code> 和 <code>cmake -S . -B build</code> 完全等价，后者少两次 <code>cd</code>，脚本里更好写。</p>
 <h2 id="三cmake-是什么" tabindex="-1">三、CMake 是什么 <a class="header-anchor" href="#三cmake-是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>一句话：跨平台的构建系统生成器，用 CMake 自己的脚本语言描述工程，输出各家后端能吃的构建文件。</p>
-<p>命令名大小写不敏感（<code>add_executable</code> 和 <code>ADD_EXECUTABLE</code> 一样），参数和变量名大小写敏感。所有值都是字符串，<code>set(N 42)</code> 里的 <code>42</code> 是 <code>&quot;42&quot;</code>，算数要走 <code>math(EXPR)</code>。列表是分号分隔的字符串，<code>set(SRCS a.c b.c)</code> 存的是 <code>&quot;a.c;b.c&quot;</code>，<code>${SRCS}</code> 展开后按分号拆成多个参数——所以 <code>set(SRCS &quot;a.c b.c&quot;)</code> 是一个带空格的单元素列表，不是两个。</p>
+<p>跨平台的构建系统生成器，用 CMake 自己的脚本语言描述工程，输出各家后端能吃的构建文件。</p>
+<p>命令名大小写不敏感（<code>add_executable</code> 和 <code>ADD_EXECUTABLE</code> 一样），参数和变量名大小写敏感。所有值都是字符串，<code>set(N 42)</code> 里的 <code>42</code> 是 <code>&quot;42&quot;</code>，算数要走 <code>math(EXPR)</code>。列表是分号分隔的字符串，<code>set(SRCS a.c b.c)</code> 存的是 <code>&quot;a.c;b.c&quot;</code>，<code>${SRCS}</code> 展开后按分号拆成多个参数。所以 <code>set(SRCS &quot;a.c b.c&quot;)</code> 是一个带空格的单元素列表，不是两个。</p>
 <p><code>if()</code> 自带真假值规则：<code>if(VAR)</code> 判断值本身（空、<code>0</code>、<code>OFF</code>、<code>NO</code>、<code>FALSE</code>、<code>NOTFOUND</code> 为假），<code>if(${VAR})</code> 是把值展开成参数再判断，<code>VAR</code> 为空时这行退化成 <code>if()</code>，行为完全不同。判空用 <code>if(NOT VAR)</code> 或 <code>if(&quot;${VAR}&quot; STREQUAL &quot;&quot;)</code>。进入工程后还会看到这些文件，各自的身份如下：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -516,7 +516,7 @@ cmake --build build
 ./build/hello
 </code></pre></div></code></pre>
 <p>逐条拆：<code>cmake_minimum_required(VERSION 3.20)</code> 定了版本基线，也定了策略集，加上 <code>FATAL_ERROR</code> 可以在版本不够时直接中断配置（3.0 之后默认就中断，写上是给读代码的人看）。</p>
-<p><code>project(hello VERSION 1.0.0 LANGUAGES C)</code> —— 声明工程名、版本、启用的语言。写了 <code>VERSION</code> 就自动得到 <code>PROJECT_VERSION</code>、<code>PROJECT_VERSION_MAJOR</code>、<code>PROJECT_VERSION_MINOR</code>、<code>PROJECT_VERSION_PATCH</code>、<code>PROJECT_VERSION_TWEAK</code>，以及对应的 <code>CMAKE_PROJECT_VERSION*</code>。<code>LANGUAGES</code> 不写时默认是 <code>C</code> 和 <code>CXX</code>。纯 C 工程写上 <code>LANGUAGES C</code>，CMake 就不会去探测 C++ 编译器，configure 快一点。<code>add_executable(hello src/main.c)</code> 声明一个可执行目标，源文件列在后面。真实工程还要把标准、警告、默认构建类型定下来：</p>
+<p><code>project(hello VERSION 1.0.0 LANGUAGES C)</code> 声明工程名、版本、启用的语言。写了 <code>VERSION</code> 就自动得到 <code>PROJECT_VERSION</code>、<code>PROJECT_VERSION_MAJOR</code>、<code>PROJECT_VERSION_MINOR</code>、<code>PROJECT_VERSION_PATCH</code>、<code>PROJECT_VERSION_TWEAK</code>，以及对应的 <code>CMAKE_PROJECT_VERSION*</code>。<code>LANGUAGES</code> 不写时默认是 <code>C</code> 和 <code>CXX</code>。纯 C 工程写上 <code>LANGUAGES C</code>，CMake 就不会去探测 C++ 编译器，configure 快一点。<code>add_executable(hello src/main.c)</code> 声明一个可执行目标，源文件列在后面。真实工程还要把标准、警告、默认构建类型定下来：</p>
 <pre><code class="language-cmake"><div class="code-block" data-lang="cmake"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cmake</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">cmake_minimum_required</span>(VERSION <span class="hljs-number">3.20</span>)
 <span class="hljs-keyword">project</span>(hello VERSION <span class="hljs-number">1.0</span>.<span class="hljs-number">0</span> LANGUAGES C CXX)
 
@@ -535,9 +535,9 @@ cmake --build build
 <span class="hljs-keyword">target_compile_options</span>(hello PRIVATE -Wall -Wextra)
 </code></pre></div></code></pre>
 <p><code>CMAKE_CONFIGURATION_TYPES</code> 只在多配置生成器（VS、Xcode、Ninja Multi-Config）里非空。那些生成器不需要 <code>CMAKE_BUILD_TYPE</code>，一份工程同时支持 Debug 和 Release，构建时用 <code>--config</code> 选。</p>
-<p>语法上有六条规则值得记。注释用 <code>#</code>，多行注释用 <code>#[[</code> 开头、<code>]]</code> 结尾。命令名大小写不敏感，参数大小写敏感。参数里有空格、分号、<code>(</code>、<code>)</code>、<code>#</code> 时必须加双引号，路径带空格（Windows 上 <code>C:/Program Files</code>）不加引号会被拆成两个参数。</p>
+<p>语法上有六条规则要记。注释用 <code>#</code>，多行注释用 <code>#[[</code> 开头、<code>]]</code> 结尾。命令名大小写不敏感，参数大小写敏感。参数里有空格、分号、<code>(</code>、<code>)</code>、<code>#</code> 时必须加双引号，路径带空格（Windows 上 <code>C:/Program Files</code>）不加引号会被拆成两个参数。</p>
 <p>列表是分号字符串，<code>set(SRCS a.c b.c)</code> 的元素在 <code>${SRCS}</code> 展开时按分号拆成独立参数，传给 <code>add_executable</code> 正好；想加一项用 <code>list(APPEND SRCS c.c)</code>。变量作用域是「目录 + 函数」，<code>add_subdirectory</code> 会开新作用域，子目录里 <code>set</code> 的普通变量出不来，<code>set(... PARENT_SCOPE)</code> 才能往上抛；<code>CACHE</code> 变量全局可见，写进 <code>CMakeCache.txt</code>。</p>
-<p><code>-D</code> 和脚本里的 <code>set</code> 谁赢？<code>-D</code> 写的是缓存变量，脚本里不带 <code>CACHE</code> 的 <code>set(VAR val)</code> 会在当前目录作用域里把它盖掉。想让 <code>-D</code> 生效，脚本必须写成 <code>set(VAR default CACHE STRING &quot;说明&quot;)</code>——这行在变量已存在时不覆盖，默认值让位给 <code>-D</code>。</p>
+<p><code>-D</code> 和脚本里的 <code>set</code> 谁赢？<code>-D</code> 写的是缓存变量，脚本里不带 <code>CACHE</code> 的 <code>set(VAR val)</code> 会在当前目录作用域里把它盖掉。想让 <code>-D</code> 生效，脚本必须写成 <code>set(VAR default CACHE STRING &quot;说明&quot;)</code>：这行在变量已存在时不覆盖，默认值让位给 <code>-D</code>。</p>
 <h2 id="五目标可执行文件与库" tabindex="-1">五、目标：可执行文件与库 <a class="header-anchor" href="#五目标可执行文件与库"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>CMake 的第一公民是 target（目标），不是文件、不是变量。所有属性都挂在 target 上，下游通过 target 名字继承，不靠全局开关。</p>
 <p><code>add_executable</code> 和 <code>add_library</code> 的各种变形：</p>
@@ -749,7 +749,7 @@ cmake --install build --prefix /tmp/stage
 <td>公开头文件目录、下游也要用的宏</td>
 </tr>
 </tbody>
-</table></div><p>一句话：<code>PUBLIC</code> = <code>PRIVATE</code> + <code>INTERFACE</code>。</p>
+</table></div><p><code>PUBLIC</code> 就是 <code>PRIVATE</code> + <code>INTERFACE</code>。</p>
 <pre><code class="language-cmake"><div class="code-block" data-lang="cmake"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cmake</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 内部实现目录，只有自己编译时可见</span>
 <span class="hljs-keyword">target_include_directories</span>(demo_math PRIVATE <span class="hljs-variable">${CMAKE_CURRENT_SOURCE_DIR}</span>/src)
 <span class="hljs-comment"># 公开头文件，下游写 #include &quot;demo/math.h&quot; 时用得到</span>
@@ -828,7 +828,7 @@ cmake --install build --prefix /tmp/stage
 </code></pre></div></code></pre>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cmake -S . -B build -DENABLE_TESTS=OFF     <span class="hljs-comment"># 命令行覆盖</span>
 </code></pre></div></code></pre>
-<p>CMake 自带的内部变量最常用，用法统一：<code>set</code> 赋值，或者命令行 <code>-D</code> 覆盖（<code>cmake -DCMAKE_BUILD_TYPE=Release</code> 优先级高于脚本里的非 CACHE 赋值），取值一律走 <code>${变量名}</code>。</p>
+<p>CMake 自带的内部变量最常用，用法统一：<code>set</code> 赋值，或者命令行 <code>-D</code> 覆盖（脚本里用 <code>set(... CACHE ...)</code> 声明默认值、或压根没在当前作用域里 <code>set</code> 时，<code>-D</code> 才生效；普通 <code>set(VAR val)</code> 会把 <code>-D</code> 盖掉），取值一律走 <code>${变量名}</code>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>变量</th>
@@ -959,17 +959,17 @@ cmake --install build --prefix /tmp/stage
 </tr>
 <tr>
 <td><code>CMAKE_CURRENT_SOURCE_DIR</code></td>
-<td>当前 target 的源码目录（不一定是 <code>CMakeLists.txt</code> 所在目录）</td>
+<td>当前正在处理的 <code>CMakeLists.txt</code> 所在目录（<code>add_subdirectory</code> 会改变它，<code>include()</code> 不会）</td>
 <td>—</td>
 </tr>
 <tr>
 <td><code>CMAKE_CURRENT_BINARY_DIR</code></td>
-<td>当前 target 的构建目录</td>
+<td>当前目录对应的构建目录</td>
 <td>—</td>
 </tr>
 <tr>
 <td><code>CMAKE_CURRENT_LIST_DIR</code></td>
-<td>当前 <code>CMakeLists.txt</code> 所在目录</td>
+<td>当前正在执行的 CMake 脚本文件所在目录（<code>include()</code> 也会改变它）</td>
 <td>—</td>
 </tr>
 <tr>
@@ -1004,7 +1004,7 @@ cmake --install build --prefix /tmp/stage
 </tr>
 <tr>
 <td><code>CMAKE_PROJECT_VERSION_TWEAK</code>、<code>PROJECT_VERSION_TWEAK</code></td>
-<td>WIN32 程序专用的第四位版本号</td>
+<td>版本号的第四段（TWEAK）</td>
 <td>—</td>
 </tr>
 <tr>
@@ -1166,7 +1166,7 @@ check_ipo_supported(RESULT ipo_ok OUTPUT ipo_err)
 <span class="hljs-keyword">endif</span>()
 </code></pre></div></code></pre>
 <p><code>check_ipo_supported()</code> 不带参数时是「不支持就中断配置」。把 <code>CMAKE_INTERPROCEDURAL_OPTIMIZATION</code> 设成 <code>ON</code> 是全局无条件开 IPO，编译器不支持就直接报错。</p>
-<p><code>@ONLY</code> 只替换 <code>@VAR@</code>，不碰 <code>${VAR}</code>。写模板时统一用 <code>@VAR@</code> 并加 <code>@ONLY</code>，能避开「模板里本来就想写 <code>${}</code> 给人看」被误替换的情况。<code>#cmakedefine</code> 比 <code>#define</code> 好——变量为假时它生成注释，不会留下一个值为空的定义。</p>
+<p><code>@ONLY</code> 只替换 <code>@VAR@</code>，不碰 <code>${VAR}</code>。写模板时统一用 <code>@VAR@</code> 并加 <code>@ONLY</code>，能避开「模板里本来就想写 <code>${}</code> 给人看」被误替换的情况。<code>#cmakedefine</code> 比 <code>#define</code> 合适：变量为假时它生成注释，不会留下一个值为空的定义。</p>
 <h2 id="八子目录与工程组织" tabindex="-1">八、子目录与工程组织 <a class="header-anchor" href="#八子目录与工程组织"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>工程超过五个源文件就该分目录了。每个目录一个 <code>CMakeLists.txt</code>，顶层用 <code>add_subdirectory</code> 串起来：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>demo/
@@ -1217,7 +1217,7 @@ check_ipo_supported(RESULT ipo_ok OUTPUT ipo_err)
 <span class="hljs-keyword">file</span>(GLOB_RECURSE FORMS   FOLLOW_SYMLINKS LIST_DIRECTORIES <span class="hljs-keyword">false</span> CONFIGURE_DEPENDS *.ui)
 <span class="hljs-keyword">add_executable</span>(demo <span class="hljs-variable">${HEADERS}</span> <span class="hljs-variable">${SOURCES}</span> <span class="hljs-variable">${FORMS}</span>)
 </code></pre></div></code></pre>
-<p><code>CONFIGURE_DEPENDS</code> 是关键。没有它，新增源文件不会被自动发现，得手动重跑 configure；有它，每次 <code>cmake --build</code> 会检查 glob 结果，变了就重配。仍然建议在库里显式列源文件——glob 把「谁属于这个 target」这件事藏起来了。</p>
+<p><code>CONFIGURE_DEPENDS</code> 是关键。没有它，新增源文件不会被自动发现，得手动重跑 configure；有它，每次 <code>cmake --build</code> 会检查 glob 结果，变了就重配。仍然建议在库里显式列源文件：glob 把「谁属于这个 target」这件事藏起来了。</p>
 <h2 id="九外部依赖find_package" tabindex="-1">九、外部依赖：find_package <a class="header-anchor" href="#九外部依赖find_package"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>find_package</code> 找的是「别人装好的包」，两种模式：</p>
 <div class="table-wrap"><table><thead>
@@ -1319,13 +1319,13 @@ check_ipo_supported(RESULT ipo_ok OUTPUT ipo_err)
     <span class="hljs-keyword">target_link_libraries</span>(demo Qt5::Widgets)
 <span class="hljs-keyword">endif</span>()
 </code></pre></div></code></pre>
-<p>把 <code>${QM_FILES}</code> 塞进 <code>add_executable</code> 的依赖里，翻译更新后就会重新构建。但 <code>qt5_create_translation</code> 在 <code>make clean</code> 或 rebuild 时会把所有 ts 删掉重生成（QTBUG-41736），已经翻译好的文本全丢，官方没修——手动生成 ts 再配 <code>qt5_add_translation</code> 更稳。</p>
+<p>把 <code>${QM_FILES}</code> 塞进 <code>add_executable</code> 的依赖里，翻译更新后就会重新构建。但 <code>qt5_create_translation</code> 在 <code>make clean</code> 或 rebuild 时会把所有 ts 删掉重生成（QTBUG-41736），已经翻译好的文本全丢，官方没修，手动生成 ts 再配 <code>qt5_add_translation</code> 更稳。</p>
 <p>不是所有库都装 <code>.cmake</code> 配置文件，一批 Linux 库只给 <code>.pc</code>，走 pkg-config：</p>
 <pre><code class="language-cmake"><div class="code-block" data-lang="cmake"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cmake</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">find_package</span>(PkgConfig REQUIRED)
 pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm&gt;=<span class="hljs-number">2.4</span>.<span class="hljs-number">100</span>)
 <span class="hljs-keyword">target_link_libraries</span>(demo PRIVATE PkgConfig::DRM)
 </code></pre></div></code></pre>
-<p><code>IMPORTED_TARGET</code> 会把结果包成一个 target，头文件路径和 <code>-l</code> 全带过来，不用手写 <code>${DRM_INCLUDE_DIRS}</code>。交叉编译时 pkg-config 必须重定向到目标 sysroot，否则拿到的是宿主机的路径——见第十三章。包找不到时有三种姿态，最稳的是带降级：</p>
+<p><code>IMPORTED_TARGET</code> 会把结果包成一个 target，头文件路径和 <code>-l</code> 全带过来，不用手写 <code>${DRM_INCLUDE_DIRS}</code>。交叉编译时 pkg-config 必须重定向到目标 sysroot，否则拿到的是宿主机的路径，见第十三章。包找不到时有三种姿态，最稳的是带降级：</p>
 <pre><code class="language-cmake"><div class="code-block" data-lang="cmake"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cmake</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">find_package</span>(ZLIB QUIET)
 <span class="hljs-keyword">if</span>(ZLIB_FOUND)
     <span class="hljs-keyword">target_link_libraries</span>(demo PRIVATE ZLIB::ZLIB)
@@ -1452,7 +1452,7 @@ cmake --build build-arm64 -j8
 </code></pre></div></code></pre>
 <p><code>$&lt;TARGET_FILE:demo&gt;</code> 是生成器表达式，展开成产物的完整路径。<code>POST_BUILD</code> 挂在 target 上，所以只在真的重新链接之后才跑。</p>
 <h2 id="十二meson-是什么" tabindex="-1">十二、Meson 是什么 <a class="header-anchor" href="#十二meson-是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>Meson 和 CMake 是同一层的东西：构建系统生成器。你写 <code>meson.build</code>，<code>meson setup</code> 生成 <code>build.ninja</code>，<code>ninja</code> 去调编译器，区别在语法和取舍。Meson 用类 Python 的语法，强类型，没有 CMake 那种「一切都是字符串」的历史包袱，空格敏感，缩进是语法的一部分。</p>
+<p>Meson 和 CMake 是同一层的东西：构建系统生成器。你写 <code>meson.build</code>，<code>meson setup</code> 生成 <code>build.ninja</code>，<code>ninja</code> 去调编译器，区别在语法和取舍。Meson 用类 Python 的语法，强类型，没有 CMake 那种「一切都是字符串」的历史包袱；不过它不像 Python 那样靠缩进划分块，<code>if ... endif</code> 靠关键字收尾，缩进只是约定（惯例两个空格）。</p>
 <pre><code class="language-ini"><div class="code-block" data-lang="ini"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">ini</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>project(&#x27;demo&#x27;, &#x27;c&#x27;, version : &#x27;1.0.0&#x27;)
 executable(&#x27;demo&#x27;, &#x27;main.c&#x27;)
 </code></pre></div></code></pre>
@@ -1490,7 +1490,7 @@ executable(&#x27;demo&#x27;, &#x27;main.c&#x27;)
 <td>查看 / 修改构建选项</td>
 </tr>
 </tbody>
-</table></div><p>工程目录里只有三样东西值得记：<code>meson.build</code>（你写的）、<code>subprojects/</code>（内置依赖）、<code>build/</code>（全部生成物，同样是 out-of-source，里面有 <code>build.ninja</code>、<code>meson-info/</code>、<code>meson-private/</code>）。</p>
+</table></div><p>工程目录里主要就三样东西：<code>meson.build</code>（你写的）、<code>subprojects/</code>（内置依赖）、<code>build/</code>（全部生成物，同样是 out-of-source，里面有 <code>build.ninja</code>、<code>meson-info/</code>、<code>meson-private/</code>）。</p>
 <h2 id="十三meson.build-的写法" tabindex="-1">十三、meson.build 的写法 <a class="header-anchor" href="#十三meson.build-的写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>入口 <code>meson.build</code> 第一行永远是 <code>project()</code>：</p>
 <pre><code class="language-ini"><div class="code-block" data-lang="ini"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">ini</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>project(&#x27;demo_project&#x27;, &#x27;c&#x27;, &#x27;cpp&#x27;,
@@ -1549,7 +1549,7 @@ endif
 <tr>
 <td>条件</td>
 <td><code>if ... elif ... else ... endif</code></td>
-<td>缩进是语法</td>
+<td>块用 <code>endif</code> 收尾，缩进不强制</td>
 </tr>
 <tr>
 <td>循环</td>
@@ -1579,7 +1579,7 @@ both_libraries(&#x27;mylib&#x27;, &#x27;lib.cpp&#x27;)             <span class="
 declare_dependency(include_directories : include_directories(&#x27;include&#x27;))   <span class="hljs-comment"># 纯头文件依赖</span>
 add_project_arguments(&#x27;-D_GNU_SOURCE&#x27;, language : &#x27;c&#x27;)                     <span class="hljs-comment"># 全局编译参数</span>
 </code></pre></div></code></pre>
-<p><code>include_directories()</code> 返回目录对象，<code>dependency()</code> 返回依赖对象，<code>link_with</code> 接 target 对象。这三样都不是字符串，传错类型 meson setup 阶段就报错——比 CMake 的链接期报错早得多。生成配置头文件，对应 CMake 的 <code>configure_file</code>：</p>
+<p><code>include_directories()</code> 返回目录对象，<code>dependency()</code> 返回依赖对象，<code>link_with</code> 接 target 对象。这三样都不是字符串，传错类型 meson setup 阶段就报错，比 CMake 的链接期报错早得多。生成配置头文件，对应 CMake 的 <code>configure_file</code>：</p>
 <pre><code class="language-ini"><div class="code-block" data-lang="ini"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">ini</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-attr">conf_data</span> = configuration_data()
 conf_data.set(&#x27;VERSION&#x27;, &#x27;1.2.3&#x27;)
 conf_data.set(&#x27;ENABLE_DEBUG&#x27;, 1)
@@ -1626,7 +1626,7 @@ meson <span class="hljs-built_in">test</span> -C build_dir --verbose    <span cl
 <td>只在编译编译器本身时用，可以忽略</td>
 </tr>
 </tbody>
-</table></div><p>GNU 那套 Host/Build/Target 和 Meson 的定义是错位的，这点先拧清：Meson 里跑 <code>meson setup</code> 的机器叫 <code>build_machine</code>（你的 x86_64 宿主机），编出来的程序要跑的机器叫 <code>host_machine</code>（RK3588 板子）。GNU 里那个「host」在 Meson 里叫 <code>build</code>。Android NDK 的 LLVM 工具链写成 <code>android_arm64.txt</code>：</p>
+</table></div><p>机器命名先对上：Meson 里跑 <code>meson setup</code> 的机器叫 <code>build_machine</code>（你的 x86_64 宿主机），编出来的程序要跑的机器叫 <code>host_machine</code>（RK3588 板子），这两个和 Autotools 的 <code>build</code>、<code>host</code> 是对应的。容易混的是「host」在编译器圈子里还有另一层意思（编译器自己运行的机器），那是讲交叉编译器本身怎么编出来时才用的口径。<code>target_machine</code> 只在编译器这类工具生成目标代码时才有意义，Meson 文档建议直接忽略。Android NDK 的 LLVM 工具链写成 <code>android_arm64.txt</code>：</p>
 <pre><code class="language-ini"><div class="code-block" data-lang="ini"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">ini</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-section">[binaries]</span>
 <span class="hljs-attr">c</span> = <span class="hljs-string">&#x27;/Android/Sdk/ndk/22.1.7171670/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang&#x27;</span>
 <span class="hljs-attr">cpp</span> = <span class="hljs-string">&#x27;/Android/Sdk/ndk/22.1.7171670/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++&#x27;</span>
@@ -1786,7 +1786,7 @@ default demo
 <span class="hljs-attr">revision</span> = v1.<span class="hljs-number">2.11</span>
 <span class="hljs-attr">depth</span> = <span class="hljs-number">1</span>
 <span class="hljs-section">[provide]</span>
-<span class="hljs-attr">dependency_name</span> = zlib
+<span class="hljs-attr">dependency_names</span> = zlib
 </code></pre></div></code></pre>
 <p><code>[provide]</code> 是关键：它告诉 Meson「这个子项目能满足谁」。主工程里只要写了 <code>fallback</code>，系统里没有 zlib 就会走到这里：</p>
 <pre><code class="language-ini"><div class="code-block" data-lang="ini"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">ini</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-attr">zlib_dep</span> = dependency(<span class="hljs-string">&#x27;zlib&#x27;</span>, fallback : [<span class="hljs-string">&#x27;zlib&#x27;</span>, <span class="hljs-string">&#x27;zlib_dep&#x27;</span>])
@@ -1857,7 +1857,7 @@ arm-none-linux-gnueabi-g++ -o test_static test.cpp -I./ \
 <p>拷到板子上跑，动态链接版报这个：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Inconsistency detected by ld.so: dl-deps.c: 622: _dl_map_object_deps: Assertion `nlist &gt; 1&#x27; failed!
 </code></pre></div></code></pre>
-<p>动态链接器 <code>ld-linux.so</code> 在做依赖树深度优先搜索、建符号映射表时一致性校验失败。两个成因：同一个 SONAME 从两条路径加载——程序直接链了 <code>libboost_system.so</code>，运行时又通过 <code>dlopen</code> 或间接依赖加载了另一个同 SONAME、不同绝对路径的同名库（一个在 <code>/lib</code>，一个在 <code>/usr/local/lib</code>）；工具链 sysroot 里的 glibc 和板子上的不一致——用 glibc 2.35 编，板子上跑的是 2.23，<code>ld.so</code> 的依赖表结构对不上。</p>
+<p>动态链接器 <code>ld-linux.so</code> 在做依赖树深度优先搜索、建符号映射表时一致性校验失败。两个成因：同一个 SONAME 从两条路径加载，程序直接链了 <code>libboost_system.so</code>，运行时又通过 <code>dlopen</code> 或间接依赖加载了另一个同 SONAME、不同绝对路径的同名库（一个在 <code>/lib</code>，一个在 <code>/usr/local/lib</code>）；工具链 sysroot 里的 glibc 和板子上的不一致，用 glibc 2.35 编，板子上跑的是 2.23，<code>ld.so</code> 的依赖表结构对不上。</p>
 <p>排查两步，都在板子上做：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 1. 看解释器是不是板子上的那一个</span>
 readelf -l ./test_dynamic | grep interpreter
@@ -1951,8 +1951,8 @@ LD_DEBUG=files ./test_dynamic
 <td>版本更新带来的语法变动，老工程升级要改脚本</td>
 </tr>
 </tbody>
-</table></div><p>选型就三句话。引用了大量第三方库、要在 Windows 上出 VS 工程、团队里已有 CMake 代码——选 CMake，它是事实标准，没有替代品。</p>
-<p>工程自己控制全部依赖、面向 Linux/嵌入式、主要构建对象是 Mesa / Weston / GStreamer 这类项目——用 Meson。语法干净，交叉编译的规矩强制得对。</p>
+</table></div><p>选型就三句话。引用了大量第三方库、要在 Windows 上出 VS 工程、团队里已有 CMake 代码，选 CMake，它是事实标准，没有替代品。</p>
+<p>工程自己控制全部依赖、面向 Linux/嵌入式、主要构建对象是 Mesa / Weston / GStreamer 这类项目，用 Meson。语法干净，交叉编译的规矩强制得对。</p>
 <p>只想要最快的增量构建，两边都可以，配 Ninja 后端即可。真正的差距在配置阶段，不在构建阶段。</p>
 <h2 id="十七易错点速查" tabindex="-1">十七、易错点速查 <a class="header-anchor" href="#十七易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>

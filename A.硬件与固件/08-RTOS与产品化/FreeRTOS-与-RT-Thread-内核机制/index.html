@@ -353,7 +353,7 @@ pxReadyTasksLists[3]  -&gt; T3
 ...
 uxTopReadyPriority = 0b00001010   /* bit1 和 bit3 置位 */
 </code></pre></div></code></pre>
-<p><code>uxTopReadyPriority</code> 的 bit n 表示第 n 级优先级有就绪任务。找最高优先级就是找最高位的 1。Cortex-M3/M4 上一条 <code>CLZ</code> 指令搞定，最多 32 级优先级。老版本 FreeRTOS 有一个 <code>configUSE_PORT_OPTIMISED_TASK_SELECTION</code> 开关：置 1 用 <code>CLZ</code>，置 0 用 C 循环从高往低找。V11 之后的就绪表实现改过，这个宏在新模板里是否还存在，我没有逐版本核对，标未验证。你手上的 <code>FreeRTOSConfig.h</code> 里有就按它的注释填。</p>
+<p><code>uxTopReadyPriority</code> 的 bit n 表示第 n 级优先级有就绪任务。找最高优先级就是找最高位的 1。Cortex-M3/M4 上一条 <code>CLZ</code> 指令搞定，最多 32 级优先级。FreeRTOS 有一个 <code>configUSE_PORT_OPTIMISED_TASK_SELECTION</code> 开关：置 1 用 <code>CLZ</code>，置 0 用 C 循环从高往低找。这个宏到 V11 还在（V11.1.0 的 tasks.c 和官方模板 FreeRTOSConfig.h 里都保留着），含义没变，按你手上 <code>FreeRTOSConfig.h</code> 的注释填。</p>
 <p>RT-Thread 用的是两级位图，因为它的优先级可以开到 256 级：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>rt_thread_ready_priority_group  (32 位)
   bit7 = 1  -&gt;  第 7 组里有就绪线程
@@ -595,7 +595,7 @@ rt_thread_startup( &amp;sensor_thread );
 
 mq_sample = rt_mq_create( <span class="hljs-string">&quot;mq_s&quot;</span>, <span class="hljs-keyword">sizeof</span>( <span class="hljs-type">sensor_sample_t</span> ), <span class="hljs-number">16</span>, RT_IPC_FLAG_FIFO );
 
-<span class="hljs-comment">/* 发送：4.1 起 rt_mq_send 不阻塞，队列满直接返回 -RT_EFULL */</span>
+<span class="hljs-comment">/* 发送：rt_mq_send 不阻塞，队列满直接返回 -RT_EFULL */</span>
 <span class="hljs-keyword">if</span> ( rt_mq_send( mq_sample, &amp;s, <span class="hljs-keyword">sizeof</span>( s ) ) != RT_EOK )
 {
     s_drop++;
@@ -607,7 +607,7 @@ rt_mq_send_wait( mq_sample, &amp;s, <span class="hljs-keyword">sizeof</span>( s 
 <span class="hljs-comment">/* 接收 */</span>
 rt_mq_recv( mq_sample, &amp;s, <span class="hljs-keyword">sizeof</span>( s ), RT_WAITING_FOREVER );
 </code></pre></div></code></pre>
-<p>RT-Thread 4.1 之前 <code>rt_mq_send</code> 是阻塞的，4.1 之后拆成非阻塞的 <code>rt_mq_send</code> 和带超时的 <code>rt_mq_send_wait</code>。这一条我没有逐个小版本核对，标未验证。升级内核时如果消息队列突然开始返回 <code>-RT_EFULL</code>，先查这个。RT-Thread 的消息队列还有一个 FreeRTOS 没有的东西：紧急消息。<code>rt_mq_urgent()</code> 把消息插到队头，用于复位命令、急停这类要插队的场景。</p>
+<p><code>rt_mq_send</code> 一直是非阻塞的，队列满直接返回 <code>-RT_EFULL</code>，从来没有过阻塞版本。带超时的 <code>rt_mq_send_wait</code> 也不是 4.1 才拆出来的：v3.1.5 的 <code>ipc.c</code> 变更记录里就有 2019-09-16 的「add send wait support for message queue」，4.0 系列已经在用。RT-Thread 的消息队列还有一个 FreeRTOS 没有的东西：紧急消息。<code>rt_mq_urgent()</code> 把消息插到队头，用于复位命令、急停这类要插队的场景。</p>
 <h3 id="3.2-信号量同步和计数" tabindex="-1">3.2 信号量：同步和计数 <a class="header-anchor" href="#3.2-信号量同步和计数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>二值信号量只有一个令牌，典型用法是中断通知任务：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> SemaphoreHandle_t xFrameSem;
@@ -1263,7 +1263,7 @@ rt_memheap_free( p );
 <p>RT-Thread 用 FinSH 的 <code>list_thread</code> 命令，<code>max used</code> 那一列就是历史最高栈用量。第二，填充法。创建任务前把整个栈填成固定图案（FreeRTOS 的 <code>configCHECK_FOR_STACK_OVERFLOW = 2</code> 就是这么干的，填 0xA5），跑完业务流程后从栈底往上数，看有多少字节还是原值。第三，静态分析。 GCC 的 <code>-fstack-usage</code> 会为每个函数生成 <code>.su</code> 文件，给出栈帧大小。把所有调用链的栈帧加起来，加上中断嵌套的余量，是最保守的算法。缺点是函数指针和递归算不准。</p>
 <p>三条一起用。先用静态分析定个下限，再用填充法跑一遍典型流程，最后留 30% 余量。</p>
 <h2 id="六优先级反转优先级继承实时性测量" tabindex="-1">六、优先级反转、优先级继承、实时性测量 <a class="header-anchor" href="#六优先级反转优先级继承实时性测量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<h3 id="8.1-三个任务就能复现" tabindex="-1">8.1 三个任务就能复现 <a class="header-anchor" href="#8.1-三个任务就能复现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="6.1-三个任务就能复现" tabindex="-1">6.1 三个任务就能复现 <a class="header-anchor" href="#6.1-三个任务就能复现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>优先级反转的经典场景需要三个任务：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1298,7 +1298,7 @@ t4  M 一直跑，L 拿不到 CPU，M 不释放
 t5  H 的等待时间 = M 的执行时间，和 L 的临界区长度无关
 </code></pre></div></code></pre>
 <p>问题的本质在 t5：H 的等待时间被一个跟它毫无关系的 M 决定了。你按优先级做的可调度性分析全部作废，因为 H 的响应时间上界变成了「M 最长能跑多久」。</p>
-<h3 id="8.2-继承怎么修" tabindex="-1">8.2 继承怎么修 <a class="header-anchor" href="#8.2-继承怎么修"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="6.2-继承怎么修" tabindex="-1">6.2 继承怎么修 <a class="header-anchor" href="#6.2-继承怎么修"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>优先级继承的动作很小：当 H 阻塞在 L 持有的互斥量上时，内核把 L 的优先级临时抬到 H 的级别。M 就抢不动 L 了，L 尽快跑完临界区、释放锁，优先级降回原值，H 拿到锁继续跑。FreeRTOS 里这个逻辑在 <code>tasks.c</code> 的 <code>xTaskPriorityInherit()</code> 和 <code>xTaskPriorityDisinherit()</code> 里。触发条件是 <code>configUSE_MUTEXES = 1</code>，并且用的是 <code>xSemaphoreCreateMutex()</code> 创建的互斥量。</p>
 <p>关键点：二值信号量没有继承。很多人图省事，用 <code>xSemaphoreCreateBinary()</code> 当锁用，优先级反转就回来了，而且没有任何报错。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错误：二值信号量当锁，没有优先级继承 */</span>
@@ -1309,10 +1309,10 @@ xSemaphoreGive( bad_lock );            <span class="hljs-comment">/* 初始给�
 SemaphoreHandle_t good_lock = xSemaphoreCreateMutex();
 </code></pre></div></code></pre>
 <p>RT-Thread 的互斥量默认带继承，<code>rt_mutex_take()</code> 里会把持有者的 <code>current_priority</code> 改成等待者里最高的那个，释放时恢复 <code>init_priority</code>。它没有 FreeRTOS 那种「二值信号量当锁」的误用空间，因为 <code>rt_sem</code> 和 <code>rt_mutex</code> 是两个类型，函数名也不一样。</p>
-<h3 id="8.3-继承链和死锁" tabindex="-1">8.3 继承链和死锁 <a class="header-anchor" href="#8.3-继承链和死锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="6.3-继承链和死锁" tabindex="-1">6.3 继承链和死锁 <a class="header-anchor" href="#6.3-继承链和死锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>继承可以传递：L 持有 M1，同时在等 K 持有的 M2，H 等 M1，那么 K 也会被抬到 H 的优先级。链越长，解锁时的恢复开销越大，所以继承链要有界。死锁的四个必要条件在 RTOS 里同样成立。最常见的两种：第一，两个任务以相反顺序拿两把锁。任务 A 先拿 M1 再拿 M2，任务 B 先拿 M2 再拿 M1，两人各拿一把等另一把。</p>
 <p>第二，在持有锁的时候调用了一个会阻塞的 API，比如 <code>xQueueSend</code> 带超时、<code>rt_device_write</code> 等发送完成。锁不释放，等锁的人全堵死。规避办法很土但有效：给所有锁定一个全局顺序，任何任务都按这个顺序拿；锁里面只做内存操作，不做 IO、不等事件。</p>
-<h3 id="8.4-实时性怎么测" tabindex="-1">8.4 实时性怎么测 <a class="header-anchor" href="#8.4-实时性怎么测"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="6.4-实时性怎么测" tabindex="-1">6.4 实时性怎么测 <a class="header-anchor" href="#6.4-实时性怎么测"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>三个指标：中断延迟、任务切换时间、最坏响应时间。测法分两级。<strong>GPIO 翻转加示波器</strong>最直接。在中断入口拉高一个引脚，在任务开始处理时拉低，两个沿之间的宽度就是端到端延迟：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">EXTI0_IRQHandler</span><span class="hljs-params">( <span class="hljs-type">void</span> )</span>
 {
@@ -1360,7 +1360,7 @@ xQueueSend( q, &amp;item, <span class="hljs-number">0</span> );
 <span class="hljs-type">uint32_t</span> <span class="hljs-title function_">ulGetRunTimeCounterValue</span><span class="hljs-params">( <span class="hljs-type">void</span> )</span>;
 </code></pre></div></code></pre>
 <p>然后调 <code>vTaskGetRunTimeStats()</code> 拿到一张表，每行是任务名、绝对时间和百分比。这张表能直接看出哪个任务在空转。RT-Thread 对应的是 <code>list_thread</code> 里的 CPU 占用列，需要打开 <code>RT_USING_CPU_USAGE</code>，并且有一个比 tick 更快的计时源。</p>
-<h3 id="8.5-一条经验" tabindex="-1">8.5 一条经验 <a class="header-anchor" href="#8.5-一条经验"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="6.5-一条经验" tabindex="-1">6.5 一条经验 <a class="header-anchor" href="#6.5-一条经验"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>中断延迟的大头不在内核，在外界：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1481,7 +1481,7 @@ xQueueSend( q, &amp;item, <span class="hljs-number">0</span> );
 <td>加大 heap；改 <code>rt_thread_init</code> 静态分配</td>
 </tr>
 </tbody>
-</table></div><h3 id="9.1-栈溢出为什么表现千奇百怪" tabindex="-1">9.1 栈溢出为什么表现千奇百怪 <a class="header-anchor" href="#9.1-栈溢出为什么表现千奇百怪"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+</table></div><h3 id="7.1-栈溢出为什么表现千奇百怪" tabindex="-1">7.1 栈溢出为什么表现千奇百怪 <a class="header-anchor" href="#7.1-栈溢出为什么表现千奇百怪"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>栈溢出踩的是相邻内存。踩到另一个任务的 TCB，表现是那个任务的优先级变成随机值；踩到堆里的队列缓冲，表现是收到乱数据；踩到外设寄存器映射区，可能直接把某个外设配错。FreeRTOS 的 <code>configCHECK_FOR_STACK_OVERFLOW = 2</code> 在创建任务时把栈填成 0xA5，每次切换检查栈末尾 16 字节还是不是 0xA5。被改了说明溢出，调 <code>vApplicationStackOverflowHook</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">vApplicationStackOverflowHook</span><span class="hljs-params">( TaskHandle_t xTask, <span class="hljs-type">char</span> *pcTaskName )</span>
 {
@@ -1498,8 +1498,8 @@ xQueueSend( q, &amp;item, <span class="hljs-number">0</span> );
     }
 }
 </code></pre></div></code></pre>
-<p>方法 2 只能抓到「栈底被踩穿」，抓不到「栈用光了但还没踩到末尾」的情况。所以还是要看 high water mark。RT-Thread 的对应机制是 <code>RT_USING_OVERFLOW_CHECK</code>，在线程栈顶写一个魔数 <code>0xdeadbeef</code>，切换时检查。<code>list_thread</code> 里栈使用率超过 80% 就该处理了。</p>
-<h3 id="9.2-中断优先级配错的两个方向" tabindex="-1">9.2 中断优先级配错的两个方向 <a class="header-anchor" href="#9.2-中断优先级配错的两个方向"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>方法 2 只能抓到「栈底被踩穿」，抓不到「栈用光了但还没踩到末尾」的情况。所以还是要看 high water mark。RT-Thread 的对应机制是 <code>RT_USING_OVERFLOW_CHECK</code>，创建线程时把整个栈填成 <code>#</code>（0x23），调度时检查栈顶的填充是否被改写。<code>list_thread</code> 里栈使用率超过 80% 就该处理了。</p>
+<h3 id="7.2-中断优先级配错的方向" tabindex="-1">7.2 中断优先级配错的方向 <a class="header-anchor" href="#7.2-中断优先级配错的方向"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>方向一：中断优先级数值太小（太高）。这个中断不受内核临界区保护，里面调 <code>xQueueSendFromISR</code> 时，如果刚好内核在改队列链表，链表就被踩坏。表现是随机崩溃，或者队列长度变成天文数字。方向二：中断优先级比 PendSV 还低。PendSV 是 15（最低），没有比它更低的。所以这个方向不存在。真正的问题是 SysTick 和 PendSV 被配成了非最低，导致切换被别的中断延迟。</p>
 <p>检查清单：</p>
 <ul>
@@ -1509,7 +1509,7 @@ xQueueSend( q, &amp;item, <span class="hljs-number">0</span> );
 <li><code>configASSERT</code> 是否真的有效。很多工程把它定义成空，等于把所有检查关掉。</li>
 </ul>
 <p>最后一条最要命。<code>configASSERT</code> 定义成 <code>((void)0)</code> 的工程，上面所有保护都没有了。</p>
-<h3 id="9.3-中断里阻塞的几种写法" tabindex="-1">9.3 中断里阻塞的几种写法 <a class="header-anchor" href="#9.3-中断里阻塞的几种写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="7.3-中断里阻塞的几种写法" tabindex="-1">7.3 中断里阻塞的几种写法 <a class="header-anchor" href="#7.3-中断里阻塞的几种写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>有几种写法看着不像阻塞，实际是阻塞：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 1. 直接调任务版 API，内部会检查并断言 */</span>
 xQueueSend( q, &amp;item, <span class="hljs-number">10</span> );            <span class="hljs-comment">/* 错 */</span>
@@ -1525,7 +1525,7 @@ flash_write( addr, buf, len );         <span class="hljs-comment">/* 错，几�
 flash_wait_ready();                    <span class="hljs-comment">/* 错 */</span>
 </code></pre></div></code></pre>
 <p>判断标准很简单：这个函数内部有没有 <code>vTaskDelay</code>、<code>xQueueReceive</code>、<code>portMAX_DELAY</code>、忙等循环。有就挪到任务里。</p>
-<h3 id="9.4-临界区过长的度量" tabindex="-1">9.4 临界区过长的度量 <a class="header-anchor" href="#9.4-临界区过长的度量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="7.4-临界区过长的度量" tabindex="-1">7.4 临界区过长的度量 <a class="header-anchor" href="#7.4-临界区过长的度量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>不要靠眼睛估。在临界区入口拉高一个空闲 GPIO，出口拉低，示波器上看宽度：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>taskENTER_CRITICAL();
 GPIOB-&gt;BSRR = GPIO_BSRR_BS1;
@@ -1533,10 +1533,10 @@ GPIOB-&gt;BSRR = GPIO_BSRR_BS1;
 GPIOB-&gt;BSRR = GPIO_BSRR_BR1;
 taskEXIT_CRITICAL();
 </code></pre></div></code></pre>
-<p>注意 GPIO 操作本身也在临界区里，测出来的宽度包含这两条指令的时间，可以忽略。经验阈值：72MHz 的 M3 上，临界区超过 10 微秒就要重新审视，超过 50 微秒基本会出事。115200 波特率下一个字节 87 微秒，串口中断被延迟 50 微秒还不至于丢字节；2Mbps 下 4 微秒就是一个字节，50 微秒的临界区能丢掉十几个字节。</p>
-<h3 id="9.5-rt-thread-特有的几个坑" tabindex="-1">9.5 RT-Thread 特有的几个坑 <a class="header-anchor" href="#9.5-rt-thread-特有的几个坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>注意 GPIO 操作本身也在临界区里，测出来的宽度包含这两条指令的时间，可以忽略。经验阈值：72MHz 的 M3 上，临界区超过 10 微秒就要重新审视，超过 50 微秒基本会出事。115200 波特率下一个字节 87 微秒，串口中断被延迟 50 微秒还不至于丢字节；2Mbps 下 5 微秒就是一个字节，50 微秒的临界区能丢掉十几个字节。</p>
+<h3 id="7.5-rt-thread-特有的几个坑" tabindex="-1">7.5 RT-Thread 特有的几个坑 <a class="header-anchor" href="#7.5-rt-thread-特有的几个坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>rt_hw_interrupt_disable()</code> 和 <code>rt_hw_interrupt_enable()</code> 必须配对，且 <code>enable</code> 要传 <code>disable</code> 的返回值。写成 <code>rt_hw_interrupt_enable(0)</code> 在单层嵌套里没事，多层嵌套时会把外层的中断提前打开。<code>rt_enter_critical()</code> 只禁止调度，不关中断。在它里面调 <code>rt_thread_mdelay</code> 会直接卡死，因为延时需要调度器参与。</p>
-<p><code>rt_thread_delete()</code> 不能在中断里调，也不能删除自己。删除自己用 <code>rt_thread_exit()</code>，或者干脆让线程函数返回。<code>rt_mq_send</code> 从 4.1 起不阻塞，队列满返回 <code>-RT_EFULL</code>。老代码里指望它阻塞的，升级后会开始丢消息。</p>
+<p><code>rt_thread_delete()</code> 不能在中断里调，也不能删除自己。删除自己用 <code>rt_thread_exit()</code>，或者干脆让线程函数返回。<code>rt_mq_send</code> 一直是非阻塞的，队列满返回 <code>-RT_EFULL</code>，指望它阻塞的写法从来就行不通，要等空位用 <code>rt_mq_send_wait</code>。</p>
 
                   </div>
                   
@@ -1649,27 +1649,27 @@ taskEXIT_CRITICAL();
                     
                     <a class="toc-item toc-lv2" href="#六优先级反转优先级继承实时性测量" data-toc-target="六优先级反转优先级继承实时性测量">六、优先级反转、优先级继承、实时性测量</a>
                     
-                    <a class="toc-item toc-lv3" href="#8.1-三个任务就能复现" data-toc-target="8.1-三个任务就能复现">8.1 三个任务就能复现</a>
+                    <a class="toc-item toc-lv3" href="#6.1-三个任务就能复现" data-toc-target="6.1-三个任务就能复现">6.1 三个任务就能复现</a>
                     
-                    <a class="toc-item toc-lv3" href="#8.2-继承怎么修" data-toc-target="8.2-继承怎么修">8.2 继承怎么修</a>
+                    <a class="toc-item toc-lv3" href="#6.2-继承怎么修" data-toc-target="6.2-继承怎么修">6.2 继承怎么修</a>
                     
-                    <a class="toc-item toc-lv3" href="#8.3-继承链和死锁" data-toc-target="8.3-继承链和死锁">8.3 继承链和死锁</a>
+                    <a class="toc-item toc-lv3" href="#6.3-继承链和死锁" data-toc-target="6.3-继承链和死锁">6.3 继承链和死锁</a>
                     
-                    <a class="toc-item toc-lv3" href="#8.4-实时性怎么测" data-toc-target="8.4-实时性怎么测">8.4 实时性怎么测</a>
+                    <a class="toc-item toc-lv3" href="#6.4-实时性怎么测" data-toc-target="6.4-实时性怎么测">6.4 实时性怎么测</a>
                     
-                    <a class="toc-item toc-lv3" href="#8.5-一条经验" data-toc-target="8.5-一条经验">8.5 一条经验</a>
+                    <a class="toc-item toc-lv3" href="#6.5-一条经验" data-toc-target="6.5-一条经验">6.5 一条经验</a>
                     
                     <a class="toc-item toc-lv2" href="#七常见故障栈溢出优先级配置错中断里阻塞临界区过长" data-toc-target="七常见故障栈溢出优先级配置错中断里阻塞临界区过长">七、常见故障：栈溢出、优先级配置错、中断里阻塞、临界区过长</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.1-栈溢出为什么表现千奇百怪" data-toc-target="9.1-栈溢出为什么表现千奇百怪">9.1 栈溢出为什么表现千奇百怪</a>
+                    <a class="toc-item toc-lv3" href="#7.1-栈溢出为什么表现千奇百怪" data-toc-target="7.1-栈溢出为什么表现千奇百怪">7.1 栈溢出为什么表现千奇百怪</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.2-中断优先级配错的两个方向" data-toc-target="9.2-中断优先级配错的两个方向">9.2 中断优先级配错的两个方向</a>
+                    <a class="toc-item toc-lv3" href="#7.2-中断优先级配错的方向" data-toc-target="7.2-中断优先级配错的方向">7.2 中断优先级配错的方向</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.3-中断里阻塞的几种写法" data-toc-target="9.3-中断里阻塞的几种写法">9.3 中断里阻塞的几种写法</a>
+                    <a class="toc-item toc-lv3" href="#7.3-中断里阻塞的几种写法" data-toc-target="7.3-中断里阻塞的几种写法">7.3 中断里阻塞的几种写法</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.4-临界区过长的度量" data-toc-target="9.4-临界区过长的度量">9.4 临界区过长的度量</a>
+                    <a class="toc-item toc-lv3" href="#7.4-临界区过长的度量" data-toc-target="7.4-临界区过长的度量">7.4 临界区过长的度量</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.5-rt-thread-特有的几个坑" data-toc-target="9.5-rt-thread-特有的几个坑">9.5 RT-Thread 特有的几个坑</a>
+                    <a class="toc-item toc-lv3" href="#7.5-rt-thread-特有的几个坑" data-toc-target="7.5-rt-thread-特有的几个坑">7.5 RT-Thread 特有的几个坑</a>
                     
                   </nav>
                 </div>

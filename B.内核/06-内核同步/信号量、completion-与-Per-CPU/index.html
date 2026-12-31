@@ -536,7 +536,7 @@ can&#x27;t open!
 </code></pre></div></code></pre>
 <p>超时返回 <code>-ETIME</code>，被信号打断返回 <code>-EINTR</code>，拿到返回 0。<code>-ETIME</code> 和 <code>-EINTR</code> 在 <code>__down_common()</code> 里是两条独立分支，对应两个不同的 errno，别混着判。</p>
 <p>末尾那句 <code>if (signal_pending(current)) return -EINTR;</code> 是无条件判的，快路径也过这一关。所以「拿到 count 了但函数返回 <code>-EINTR</code>」在理论上存在，调用方按 errno 判断会误以为没拿到。这是上游的历史包袱，照实标在这里；写新代码时别依赖「返回 <code>-EINTR</code> 就一定没持锁」这个假设。</p>
-<h2 id="六信号量能不能用在中斷上下文为什么不能" tabindex="-1">六、信号量能不能用在中斷上下文：为什么不能 <a class="header-anchor" href="#六信号量能不能用在中斷上下文为什么不能"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h2 id="六信号量能不能用在中断上下文为什么不能" tabindex="-1">六、信号量能不能用在中断上下文：为什么不能 <a class="header-anchor" href="#六信号量能不能用在中断上下文为什么不能"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>不能。原因不是「内核规定」，是物理上做不到。</p>
 <p><code>down()</code> 走慢路径会进 <code>__down_common()</code>，里面必然执行 <code>schedule_timeout()</code>。<code>schedule()</code> 做的事是「从 runqueue 上摘掉当前任务，挑一个别的上来跑」。中断上下文里没有「当前任务」可摘——硬中断挂在被打断的进程栈上，<code>current</code> 还是那个进程，但中断不是它主动让出的，把它的状态改成 <code>TASK_UNINTERRUPTIBLE</code> 再切走，那个进程就凭空消失了，永远没人把它捡回来。</p>
 <p>内核对这种事的反应是直接报错。<code>schedule()</code> 开头有 <code>__schedule_bug()</code> 检查，preempt count 非 0 或者 irqs_disabled 的时候打 backtrace 然后 BUG。所以第一层是：不可睡眠上下文里 <code>schedule()</code> 一调就死。第二层是 <code>might_sleep()</code>，<code>down()</code>、<code>down_interruptible()</code> 前面都挂着这个调试钩子，<code>CONFIG_DEBUG_ATOMIC_SLEEP</code> 一开，在中断里调它们会立刻打出「BUG: sleeping function called from invalid context」并附 preempt count 和 irq 状态。</p>
@@ -973,7 +973,7 @@ complete(&amp;done_evt);
 <p>ARMv6 之后改用 LDREX / STREX，软硬件结合，独占监视器只盯一条 cache line，不再锁整条总线。看起来 Per-CPU 的存在基础被抽掉了。</p>
 <p>但没抽干净。因为还有 cache。</p>
 <h2 id="十四cache-行争抢per-cpu-要解决的第二个问题" tabindex="-1">十四、cache 行争抢：Per-CPU 要解决的第二个问题 <a class="header-anchor" href="#十四cache-行争抢per-cpu-要解决的第二个问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>假设多核系统的 cache 层次是这样：每个 CPU 有自己的 L1（含 data cache 和 instruction cache），所有 CPU 共享 L2，再往下是 main memory。L1/L2/内存的访问速度差距极大，最好的情况永远是 L1 hit。</p>
+<p>假设多核系统的 cache 层次是这样：每个 CPU 有自己的 L1（含 data cache 和 instruction cache），所有 CPU 共享 L2，再往下是 main memory。L1/L2/内存的访问速度差距很大，最好的情况永远是 L1 hit。</p>
 <p>再看共享内存的情况。CPU 0 改了共享变量，硬件必须把所有其他 CPU 的 L1 上对应的 cache line 置为 invalid，否则它们会读到脏数据。这不是可选的优化，是 cache 一致性的硬要求。</p>
 <p>后果是：一个被频繁写的共享变量，会让所有 CPU 上那条 cache line 反复失效、反复回内存重载。变量本身只有 4 字节，被打扰的却是整条 cache line（典型 64 字节）。这叫伪共享（false sharing），比 lock bus 隐蔽，但同样吃性能。</p>
 <p>换个角度就明白了：把共享内存变成 Per-CPU 内存，本质是<strong>拿内存换性能</strong>。一个变量变成 N 份，多占了 <code>(N-1) × sizeof</code> 的内存；换来的是每个 CPU 只碰自己那条 cache line，写操作不会让别人的 line 失效，全程没有总线事务。对现代 CPU 来说这笔交易很划算——内存几条 cache line 不值钱，cache line 来回失效值钱。</p>
@@ -1441,7 +1441,7 @@ free_percpu(pc);
                     
                     <a class="toc-item toc-lv2" href="#五可中断的-downdown_interruptible-与--erestartsys" data-toc-target="五可中断的-downdown_interruptible-与--erestartsys">五、可中断的 down：down_interruptible 与 -ERESTARTSYS</a>
                     
-                    <a class="toc-item toc-lv2" href="#六信号量能不能用在中斷上下文为什么不能" data-toc-target="六信号量能不能用在中斷上下文为什么不能">六、信号量能不能用在中斷上下文：为什么不能</a>
+                    <a class="toc-item toc-lv2" href="#六信号量能不能用在中断上下文为什么不能" data-toc-target="六信号量能不能用在中断上下文为什么不能">六、信号量能不能用在中断上下文：为什么不能</a>
                     
                     <a class="toc-item toc-lv2" href="#七completion只等一个事件不持有所有权" data-toc-target="七completion只等一个事件不持有所有权">七、completion：只等一个事件，不持有所有权</a>
                     

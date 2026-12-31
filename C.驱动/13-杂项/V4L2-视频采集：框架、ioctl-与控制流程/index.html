@@ -221,7 +221,7 @@
 <td>老式带 overlay 的显示控制器</td>
 </tr>
 </tbody>
-</table></div><p>本篇只讲 capture。设备节点是 <code>/dev/video0</code>、<code>/dev/video1</code>……，本质上就是字符设备，<code>open</code> / <code>close</code> / <code>ioctl</code> / <code>mmap</code> 四件套。</p>
+</table></div><p>本篇只讲 capture。设备节点是 <code>/dev/video0</code>、<code>/dev/video1</code>……，就是字符设备，<code>open</code> / <code>close</code> / <code>ioctl</code> / <code>mmap</code> 四件套。</p>
 <p>采集数据有两条路：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -242,7 +242,7 @@
 <td>连续视频</td>
 </tr>
 </tbody>
-</table></div><p><code>read</code> 每帧都要跨空间拷一次，1080p 一帧 3MB，拷一次几毫秒，帧率上不去。<code>mmap</code> 只是建立页表映射，用户态直接读内核那几块 buffer，零拷贝。<strong>连续采集一律用 mmap。</strong></p>
+</table></div><p><code>read</code> 每帧都要跨空间拷一次，1080p 一帧 3~4MB，拷一次几毫秒，帧率上不去。<code>mmap</code> 只是建立页表映射，用户态直接读内核那几块 buffer，零拷贝。<strong>连续采集一律用 mmap。</strong></p>
 <p>设备支持哪种，由 <code>VIDIOC_QUERYCAP</code> 报告的 <code>V4L2_CAP_READWRITE</code> / <code>V4L2_CAP_STREAMING</code> 决定。</p>
 <h2 id="二一次采集的完整流程" tabindex="-1">二、一次采集的完整流程 <a class="header-anchor" href="#二一次采集的完整流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>九步，顺序固定：</p>
@@ -271,7 +271,7 @@
         __u32   version;         <span class="hljs-comment">/* 内核版本，KERNEL_VERSION() 编码 */</span>
         __u32   capabilities;    <span class="hljs-comment">/* 设备能力位 */</span>
         __u32   device_caps;     <span class="hljs-comment">/* 当前这个节点的能力位（3.3+） */</span>
-        __u32   reserved[<span class="hljs-number">4</span>];
+        __u32   reserved[<span class="hljs-number">3</span>];
 };
 </code></pre></div></code></pre>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">v4l2_querycap</span><span class="hljs-params">(<span class="hljs-type">int</span> fd, <span class="hljs-keyword">struct</span> v4l2_capability *cap)</span>
@@ -346,7 +346,8 @@
     __u32        tuner;        <span class="hljs-comment">/* 关联的调谐器索引 */</span>
     v4l2_std_id  <span class="hljs-built_in">std</span>;          <span class="hljs-comment">/* 支持的视频标准（PAL/NTSC…） */</span>
     __u32        status;       <span class="hljs-comment">/* 输入状态位 */</span>
-    __u32        reserved[<span class="hljs-number">4</span>];
+    __u32        capabilities; <span class="hljs-comment">/* 输入能力位 */</span>
+    __u32        reserved[<span class="hljs-number">3</span>];
 };
 </code></pre></div></code></pre>
 <p><code>index</code> 是唯一一个由用户空间填的字段。驱动从 0 开始分配，<strong>索引必须连续</strong>，可以没有输入，但只要有输入，索引 0 一定存在。枚举到 <code>EINVAL</code> 就说明到末尾了。</p>
@@ -449,7 +450,7 @@
 <td>H.264 压缩流</td>
 </tr>
 </tbody>
-</table></div><p>UVC 摄像头几乎都支持 MJPEG 和 YUYV。<strong>如果带宽吃紧，选 MJPEG</strong>。它是压缩流，但要自己解码；YUYV 是裸数据，直接可用，代价是占用带宽大。在 USB 1.1（12Mbps）的板子上，320×240 YUYV@25fps 就要 3MB/s，勉强够，更高分辨率必须换 MJPEG。</p>
+</table></div><p>UVC 摄像头几乎都支持 MJPEG 和 YUYV。<strong>如果带宽吃紧，选 MJPEG</strong>。它是压缩流，但要自己解码；YUYV 是裸数据，直接可用，代价是占用带宽大。320×240 YUYV@25fps 要 3.84MB/s，USB 1.1 全速（12Mbps，理论 1.5MB/s）根本跑不动，得上 USB 2.0 或换 MJPEG。</p>
 <h3 id="5.2-再设格式" tabindex="-1">5.2 再设格式 <a class="header-anchor" href="#5.2-再设格式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">v4l2_format</span> {</span>
         <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">v4l2_buf_type</span> <span class="hljs-title">type</span>;</span>
@@ -547,7 +548,7 @@ req.memory = V4L2_MEMORY_MMAP;
 </tr>
 <tr>
 <td><code>V4L2_MEMORY_USERPTR</code></td>
-<td>用户态自己 malloc，把指针给内核。省一次映射，但要求物理连续，多数设备不支持</td>
+<td>用户态自己 malloc，把指针给内核。省一次映射，但要求页对齐，部分驱动还要求物理连续</td>
 </tr>
 <tr>
 <td><code>V4L2_MEMORY_DMABUF</code></td>
@@ -602,8 +603,8 @@ req.memory = V4L2_MEMORY_MMAP;
 </code></pre></div></code></pre>
 <p>两个必须说清的点：</p>
 <p><strong>一、<code>mmap</code> 的失败值是 <code>MAP_FAILED</code></strong>，即 <code>(void *)-1</code>，不是 <code>NULL</code>。写成 <code>if (!buffers[i])</code> 判不出来，后面拿 <code>(void*)-1</code> 去读就是段错误。</p>
-<p><strong>二、<code>QUERYBUF</code> 之前 <code>buf</code> 必须清零并填好 <code>type</code> / <code>memory</code> / <code>index</code>。</strong> 内核靠这三个值定位是哪块缓冲。只填 <code>index</code> 忘了 <code>memory</code>，<code>memory</code> 就是 0（<code>V4L2_MEMORY_MMAP</code> 恰好是 0），碰巧能过；但 <code>DQBUF</code> / <code>QBUF</code> 里同样别漏。</p>
-<p><code>buf.m.offset</code> 是这块缓冲在设备上的偏移，不是物理地址。<code>mmap</code> 的第四个参数 <code>offset</code> 要求页对齐，内核对齐好了才给出来。</p>
+<p><strong>二、<code>QUERYBUF</code> 之前 <code>buf</code> 必须清零并填好 <code>type</code> / <code>memory</code> / <code>index</code>。</strong> 内核靠这三个值定位是哪块缓冲。只填 <code>index</code> 忘了 <code>memory</code>，<code>memory</code> 就是 0（非法值，<code>V4L2_MEMORY_MMAP</code> 是 1），ioctl 直接失败；<code>DQBUF</code> / <code>QBUF</code> 里同样别漏。</p>
+<p><code>buf.m.offset</code> 是这块缓冲在设备上的偏移，不是物理地址。<code>mmap</code> 的 <code>offset</code> 参数要求页对齐，内核对齐好了才给出来。</p>
 <p>映射之后，<code>buffers[i]</code> 就是这一帧数据的用户态地址，<code>buf_len[i]</code> 是它的大小。读它就是读图像，没有任何拷贝。</p>
 <h2 id="八入队启动取帧qbuf--streamon--dqbuf" tabindex="-1">八、入队、启动、取帧：QBUF / STREAMON / DQBUF <a class="header-anchor" href="#八入队启动取帧qbuf--streamon--dqbuf"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="8.1-全部入队" tabindex="-1">8.1 全部入队 <a class="header-anchor" href="#8.1-全部入队"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -619,7 +620,7 @@ req.memory = V4L2_MEMORY_MMAP;
     }
 }
 </code></pre></div></code></pre>
-<p>这一步把 N 块空缓冲全部交给内核。<strong><code>STREAMON</code> 之前必须全部入队</strong>，否则内核凑不出一个完整的队列。</p>
+<p>这一步把 N 块空缓冲全部交给内核。<code>STREAMON</code> 之前至少要先入队一块缓冲，常见做法是把 N 块全部入队。</p>
 <h3 id="8.2-启动采集" tabindex="-1">8.2 启动采集 <a class="header-anchor" href="#8.2-启动采集"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">v4l2_buf_type</span> <span class="hljs-title">type</span> =</span> V4L2_BUF_TYPE_VIDEO_CAPTURE;
 

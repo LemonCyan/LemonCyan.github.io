@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一为什么要-blk-mq单队列的瓶颈" tabindex="-1">一、为什么要 blk-mq：单队列的瓶颈 <a class="header-anchor" href="#一为什么要-blk-mq单队列的瓶颈"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>传统块层是为机械盘设计的。HDD 随机 IO 性能很差，吞吐几百 IOPS，延迟毫秒级 —— 瓶颈在硬件，内核那点软件开销根本不算事。</p>
+<p>传统块层是为机械盘设计的。HDD 随机 IO 性能很差，吞吐几百 IOPS，延迟毫秒级，瓶颈在硬件，内核那点软件开销根本不算事。</p>
 <p>所以当时的设计很朴素：<strong>每个块设备一个请求队列 <code>request_queue</code></strong>，一把 <code>q-&gt;queue_lock</code> 管住整个队列。这就是 blk-sq（block simple queue）单队列架构。</p>
 <p>局面被 SSD 和 NVMe 改掉了。这类器件没有机械部件，能高并发随机访问，百万级甚至千万级 IOPS 起步。软件开销一上来就顶不住，瓶颈从硬件挪到内核。多核体系下 blk-sq 的开销来自三个地方：</p>
 <div class="table-wrap"><table><thead>
@@ -274,7 +274,7 @@
 </ul>
 <p>两个直接影响驱动的变化：</p>
 <ol>
-<li><strong><code>make_request_fn</code> 接口删除</strong>。5.0 之后 <code>request_queue</code> 上不再有 <code>make_request_fn</code> 字段给你塞自定义函数，<code>blk_queue_make_request()</code> 的语义也变了，不再是「注册你自己的 make_request」，而是内部设置 <code>blk_mq_make_request</code>。想绕开块层做 bio 直通，得用 <code>blk_mq</code> 提供的其他钩子，不要指望复刻 4.x 的老写法。</li>
+<li><strong><code>make_request_fn</code> 不再是驱动可自定义的入口</strong>。5.2 的 <code>request_queue</code> 上这个字段还在（见下方版本注记），但 MQ 队列把它设成 <code>blk_mq_make_request</code>，<code>blk_queue_make_request()</code> 在初始化里做的就是这一步。想绕开块层做 bio 直通，得用 <code>blk_mq</code> 提供的其他钩子，不要指望复刻 4.x 的老写法。</li>
 <li><strong><code>q-&gt;request_fn</code> 彻底没了</strong>。所有块设备驱动，包括 RAM 盘、loop、NVMe、virtio-blk，统一用 <code>blk_mq_ops</code>。</li>
 </ol>
 <p>本篇下面所有结构体、函数都取自 Linux 5.2.8，见 <code>include/linux/blk-mq.h</code>、<code>block/blk-mq.c</code>、<code>block/blk-mq-tag.c</code>、<code>block/blk-mq-sched.c</code>。</p>
@@ -308,10 +308,10 @@
 <td><code>hctx-&gt;dispatch</code> 派发链表 + <code>hctx-&gt;tags</code></td>
 </tr>
 </tbody>
-</table></div><p>软件队列是 per-CPU 变量，<code>blk_mq_ctx</code> 用 <code>per_cpu_ptr(q-&gt;queue_ctx, cpu)</code> 取。每个 CPU 提交的 I/O 只进自己的链表，所以提交路径上根本不存在跨 CPU 竞争 —— 同一个 CPU 上的多个进程之间仍然会抢 <code>ctx-&gt;lock</code>，这一点别忽略。</p>
+</table></div><p>软件队列是 per-CPU 变量，<code>blk_mq_ctx</code> 用 <code>per_cpu_ptr(q-&gt;queue_ctx, cpu)</code> 取。每个 CPU 提交的 I/O 只进自己的链表，所以提交路径上根本不存在跨 CPU 竞争，同一个 CPU 上的多个进程之间仍然会抢 <code>ctx-&gt;lock</code>，这一点别忽略。</p>
 <p>硬件队列对应器件真正的提交通路。<code>blk_mq_hw_ctx</code> 的 <code>__percpu</code> 之外的字段都住在这一个结构里，最要紧的几个：<code>dispatch</code>（已派发但驱动没收下的 request 链表）、<code>tags</code>（无调度器时的 tag 集合）、<code>sched_tags</code>（有调度器时的 tag 集合）、<code>queue_num</code>（硬件队列号）、<code>ctxs</code>/<code>nr_ctx</code>（挂在这个 hctx 上的 ctx 数组）。</p>
 <p>派发方向是单向的：sw queue → hw queue → 器件。软件队列往硬件队列派发的动作由 <code>blk_mq_run_hw_queue()</code> 驱动，映射关系在驱动初始化时一次性建好，之后不再变（<code>nr_hw_queues</code> 跑着改属于热插拔/超配场景，走 <code>blk_mq_update_nr_hw_queues()</code>，本篇不展开）。</p>
-<p>两种队列之外还有第三种位置容易被漏：<strong>plug list</strong>。它是进程私有的，<code>current-&gt;plug</code>，不加锁就能做 bio merge。plug 不是必须的 —— 5.2.8 里 <code>sys_read</code> 用了 plug，<code>sys_write</code> 已经不用，具体看调用方有没有 <code>blk_start_plug()</code> / <code>blk_finish_plug()</code> 配对。</p>
+<p>两种队列之外还有第三种位置容易被漏：<strong>plug list</strong>。它是进程私有的，<code>current-&gt;plug</code>，不加锁就能做 bio merge。plug 不是必须的，5.2.8 里 <code>sys_read</code> 用了 plug，<code>sys_write</code> 已经不用，具体看调用方有没有 <code>blk_start_plug()</code> / <code>blk_finish_plug()</code> 配对。</p>
 <h2 id="四tag-与请求的生命周期" tabindex="-1">四、tag 与请求的生命周期 <a class="header-anchor" href="#四tag-与请求的生命周期"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>tag 是 blk-mq 的身份证号。<strong>一个 request 只有拿到 tag 才能做真正的 I/O 传输</strong>，没有 tag 就只能躺在链表里等着。</p>
 <p>tag 不是动态分配的堆对象，而是<strong>预先撒好的 request 池的数组下标</strong>。这个池子在硬件队列初始化时一次性建好，之后整台机器跑多久就用多久。</p>
@@ -862,7 +862,7 @@
 <td><code>queue_depth</code> 逐次减半</td>
 </tr>
 </tbody>
-</table></div><p><code>nr_hw_queues(set)</code> 与 <code>set-&gt;nr_hw_queues</code> 的差别：前者是宏，算出「所有 map 里 <code>nr_queues</code> 之和」，后者是你声明的一个数。有多个 map 时两者不等。</p>
+</table></div><p><code>nr_hw_queues(set)</code> 与 <code>set-&gt;nr_hw_queues</code> 的差别：前者是 <code>blk-mq.c</code> 里的函数，<code>nr_maps == 1</code> 时返回 <code>nr_cpu_ids</code>，多 map 时返回 <code>max(set-&gt;nr_hw_queues, nr_cpu_ids)</code>；后者是你声明的一个数。单 map 时 <code>set-&gt;tags</code> 的数组长度也会被它放大到 CPU 数。</p>
 <h3 id="8.2-tags-与-request-池的分配" tabindex="-1">8.2 tags 与 request 池的分配 <a class="header-anchor" href="#8.2-tags-与-request-池的分配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>blk_mq_alloc_rq_maps()</code> 会带重试：分配失败就把深度砍一半再试。三个函数的分工是：<code>__blk_mq_alloc_rq_maps()</code> 遍历每个 hctx 调 <code>__blk_mq_alloc_rq_map()</code>，后者先 <code>blk_mq_alloc_rq_map()</code> 建 tags 骨架、再 <code>blk_mq_alloc_rqs()</code> 撒真 request。下面是后两个的节选：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* block/blk-mq.c，Linux 5.2.8，节选 */</span>
@@ -1009,7 +1009,7 @@ fail:
         <span class="hljs-comment">/* err_hctxs / err_sys_init / err_poll / err_exit 四级回滚，略 */</span>
 }
 </code></pre></div></code></pre>
-<p>上面每一步的作用就写在注释里，按序号读一遍即可。重点看三步：第 5 步建 hctx、第 8 步固定 bio 入口、第 10 步建调度器。</p>
+<p>上面每一步的作用就写在注释里，按顺序读一遍即可。重点看三处：<code>blk_mq_realloc_hw_ctxs()</code> 建 hctx、<code>blk_queue_make_request()</code> 固定 bio 入口、末尾的 <code>elevator_init_mq()</code> 建调度器。</p>
 <p>第 5 步的 <code>blk_mq_realloc_hw_ctxs()</code> 对每个 hctx 的顺序，就是一份「hctx 初始化清单」：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>hctx-&gt;nr_active = 0;
 hctx-&gt;run_work  -&gt; blk_mq_run_work_fn;
@@ -1023,7 +1023,7 @@ INIT_LIST_HEAD(&amp;hctx-&gt;dispatch);
 hctx-&gt;queue_num = hctx_idx;
 hctx-&gt;tags      = set-&gt;tags[hctx_idx];   /* 一个硬件队列一个 blk_mq_tags */
 </code></pre></div></code></pre>
-<p>它还有个 NUMA 早退分支：<code>if (hctxs[i] &amp;&amp; (hctxs[i]-&gt;numa_node == node)) continue;</code> —— hctx 已存在且节点没变就跳过重建，热更新 <code>nr_hw_queues</code> 时靠这个避免全量拆建。</p>
+<p>它还有个 NUMA 早退分支：<code>if (hctxs[i] &amp;&amp; (hctxs[i]-&gt;numa_node == node)) continue;</code>；hctx 已存在且节点没变就跳过重建，热更新 <code>nr_hw_queues</code> 时靠这个避免全量拆建。</p>
 <p>第 9 步的 <code>blk_mq_init_cpu_queues()</code> 末尾那段值得抄：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">for</span> (j = <span class="hljs-number">0</span>; j &lt; <span class="hljs-built_in">set</span>-&gt;nr_maps; j++) {
         hctx = blk_mq_map_queue_type(q, j, i);
@@ -1241,7 +1241,7 @@ done:
         <span class="hljs-keyword">return</span> rq-&gt;tag != <span class="hljs-number">-1</span>;
 }
 </code></pre></div></code></pre>
-<p>答案是：<strong>派发失败会把 tag 还回去</strong>。request 被塞进 <code>hctx-&gt;dispatch</code> 等待时，<code>rq-&gt;tag</code> 已经是 -1，真正要发的时候得重新要一个。这解释了为什么 <code>request</code> 里 <code>tag</code> 和 <code>internal_tag</code> 两个字段必须分开存 —— 前者是可以反复申请、反复释放的，后者在整个生命周期里稳定。</p>
+<p>答案是：<strong>派发失败会把 tag 还回去</strong>。request 被塞进 <code>hctx-&gt;dispatch</code> 等待时，<code>rq-&gt;tag</code> 已经是 -1，真正要发的时候得重新要一个。这解释了为什么 <code>request</code> 里 <code>tag</code> 和 <code>internal_tag</code> 两个字段必须分开存：前者是可以反复申请、反复释放的，后者在整个生命周期里稳定。</p>
 <p><code>blk_mq_run_hw_queue()</code> 是另一条派发入口，粒度是整个硬件队列：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* block/blk-mq.c，Linux 5.2.8 */</span>
 <span class="hljs-type">bool</span> <span class="hljs-title function_">blk_mq_run_hw_queue</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> blk_mq_hw_ctx *hctx, <span class="hljs-type">bool</span> async)</span>
@@ -1351,14 +1351,14 @@ done:
 <p>plug 的收尾也是同一条路：<code>blk_flush_plug_list()</code> 检查 <code>plug-&gt;mq_list</code> 非空就转给 <code>blk_mq_flush_plug_list()</code>；后者先按 <code>plug-&gt;rq_count &gt; 2 &amp;&amp; plug-&gt;multiple_queues</code> 决定要不要 <code>list_sort</code>（按磁盘位置排，让下发前还能合并），再按 (q, ctx, hctx) 三元组分组，每组交给 <code>blk_mq_sched_insert_requests()</code>。<code>blk_mq_sched_insert_requests()</code> 对无调度器的快速路径是：hctx 不忙、没调度器、不要求异步，就 <code>blk_mq_try_issue_list_directly()</code> 直接下发，省掉一次 sw queue 的入队出队；否则 <code>blk_mq_insert_requests()</code> 进软件队列，末尾 <code>blk_mq_run_hw_queue(hctx, run_queue_async)</code> 顶一脚。</p>
 <h2 id="十完成路径blk_mq_complete_request" tabindex="-1">十、完成路径：blk_mq_complete_request <a class="header-anchor" href="#十完成路径blk_mq_complete_request"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>派发出去只是开始，request 怎么结束才是驱动最容易写错的地方。</p>
-<p>z2ram 的做法简单粗暴 —— <code>memcpy</code> 是同步的，硬件没有真正意义上的异步完成，所以它在 <code>queue_rq</code> 里搬完数据就直接调 <code>blk_mq_end_request()</code>：</p>
+<p>z2ram 的做法简单粗暴：<code>memcpy</code> 是同步的，硬件没有真正意义上的异步完成，所以它在 <code>queue_rq</code> 里搬完数据就直接调 <code>blk_mq_end_request()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        spin_unlock_irq(&amp;z2ram_lock);
         blk_mq_end_request(req, BLK_STS_OK);
         <span class="hljs-keyword">return</span> BLK_STS_OK;
 </code></pre></div></code></pre>
 <p>这段代码能跑，但有两个必须说清的边界。</p>
 <p>第一，<code>blk_mq_start_request()</code> 已经在前面调过。它会启动 request 的超时计时；如果你在 <code>queue_rq</code> 里同步完成，最好让块层走「快速完成」的判定，否则每个请求都要等超时工作来收尾。z2ram 用 <code>BLK_MQ_F_SHOULD_MERGE</code> 单队列 + 同步完成，实测跑得通（见第十四章日志）。</p>
-<p>第二，<code>blk_mq_end_request()</code> 是「块层侧结束」，适合在 request 真正完成后、且处在可以安全回调的上下文时调用。真实的异步设备（NVMe、virtio-blk、自研卡）走的是一条更长的链：完成中断里从自己的完成队列取出 tag / status → 用 <code>tags-&gt;rqs[tag]</code> 找回 request → 走 <code>rq-&gt;end_io</code> 或块层默认完成 → 最后落到 <code>blk_mq_end_request()</code>，或者抬软中断走 <code>blk_mq_complete_softirq()</code>。</p>
+<p>第二，<code>blk_mq_end_request()</code> 是「块层侧结束」，适合在 request 真正完成后、且处在可以安全回调的上下文时调用。真实的异步设备（NVMe、virtio-blk、自研卡）走的是一条更长的链：完成中断里从自己的完成队列取出 tag / status → 用 <code>tags-&gt;rqs[tag]</code> 找回 request → 走 <code>rq-&gt;end_io</code> 或块层默认完成 → 最后落到 <code>blk_mq_end_request()</code>，或者走 <code>__blk_complete_request()</code> 的软中断完成路径。</p>
 <p>三个函数的职责边界：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1386,7 +1386,7 @@ done:
 </tbody>
 </table></div><p><code>blk_mq_complete_request()</code> 的存在意义是让<strong>完成也亲和提交 CPU</strong>。派发出去的 CPU 和收中断的 CPU 常常不是同一个，如果完成时直接处理，就把 request 的数据结构和 bio 的 <code>bi_end_io</code> 都拉到远端节点上了。<code>complete</code> 回调（<code>blk_mq_ops.complete</code>）就是给驱动在这一步插手用的：块层准备「标记完成」的时候先问你一句。</p>
 <blockquote>
-<p>版本注记：5.2.8 里 <code>blk_mq_complete_request()</code> 内部走 <code>__blk_mq_complete_request()</code> → 判断 <code>rq-&gt;mq_ctx-&gt;cpu</code> 是否等于当前 CPU → 不等就 <code>blk_mq_complete_remote_or_requeue()</code> 发 IPI，相等就走软中断 <code>blk_mq_complete_softirq()</code>。6.x 里这段被重写为 <code>blk_mq_complete_request_remote()</code> 加 <code>rq-&gt;mq_hctx-&gt;cpumask</code> 的判定，函数名和内部结构有变化，具体分支标「未验证」。驱动侧只依赖 <code>blk_mq_end_request()</code> / <code>blk_mq_complete_request()</code> 两个入口，这两个的语义在各版本间保持一致。</p>
+<p>版本注记：5.2 的 <code>__blk_mq_complete_request()</code> 先看 <code>q-&gt;nr_hw_queues == 1</code>，单队列直接走 <code>__blk_complete_request()</code> 的软中断完成；多队列时，<code>REQ_HIPRI</code> 或没开 <code>QUEUE_FLAG_SAME_COMP</code> 就本地调 <code>q-&gt;mq_ops-&gt;complete()</code>，否则比较当前 CPU 与 <code>rq-&gt;mq_ctx-&gt;cpu</code>（还会看 <code>cpus_share_cache()</code> 和 <code>QUEUE_FLAG_SAME_FORCE</code>），不共享且目标 CPU 在线就 <code>smp_call_function_single_async()</code> 把完成推到提交 CPU，否则本地完成。6.x 的内部结构有变化，具体分支标「未验证」。驱动侧只依赖 <code>blk_mq_end_request()</code> / <code>blk_mq_complete_request()</code> 两个入口，这两个的语义在各版本间保持一致。</p>
 </blockquote>
 <h2 id="十一超时与错误处理" tabindex="-1">十一、超时与错误处理 <a class="header-anchor" href="#十一超时与错误处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>超时时间来自 <code>set-&gt;timeout</code>，单位 jiffies。填 0 不等于关超时，是走默认值：</p>
@@ -1394,7 +1394,7 @@ done:
 INIT_WORK(&amp;q-&gt;timeout_work, blk_mq_timeout_work);
 blk_queue_rq_timeout(q, <span class="hljs-built_in">set</span>-&gt;timeout ? <span class="hljs-built_in">set</span>-&gt;timeout : <span class="hljs-number">30</span> * HZ);
 </code></pre></div></code></pre>
-<p>不填 <code>timeout</code> 拿到的是 30 秒。要改就用 <code>blk_queue_rq_timeout()</code>，想彻底不超时做不到 —— 块层不允许。</p>
+<p>不填 <code>timeout</code> 拿到的是 30 秒。要改就用 <code>blk_queue_rq_timeout()</code>，想彻底不超时做不到，块层不允许。</p>
 <p><code>blk_mq_timeout_work()</code> 扫 <code>hctx-&gt;tags</code> 上所有 tag 的 <code>deadline</code>，把过期的交给驱动的 <code>timeout</code> 回调。回调返回值只有两种有意义的取法：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1415,7 +1415,7 @@ blk_queue_rq_timeout(q, <span class="hljs-built_in">set</span>-&gt;timeout ? <sp
 <td>重置 <code>deadline</code>，继续等</td>
 </tr>
 </tbody>
-</table></div><p>不实现 <code>timeout</code> 的设备，超时后由块层按错误终止，<code>bi_status</code> 置 <code>BLK_STS_TIMEOUT</code>，数据不可重试。自研卡至少要实现一个「标记失败并触发控制器复位」的 <code>timeout</code>。</p>
+</table></div><p>不实现 <code>timeout</code> 的设备，超时后 <code>blk_mq_rq_timed_out()</code> 只会重新挂 timer 继续等，并不会替你把 request 判死（<code>bi_status</code> 也不会因此变成 <code>BLK_STS_TIMEOUT</code>）。自研卡至少要实现一个「标记失败并触发控制器复位」的 <code>timeout</code>，否则超时后请求一直挂着。</p>
 <p><code>queue_rq</code> 的返回状态别混，「设备忙」返回成 <code>BLK_STS_IOERR</code> 是最常见的错，结果是大批 I/O 被误判成介质错误，文件系统上抛 <code>EIO</code>。四种语义见第九章的表。</p>
 <p>z2ram 只有一处错误处理，写法基本标准：越界立即拒绝，返回 <code>BLK_STS_IOERR</code>。它先 <code>blk_mq_start_request()</code> 再判断越界、越界直接 <code>return</code>，少了一次 <code>blk_mq_end_request(req, BLK_STS_IOERR)</code>。5.2.8 的 <code>blk_mq_dispatch_rq_list()</code> 对错误返回值有兜底，功能上不卡死，但这是可改进之处，见第十八章。</p>
 <h2 id="十二调度器与-elevator" tabindex="-1">十二、调度器与 elevator <a class="header-anchor" href="#十二调度器与-elevator"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1469,13 +1469,13 @@ blk_queue_rq_timeout(q, <span class="hljs-built_in">set</span>-&gt;timeout ? <sp
                 <span class="hljs-keyword">return</span> ERR_PTR(ret);
 }
 </code></pre></div></code></pre>
-<p>设了它，<code>q-&gt;elevator</code> 恒为 NULL，所有 request 走软件队列直发路径。RAM 盘、纯内存设备该设它 —— 调度只增加延迟。z2ram 没设，所以它跑的是带 <code>mq-deadline</code> 的路径。</p>
+<p>设了它，<code>q-&gt;elevator</code> 恒为 NULL，所有 request 走软件队列直发路径。RAM 盘、纯内存设备该设它：调度只增加延迟。z2ram 没设，所以它跑的是带 <code>mq-deadline</code> 的路径。</p>
 <p>调度器对驱动的影响有三点：tag 分两套（internal tag 来自 <code>sched_tags</code>，driver tag 来自 <code>hctx-&gt;tags</code>，总数可超过 <code>queue_depth</code>）；merge 由调度器的 <code>bio_merge</code> / <code>allow_merge</code> 决定，驱动设的 <code>BLK_MQ_F_SHOULD_MERGE</code> 只在无调度器时管用；<code>has_sched_dispatch</code> 为真时派发来源就是调度器，不再扫软件队列。</p>
 <blockquote>
 <p>版本注记：5.x 切调度器靠往 <code>/sys/block/&lt;dev&gt;/queue/scheduler</code> 写字符串，<code>elevator_switch_mq()</code> 走 quiesce → 冻结 → 换 → 解冻。6.x 里 <code>elevator</code> 一层的内部结构有变动，<code>none</code> 的行为也调整过（不再等同于无调度器）。本篇只断言 5.2.8。</p>
 </blockquote>
 <h2 id="十三多队列与中断亲和" tabindex="-1">十三、多队列与中断亲和 <a class="header-anchor" href="#十三多队列与中断亲和"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>多队列要真跑出并发，光有软件分层不够 —— 中断得跟着队列走。</p>
+<p>多队列要真跑出并发，光有软件分层不够，中断得跟着队列走。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>cpumask</th>
@@ -1520,7 +1520,7 @@ blk_queue_rq_timeout(q, <span class="hljs-built_in">set</span>-&gt;timeout ? <sp
           To compile this driver as a module, choose M here: the
           module will be called z2ram.
 </code></pre></div></code></pre>
-<p><code>depends on ZORRO</code> 意味着只有 m68k 的 Amiga 能编。<code>CONFIG_ZORRO</code> 在 <code>arch/m68k/configs/amiga_defconfig</code> 里是 <code>y</code>，Mini2440 这类 ARM 板子碰不到。Zorro 的 platform 驱动（<code>amiga_zorro_probe()</code>）负责初始化 <code>zorro_unused_z2ram</code> 位图 —— 那张位图后面被 z2ram 当「哪些 64KB 切片能拿来当磁盘」的账本。</p>
+<p><code>depends on ZORRO</code> 意味着只有 m68k 的 Amiga 能编。<code>CONFIG_ZORRO</code> 在 <code>arch/m68k/configs/amiga_defconfig</code> 里是 <code>y</code>，Mini2440 这类 ARM 板子碰不到。Zorro 的 platform 驱动（<code>amiga_zorro_probe()</code>）负责初始化 <code>zorro_unused_z2ram</code> 位图，那张位图后面被 z2ram 当「哪些 64KB 切片能拿来当磁盘」的账本。</p>
 <h3 id="14.1-全局变量" tabindex="-1">14.1 全局变量 <a class="header-anchor" href="#14.1-全局变量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> DEVICE_NAME <span class="hljs-string">&quot;Z2RAM&quot;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;linux/blk-mq.h&gt;</span></span>
@@ -1556,8 +1556,8 @@ blk_queue_rq_timeout(q, <span class="hljs-built_in">set</span>-&gt;timeout ? <sp
         .queue_rq       = z2_queue_rq,
 };
 </code></pre></div></code></pre>
-<p><code>Z2RAM_CHUNK1024</code> 是「一个切片有多少 KB」，只用在 printk 里把切片数换算成 KB。真正的几何参数来自 <code>include/linux/zorro.h</code>：<code>Z2RAM_CHUNKSIZE</code> 为 <code>0x0000ffff</code>（原文如此，实际按 64KB 用）、<code>Z2RAM_CHUNKSHIFT</code> 为 16、<code>Z2RAM_CHUNKMASK</code> 为 <code>0x0000ffff</code>、<code>Z2RAM_START</code> 为 <code>0x00200000</code>、<code>Z2RAM_SIZE</code> 为 <code>0x00800000</code>（8MB）。</p>
-<p>8MB / 64KB = 128 个切片，<code>z2ram_map</code> 就是这个长度的一维数组，每个元素存一个切片的虚拟起始地址。<code>Z2RAM_CHUNKSIZE</code> 定义成 <code>0xffff</code> 而代码按 <code>&gt;&gt; 16</code> / <code>&amp; 0xffff</code> 使用，是原代码的一处不严谨（正确值 <code>0x10000</code>），见勘误。</p>
+<p><code>Z2RAM_CHUNK1024</code> 是「一个切片有多少 KB」，只用在 printk 里把切片数换算成 KB。真正的几何参数来自 <code>include/linux/zorro.h</code>：<code>Z2RAM_CHUNKSIZE</code> 为 <code>0x00010000</code>（64KB）、<code>Z2RAM_CHUNKSHIFT</code> 为 16、<code>Z2RAM_CHUNKMASK</code> 为 <code>0x0000ffff</code>、<code>Z2RAM_START</code> 为 <code>0x00200000</code>、<code>Z2RAM_END</code> 为 <code>0x00a00000</code>、<code>Z2RAM_SIZE</code> 为 <code>0x00800000</code>（8MB）。</p>
+<p>8MB / 64KB = 128 个切片，<code>zorro_unused_z2ram</code> 正好是 128 位的位图，<code>z2ram_map</code> 就是这个长度的一维数组，每个元素存一个切片的虚拟起始地址。</p>
 <h3 id="14.2-块设备操作集与-z2_open" tabindex="-1">14.2 块设备操作集与 z2_open <a class="header-anchor" href="#14.2-块设备操作集与-z2_open"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">block_device_operations</span> <span class="hljs-title">z2_fops</span> =</span>
 {
@@ -1614,7 +1614,7 @@ err_out:
     <span class="hljs-keyword">return</span> rc;
 }
 </code></pre></div></code></pre>
-<p>四个要点：<code>current_device == -1</code> 时才真分配，之后重复 open 直接返回 0，用一个次设备号变量当「内存已就绪」的锁；<code>set_capacity()</code> 单位是 512 字节扇区，<code>&gt;&gt; 9</code> 漏了就是容量为 0 的盘；<code>z2ram_size</code> 在同一个变量里先当切片数再当字节数，<code>&lt;&lt;= Z2RAM_CHUNKSHIFT</code> 之后语义就换了；<code>err_out_kfree</code> 之后 <code>z2ram_map</code> 没置 NULL，重复 open 会二次 free（见勘误）。</p>
+<p>四个要点：<code>current_device == -1</code> 时才真分配，之后重复 open 直接返回 0，用一个次设备号变量当「内存已就绪」的锁；<code>set_capacity()</code> 单位是 512 字节扇区，<code>&gt;&gt; 9</code> 漏了就是容量为 0 的盘；<code>z2ram_size</code> 在同一个变量里先当切片数再当字节数，<code>&lt;&lt;= Z2RAM_CHUNKSHIFT</code> 之后语义就换了；<code>err_out_kfree</code> 之后 <code>z2ram_map</code> 没置 NULL，留了个悬空指针，不过下次有效 open 会先 <code>kmalloc</code> 覆盖它，并不构成二次 free。</p>
 <p>释放回调基本是空的：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">z2_release</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gendisk *disk, <span class="hljs-type">fmode_t</span> mode)</span>
 {
@@ -1669,7 +1669,7 @@ err:
 }
 </code></pre></div></code></pre>
 <p>顺序不能乱，出错的回退路径（<code>out_queue</code> → <code>out_disk</code> → <code>err</code>）就是初始化顺序的反向。</p>
-<p><code>blk_mq_init_sq_queue()</code> 的 <code>16</code> 是队列深度，<code>BLK_MQ_F_SHOULD_MERGE</code> 允许合并。走了这个封装，<code>tag_set</code> 的 <code>nr_hw_queues</code> / <code>nr_maps</code> / <code>numa_node</code> 被强制成 1 / 1 / <code>NUMA_NO_NODE</code>，<code>cmd_size</code> / <code>timeout</code> / <code>reserved_tags</code> 被 <code>memset</code> 清 0。<code>Z2RAM_MAJOR</code> 是 37，<code>DEVICE_NAME</code> 是 <code>&quot;Z2RAM&quot;</code>，而 <code>disk_name</code> 用的是小写 <code>&quot;z2ram&quot;</code> —— <code>/dev/z2ram</code> 才是设备节点名。<code>z2_find()</code> 是 <code>blk_register_region()</code> 的回调，负责把设备号映射回 gendisk：<code>*part = 0; return get_disk_and_module(z2ram_gendisk);</code>。</p>
+<p><code>blk_mq_init_sq_queue()</code> 的 <code>16</code> 是队列深度，<code>BLK_MQ_F_SHOULD_MERGE</code> 允许合并。走了这个封装，<code>tag_set</code> 的 <code>nr_hw_queues</code> / <code>nr_maps</code> / <code>numa_node</code> 被强制成 1 / 1 / <code>NUMA_NO_NODE</code>，<code>cmd_size</code> / <code>timeout</code> / <code>reserved_tags</code> 被 <code>memset</code> 清 0。<code>Z2RAM_MAJOR</code> 是 37，<code>DEVICE_NAME</code> 是 <code>&quot;Z2RAM&quot;</code>，而 <code>disk_name</code> 用的是小写 <code>&quot;z2ram&quot;</code>，<code>/dev/z2ram</code> 才是设备节点名。<code>z2_find()</code> 是 <code>blk_register_region()</code> 的回调，负责把设备号映射回 gendisk：<code>*part = 0; return get_disk_and_module(z2ram_gendisk);</code>。</p>
 <h3 id="14.4-queue_rq真正干活的地方" tabindex="-1">14.4 queue_rq：真正干活的地方 <a class="header-anchor" href="#14.4-queue_rq真正干活的地方"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">blk_status_t</span> <span class="hljs-title function_">z2_queue_rq</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> blk_mq_hw_ctx *hctx,
                                 <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> blk_mq_queue_data *bd)</span>
@@ -1776,7 +1776,7 @@ err:
 </tr>
 </tbody>
 </table></div><p><strong><code>blk_cleanup_queue()</code> 必须在 <code>blk_mq_free_tag_set()</code> 之前</strong>：队列还引用着 <code>set-&gt;tags</code> 里的 request，先拆 tag set 就是 use-after-free。</p>
-<p><code>set_bit(i++, ...)</code> 依赖 <code>get_z2ram()</code> 从低位往高位顺序扫，前 <code>z2_count</code> 个 bit 正好是它占掉的。这个假设在 <code>chip_count == 0</code> 时成立，两者混用时顺序会错乱（见勘误）。</p>
+<p><code>set_bit(i++, ...)</code> 依赖 <code>get_z2ram()</code> 从低位往高位顺序扫，但它归还的是编号 0..z2_count-1 的 bit，不是实际清掉的那些 bit。只要 <code>zorro_unused_z2ram</code> 中间有洞（比如系统占用了某段），归还的位图就错了，这跟 <code>chip_count</code> 是不是 0 无关。</p>
 <h2 id="十五z2ram-的数据组织" tabindex="-1">十五、z2ram 的数据组织 <a class="header-anchor" href="#十五z2ram-的数据组织"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>z2ram 没有一个字节是「磁盘」，全是 <code>z2ram_map</code> 这一层间接。8MB 切成 128 个 64KB 切片，<code>z2ram_map[i]</code> 存第 i 个切片的虚拟起始地址。地址换算只三条式子：</p>
 <div class="table-wrap"><table><thead>
@@ -2052,7 +2052,7 @@ mount -t debugfs none /sys/kernel/debug
 </tbody>
 </table></div><p>代码里最好用的观测点是 <code>hctx-&gt;dispatch_busy</code>：长期为 1 说明 <code>queue_rq</code> 一直在返回 <code>BLK_STS_RESOURCE</code> / <code>BLK_STS_DEV_RESOURCE</code>，硬件吃不下，队列深度或提交速率要调。</p>
 <p>还有一条日志必须留意：<code>blk-mq: reduced tag depth (256 -&gt; 128)</code>。出现它说明 <code>blk_mq_alloc_rq_maps()</code> 内存不足把深度砍了，<code>set-&gt;queue_depth</code> 已被改写，驱动里按老值算的东西都会错。<code>reduced tag depth to 10240</code> 是超过 <code>BLK_MQ_MAX_DEPTH</code> 被截断。</p>
-<p>中断分布用 <code>/proc/interrupts</code> 看。如果所有中断都堆在 CPU0，多队列等于没开 —— 查 <code>request_irq()</code> 之后有没有 <code>irq_set_affinity_hint()</code>。</p>
+<p>中断分布用 <code>/proc/interrupts</code> 看。如果所有中断都堆在 CPU0，多队列等于没开，查 <code>request_irq()</code> 之后有没有 <code>irq_set_affinity_hint()</code>。</p>
 <h2 id="十八易错点速查" tabindex="-1">十八、易错点速查 <a class="header-anchor" href="#十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2138,9 +2138,9 @@ mount -t debugfs none /sys/kernel/debug
 <td>用 <code>cur</code> 版本，并循环处理</td>
 </tr>
 <tr>
-<td><code>z2_open()</code> 重复打开二次 free</td>
-<td><code>err_out_kfree</code> 之后 <code>z2ram_map</code> 没置 NULL</td>
-<td>释放后 <code>z2ram_map = NULL</code></td>
+<td><code>z2_open()</code> 失败后 <code>z2ram_map</code> 悬空</td>
+<td><code>err_out_kfree</code> 只 <code>kfree</code> 没置 NULL</td>
+<td>释放后加一句 <code>z2ram_map = NULL</code></td>
 </tr>
 <tr>
 <td>卸载后 <code>/dev/xxx</code> 还在</td>

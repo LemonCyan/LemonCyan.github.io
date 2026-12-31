@@ -666,7 +666,7 @@
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">if</span> (dev-&gt;class) {
         mutex_lock(&amp;dev-&gt;class-&gt;p-&gt;mutex);
         <span class="hljs-comment">/* 把设备挂进 class 的设备链表 */</span>
-        klist_add_tail(&amp;dev-&gt;knode_class,
+        klist_add_tail(&amp;dev-&gt;p-&gt;knode_class,
                        &amp;dev-&gt;class-&gt;p-&gt;klist_devices);
 
         <span class="hljs-comment">/* 通知所有已注册的接口：这个设备来了 */</span>
@@ -680,7 +680,7 @@
 <p><strong>这套机制解决什么问题？</strong> 想象一个子系统想「接管所有属于某个类的设备」，但它不可能是这些设备的驱动，设备有自己的驱动。<code>class_interface</code> 让它能旁听：设备一进这个类，就拿到通知。</p>
 <p>典型用法是 input 子系统、tty 子系统这类「汇聚型」子系统。它们不实现具体设备的驱动，但要在设备注册时建立自己的数据结构。</p>
 <p>三个使用要点：</p>
-<p><strong>一、<code>add_dev</code> 的返回值有语义。</strong> 返回非 0 会让 <code>device_add()</code> 失败并回滚。所以不要在里面做可能失败的重量级操作。</p>
+<p><strong>一、<code>add_dev</code> 的返回值没有语义。</strong> 5.2 的 <code>device_add()</code> 里只判了回调指针非空就调用，返回值直接丢弃，不会中断注册流程，更不会回滚。想报错只能自己在回调里 <code>dev_warn()</code>；也别在里面做可能失败的重量级操作，出了错没人接。</p>
 <p><strong>二、回调在 <code>class-&gt;p-&gt;mutex</code> 保护下执行。</strong> 里面不能再获取同一个锁，也不能长时间阻塞。</p>
 <p><strong>三、注册顺序有影响。</strong> <code>class_interface_register</code> 时会遍历已存在的设备，对每个都调一次 <code>add_dev</code>。所以「注册接口」这个动作本身就会触发一堆回调，别在 <code>add_dev</code> 里假设「这是第一个设备」。</p>
 <h3 id="4.3-class-与-bus-的正交性" tabindex="-1">4.3 class 与 bus 的正交性 <a class="header-anchor" href="#4.3-class-与-bus-的正交性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1253,7 +1253,7 @@ bus_probe_device()             找驱动、probe
     <span class="hljs-keyword">return</span> PTR_ERR(clk);
 }
 </code></pre></div></code></pre>
-<p>注意 <code>devm_</code> 系列会自动把 <code>-EPROBE_DEFER</code> 的语义保留下来，<code>dev_err_probe()</code> 这个辅助函数能一行搞定「打印或延迟」的逻辑：</p>
+<p>注意 <code>devm_</code> 系列会自动把 <code>-EPROBE_DEFER</code> 的语义保留下来。<code>dev_err_probe()</code> 这个辅助函数能一行搞定「打印或延迟」的逻辑（5.9 起才有，5.2 里老实手写 if 判断）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>clk = devm_clk_get(dev, <span class="hljs-string">&quot;core&quot;</span>);
 <span class="hljs-keyword">if</span> (IS_ERR(clk))
     <span class="hljs-keyword">return</span> dev_err_probe(dev, PTR_ERR(clk), <span class="hljs-string">&quot;failed to get clk\n&quot;</span>);

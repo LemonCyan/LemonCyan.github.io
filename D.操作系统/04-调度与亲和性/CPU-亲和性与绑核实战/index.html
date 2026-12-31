@@ -728,7 +728,7 @@ CPU_ZERO(&amp;get);
 }
 </code></pre></div></code></pre>
 <p>第三层，<code>sched_getcpu()</code> 查「此刻在哪」。它和亲和性是两回事：亲和性回答「允许在哪」，<code>sched_getcpu</code> 回答「现在在哪」。两者一起看，才能判断绑核是否真的生效。</p>
-<p><code>sched_getcpu()</code> 的实现走 vDSO，不走系统调用。它在 vDSO 里直接读 CPU 寄存器（x86 上读 <code>TSC_AUX</code> 的段，ARM 上读 <code>MPIDR</code>），开销在十几纳秒量级，可以放进高频循环里采样。</p>
+<p><code>sched_getcpu()</code> 的实现走 vDSO，不走系统调用。x86 上走 rdtscp（从 TSC_AUX 里拿核号）或 LSL 指令；ARM 上读的是内核每次上下文切换写好的每线程寄存器（aarch64 是 TPIDRRO_EL0，用户态读得到）。开销在十几纳秒量级，可以放进高频循环里采样。</p>
 <p>对比一下错误做法。老代码常见拿 <code>popen(&quot;ps -o psr= -p ...&quot;)</code> 查当前核，背后是 <code>fork</code> 一个子进程、<code>exec</code> 一个 shell、shell 再 <code>exec</code> 一个 <code>ps</code>、管道重定向、结果文本解析。单次开销毫秒级，放在每秒百万次的循环里，光采样就把 CPU 吃掉了。要查当前核，<code>sched_getcpu()</code> 是唯一正确选择。</p>
 <p>想验证绑核效果，最小流程是这样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> _GNU_SOURCE</span>

@@ -236,7 +236,7 @@
 </table></div><p>MIB 是内容，SMI 是写 MIB 的语法规则，SNMP 是搬内容的车。三者分工清楚，缺 MIB 只能看裸数字，缺 SMI 写不了自己的 MIB，缺报文协议两头说不上话。</p>
 <h3 id="一段历史只看结论" tabindex="-1">一段历史，只看结论 <a class="header-anchor" href="#一段历史只看结论"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>SNMP 不是凭空设计的。1988 年它被定下来，前身是 SGMP（简单网关监视协议）。当时 TCP/IP 正在铺开，IAB 需要一个能立刻用的网络管理方案，OSI 那套 CMIP 太重、太慢、太贵。SNMP 被当作短期方案采纳，逻辑是「先能用」。</p>
-<p>结果短期方案活成了长期标准。设备厂商愿意实现它，因为它简单：UDP 承载、请求-响应、没有复杂的状态机。1992 年出了 SNMPv2，补了安全和功能；再往后是 SNMPv3，把认证和加密正经做了进去。今天我们见到的设备，v1、v2c、v3 三个版本经常同时开着。</p>
+<p>结果短期方案活成了长期标准。设备厂商愿意实现它，因为它简单：UDP 承载、请求-响应、没有复杂的状态机。1993 年出了 SNMPv2（RFC 1441–1452），补了 GETBULK、INFORM 等操作；带 party 安全的那版太复杂没推开来，真正普及的是 community-based 的 v2c（RFC 1901，安全仍和 v1 一样）。再往后是 1998 年的 SNMPv3（RFC 2271–2275），把认证和加密正经做了进去。今天我们见到的设备，v1、v2c、v3 三个版本经常同时开着。</p>
 <p>这个历史解释了 SNMP 所有让人别扭的地方：</p>
 <ul>
 <li>为什么用 UDP 不用 TCP：1988 年的取舍，省连接状态。代价是要自己做超时和重传。</li>
@@ -287,7 +287,7 @@
 <td style="text-align:left">装机开通、远程排障、批量升级</td>
 </tr>
 </tbody>
-</table></div><p>一句话记法：SNMP 盯着设备看，CWMP 伸手进设备改。要改，看《CWMP（TR-069）》那篇。</p>
+</table></div><p>分工记一句：SNMP 盯着设备看，CWMP 伸手进设备改。要改，看《CWMP（TR-069）》那篇。</p>
 <h2 id="二三个角色管理站代理mib" tabindex="-1">二、三个角色：管理站、代理、MIB <a class="header-anchor" href="#二三个角色管理站代理mib"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>SNMP 的通信模型是「管理站 / 代理」模型，加上一个双方共享的 MIB 作为接口契约。</p>
 <div class="table-wrap"><table><thead>
@@ -326,7 +326,7 @@
 <li>取版本号。跟本机支持的版本对不上，丢包。</li>
 <li>取团体名（v1/v2c）或走 USM 认证（v3）。校验不过，丢包，同时产生一个 authenticationFailure 陷阱。</li>
 <li>取出 PDU，按类型分派：GET 就查树、GETNEXT 就找后继、SET 就写值、GETBULK 就批量取。</li>
-<li>把结果编成响应报文，源地址填成请求的目的地址，发回管理站的 161。</li>
+<li>把结果编成响应报文，源地址填成请求的目的地址，发回请求的源端口。</li>
 </ol>
 <p>管理站收到响应，比对 request-id 和自己发出去的那条，确认是这条请求的答案，然后把值交给上层存库或展示。</p>
 <p>注意第 3 步那个细节：团体名校验失败会产生一个 Trap。这是 SNMP 里少见的「安全事件上报」机制，扫段工具打过来的时候，设备会往 162 端口吐一串 authenticationFailure。排查「谁在扫我」时这条很有用。</p>
@@ -349,7 +349,7 @@
 <tr>
 <td style="text-align:left">Response</td>
 <td style="text-align:left">代理 → 管理站</td>
-<td style="text-align:left">161</td>
+<td style="text-align:left">请求的源端口</td>
 <td style="text-align:left">UDP</td>
 </tr>
 <tr>
@@ -367,7 +367,7 @@
 <tr>
 <td style="text-align:left">Inform Response</td>
 <td style="text-align:left">管理站 → 代理</td>
-<td style="text-align:left">162</td>
+<td style="text-align:left">请求的源端口</td>
 <td style="text-align:left">UDP</td>
 </tr>
 </tbody>
@@ -463,7 +463,7 @@
 snmpwalk -v2c -c public 192.168.2.1 1.3.6.1.2.1.1
 </code></pre></div></code></pre>
 <h3 id="用路由表看-getnext-怎么走" tabindex="-1">用路由表看 GETNEXT 怎么走 <a class="header-anchor" href="#用路由表看-getnext-怎么走"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>素材里那个例子值得完整走一遍，因为它把「表遍历」讲透了。</p>
+<p>把素材里那个例子完整走一遍，就能看清「表遍历」是怎么回事。</p>
 <p>被管设备上有一张路由表：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -510,14 +510,15 @@ GetResponse (( ipRouteDest.10.0.0.99     = &quot;10.0.0.99&quot; ),
              ( ipRouteNextHop.10.0.0.99 = &quot;89.1.1.42&quot; ),
              ( ipRouteMetric1.10.0.0.99 = 5 ))
 </code></pre></div></code></pre>
-<p>第四步，管理站拿 <code>10.0.0.99</code> 再问一次。这一轮代理必须诚实回答：这张表已经走完了，下一个节点是 MIB 树里 <code>ipRouteTable</code> 整棵子树的后继——<code>netToMediaIndex</code>。返回的 OID 跳出了 <code>ipRouteTable</code> 的范围，管理站据此判定遍历结束。</p>
+<p>第四步，管理站拿 <code>10.0.0.99</code> 再问一次。这一轮代理必须诚实回答：这张表已经走完了，下一个节点是 MIB 树里 <code>ipRouteTable</code> 整棵子树的后继——<code>ipNetToMediaTable</code> 的第一个叶子 <code>ipNetToMediaIfIndex</code>（<code>1.3.6.1.2.1.4.22.1.1</code>）。返回的 OID 跳出了 <code>ipRouteTable</code> 的范围，管理站据此判定遍历结束。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>GetNextRequest ( ipRouteDest.10.0.0.99, ... )
 GetResponse (( netToMediaIndex = ... ))     ← 出界了，停止
 </code></pre></div></code></pre>
+<p>（示意里的 <code>netToMediaIndex</code> 是笔误，MIB-II 里对应的是 <code>ipNetToMediaIfIndex</code>。）</p>
 <p>代理这一侧的硬要求是：<strong>必须能确定下一个管理变量名，保证每个变量被取到、且只被取到一次</strong>。听起来不难，实际有坑——表在遍历过程中变了（有进程在插路由），「下一个」就会跳过一个节点或重复一个节点。所以严格遍历要配 <code>snmpwalk</code> 之外的稳健策略，比如取完再校验行数、或者用 GETBULK 减小时窗。</p>
-<p>标量（不成表的对象）走 GETNEXT 时，它的「下一个」是 MIB 树里的下一个节点。所以从 <code>1.3.6.1.2.1.1</code> 开始 walk，你会依次拿到 <code>sysDescr.0</code>、<code>sysObjectID.0</code>、<code>sysUpTime.0</code>、<code>sysContact.0</code>、<code>sysName.0</code>、<code>sysLocation.0</code>、<code>sysServices.0</code>，然后跳到 <code>1.3.6.1.2.1.2</code>（interfaces）。这个顺序就是 MIB 文件的定义顺序，反过来讲，MIB 文件的书写顺序决定了遍历顺序。</p>
+<p>标量（不成表的对象）走 GETNEXT 时，它的「下一个」是 MIB 树里的下一个节点。所以从 <code>1.3.6.1.2.1.1</code> 开始 walk，你会依次拿到 <code>sysDescr.0</code>、<code>sysObjectID.0</code>、<code>sysUpTime.0</code>、<code>sysContact.0</code>、<code>sysName.0</code>、<code>sysLocation.0</code>、<code>sysServices.0</code>，然后跳到 <code>1.3.6.1.2.1.2</code>（interfaces）。（支持 SNMPv2-MIB 的设备在 <code>sysServices.0</code> 后面还会多出 <code>sysORLastChange.0</code> 和 <code>sysORTable</code> 的实例。）这个顺序就是 MIB 文件的定义顺序，反过来讲，MIB 文件的书写顺序决定了遍历顺序。</p>
 <h3 id="getbulkv2c-的批量读" tabindex="-1">GETBULK：v2c 的批量读 <a class="header-anchor" href="#getbulkv2c-的批量读"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>GETNEXT 效率低在哪，算一下就清楚。一张 48 口的接口表，要取 8 个字段，等于 384 个实例。一次 GETNEXT 拿一个实例，就得 384 个请求-响应来回。每个来回哪怕 5ms，也是接近 2 秒。设备 CPU 还得处理 384 次解码、校验、查树。</p>
+<p>GETNEXT 效率低在哪，算一下就清楚。一张 48 口的接口表，要取 8 个字段，等于 384 个实例。一次 GETNEXT 每个 varbind 只取一个后继：单变量轮询要 384 个请求-响应来回，把 8 列放进同一个请求也要 48 轮、每轮每列只前进一个实例。每个来回哪怕 5ms，384 个就是接近 2 秒；设备 CPU 还得反复解码、校验、查树。</p>
 <p><code>GETBULK</code> 把这件事压成一次往返。它在 PDU 里带两个参数：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -623,7 +624,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 </tbody>
 </table></div><p>抓包时区分这两个很快：TRAP 是单条报文，没有下文；INFORM 后面跟一条从管理站发回的 Response。</p>
 <h3 id="pdu-类型码速查" tabindex="-1">PDU 类型码速查 <a class="header-anchor" href="#pdu-类型码速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>报文里的 PDU 类型是一个整数，值得记住几个：</p>
+<p>报文里的 PDU 类型是一个整数，常用的几个：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">类型码</th>
@@ -717,7 +718,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 <tr>
 <td style="text-align:left">version</td>
 <td style="text-align:left">INTEGER</td>
-<td style="text-align:left">版本号减 1。SNMPv1 写 0，SNMPv2c 写 1，SNMPv3 写 3</td>
+<td style="text-align:left">协议定义的版本值：SNMPv1 写 0、SNMPv2c 写 1、SNMPv3 写 3（2 留给 SNMPv2u），不是简单减 1</td>
 </tr>
 <tr>
 <td style="text-align:left">community</td>
@@ -730,7 +731,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 <td style="text-align:left">决定后面跟哪套 PDU 字段</td>
 </tr>
 </tbody>
-</table></div><p>版本字段「减 1」这个细节容易记错。v1 的版本字段是 <code>0</code>，不是 <code>1</code>。v2c 是 <code>1</code>（因为 v2 是 1），v3 是 <code>3</code>。抓包时看到 <code>version: 0</code> 就是 v1，<code>version: 1</code> 是 v2c，<code>version: 3</code> 是 v3。</p>
+</table></div><p>版本字段的取值容易记错：v1 是 <code>0</code>，不是 <code>1</code>；v2c 是 <code>1</code>；v3 直接是 <code>3</code>（2 留给了 SNMPv2u，不是「v3 减 1」）。抓包时看到 <code>version: 0</code> 就是 v1，<code>version: 1</code> 是 v2c，<code>version: 3</code> 是 v3。</p>
 <p>团体名就是明文口令。出厂默认最常见的是 <code>public</code>（只读）和 <code>private</code>（可写）。抓包能直接看到 ASCII 的 <code>public</code>——安全性的问题就在这儿，后面 v1/v2c 那章细讲。</p>
 <h3 id="getsetresponsegetnextgetbulk-首部" tabindex="-1">GET/SET/Response/GETNEXT/GETBULK 首部 <a class="header-anchor" href="#getsetresponsegetnextgetbulk-首部"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -762,7 +763,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 <td style="text-align:left">变量名-值对列表</td>
 </tr>
 </tbody>
-</table></div><p><code>request-id</code> 的作用值得单独说。管理站可以同时向许多代理发 GET，报文都走 UDP，先发的会后到。响应回来时，管理站靠 <code>request-id</code> 认出这是哪一条请求的答案。自己实现的采集器如果 <code>request-id</code> 复用了、或者不校验，就会把 A 接口的流量记到 B 接口上——这种错非常难查，因为数值都对，就是配错了行。</p>
+</table></div><p><code>request-id</code> 单独说一下。管理站可以同时向许多代理发 GET，报文都走 UDP，先发的会后到。响应回来时，管理站靠 <code>request-id</code> 认出这是哪一条请求的答案。自己实现的采集器如果 <code>request-id</code> 复用了、或者不校验，就会把 A 接口的流量记到 B 接口上——这种错非常难查，因为数值都对，就是配错了行。</p>
 <h3 id="error-status-差错状态" tabindex="-1">error-status 差错状态 <a class="header-anchor" href="#error-status-差错状态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>v1 定了 6 个值，从 0 到 5：</p>
 <div class="table-wrap"><table><thead>
@@ -922,7 +923,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 </tbody>
 </table></div><p>GET 的值填 null 这一点，看抓包时会觉得奇怪：明明只关心名字，为什么还要带个空值字段？因为 BER 的 SEQUENCE 结构要求每个 varbind 都是完整的两元组，不能省。这也是 SNMP 报文偏大的原因之一。</p>
 <h3 id="管理变量的表示x.y" tabindex="-1">管理变量的表示：x.y <a class="header-anchor" href="#管理变量的表示x.y"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>这一节是全文最该反复看的地方，因为它决定了你写的 OID 对不对。</p>
+<p>这一节决定了你写的 OID 对不对，可以多看两遍。</p>
 <p>管理变量的表示形式是 <code>x.y</code>：</p>
 <ul>
 <li><code>x</code> 是管理对象的 object identifier（对象本身的编号）</li>
@@ -984,7 +985,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 <td style="text-align:left">PDU 类型的 tag</td>
 </tr>
 </tbody>
-</table></div><p>OID 的编码有个特点：前两个节点（<code>1.3</code>）被压进一个字节（<code>1*40+3 = 43 = 0x2B</code>），后面每个节点用 base-128 变长编码。所以 <code>1.3.6.1.2.1.1.5.0</code> 在报文里的字节是 <code>2B 06 01 02 01 01 05 00</code>。手工核对报文时，这条能帮你快速定位 OID 在哪。</p>
+</table></div><p>OID 的编码有个特点：前两个节点（<code>1.3</code>）被压进一个字节（<code>1*40+3 = 43 = 0x2B</code>），后面每个节点用 base-128 变长编码。所以 <code>1.3.6.1.2.1.1.5.0</code> 的 OID 值部分是 <code>2B 06 01 02 01 01 05 00</code>，前面加上 tag <code>06</code> 和长度 <code>08</code> 才是完整的 TLV。手工核对报文时，这条能帮你快速定位 OID 在哪。</p>
 <h2 id="五mib管理信息库" tabindex="-1">五、MIB：管理信息库 <a class="header-anchor" href="#五mib管理信息库"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>MIB 是这本字典本身。不是数据，是数据的目录。</p>
 <p>被管理的每一样资源都是一个对象：一个接口、一行路由、一个风扇转速、一块磁盘的剩余空间。MIB 是这些对象的集合，给每个对象定义四件事：</p>
@@ -1062,7 +1063,7 @@ snmpbulkwalk -v2c -c public -Cr 10 192.168.2.1 1.3.6.1.2.1.2.2.1
 <p>这条机制解释了一个常见现象：<strong>厂商的私有指标都在这棵子树下</strong>。设备的 CPU 利用率、内存占用、温度、电源状态，标准 MIB-II 里没有，各家都在自己的 <code>1.3.6.1.4.1.&lt;厂商号&gt;</code> 下面定义。所以采一台设备的 CPU，你得先知道它是哪家的，用对应的私有 MIB。</p>
 <p><code>sysObjectID</code>（<code>1.3.6.1.2.1.1.2.0</code>）返回的就是厂商私有子树的某个 OID，用它反查设备型号是最稳的做法——比匹配 <code>sysDescr</code> 字符串可靠得多，因为 <code>sysDescr</code> 是可以随便改的字符串，<code>sysObjectID</code> 是编号。</p>
 <h3 id="mib-文件长什么样" tabindex="-1">MIB 文件长什么样 <a class="header-anchor" href="#mib-文件长什么样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>MIB 文件本身是一段 ASN.1 定义，语法由 SMI（管理信息结构）规定。SMIv1 来自 RFC 1155 和 RFC 2578，SMIv2 做了扩充。</p>
+<p>MIB 文件本身是一段 ASN.1 定义，语法由 SMI（管理信息结构）规定。SMIv1 来自 RFC 1155（配 RFC 1212、1215 的约定），SMIv2 由 RFC 2578 等做了扩充。</p>
 <p>看一个真实 MIB 文件的头部：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>-- PowerNet-MIB {iso org(3) dod(6) internet(1) private(4) enterprises(1) apc(318)}
 
@@ -1109,7 +1110,7 @@ END
 <td style="text-align:left">模块结束</td>
 </tr>
 </tbody>
-</table></div><p>花括号这种写法值得单独说。<code>{ enterprises 318 }</code> 的意思是「在 enterprises 下面挂一个编号 318 的结点」。<code>{ apc 1 }</code> 就是「在 apc 下面挂 1」。一层套一层，整棵树就是这么长出来的。所以你在 MIB 文件里看到的每一个 <code>::= { X Y }</code>，都是在给树添一个结点。</p>
+</table></div><p>花括号这种写法单独说一下。<code>{ enterprises 318 }</code> 的意思是「在 enterprises 下面挂一个编号 318 的结点」。<code>{ apc 1 }</code> 就是「在 apc 下面挂 1」。一层套一层，整棵树就是这么长出来的。所以你在 MIB 文件里看到的每一个 <code>::= { X Y }</code>，都是在给树添一个结点。</p>
 <h3 id="object-type对象类型的完整描述" tabindex="-1">OBJECT-TYPE：对象类型的完整描述 <a class="header-anchor" href="#object-type对象类型的完整描述"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>结点只给了编号和名字，具体是标量还是表、什么类型、能不能写，靠 <code>OBJECT-TYPE</code> 宏。看素材里那个 UPS 状态的例子：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>upsBasicOutputStatus OBJECT-TYPE
@@ -1484,7 +1485,7 @@ IF-MIB::ifOperStatus.3
       1.3.6.1.2.1.31.1.1.1.10   ifHCOutOctets
 </code></pre></div></code></pre>
 <p>对每一列做一次 walk，拿到一串「同索引的实例」，再按索引拼成行。这是采集表数据的通用套路：<strong>按列遍历，再按索引 join</strong>。不要指望一次 GET 拿一整行——SNMP 没有「按行读」这种操作。</p>
-<p>代价也在这：5 列就是 5 次遍历。48 口的交换机，用 GETNEXT 是 240 个来回；用 GETBULK（<code>max-repetitions=25</code>）压到 10 来个。这是 GETBULK 存在的实际意义。</p>
+<p>代价也在这：5 列就是 5 次遍历。48 口的交换机共 240 个实例：单 varbind 的 GETNEXT 要 240 个来回；同一次 GETBULK（<code>max-repetitions=25</code>）只取一列的话约 10 个来回，5 列一起放进一个 PDU 则 2 个来回就够。这是 GETBULK 存在的实际意义。</p>
 <h2 id="八snmpv1-与-v2c" tabindex="-1">八、SNMPv1 与 v2c <a class="header-anchor" href="#八snmpv1-与-v2c"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="v1最小可用的网络管理" tabindex="-1">v1：最小可用的网络管理 <a class="header-anchor" href="#v1最小可用的网络管理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>SNMPv1 是 SNMP 的最初版本，提供最小限度的网络管理功能。它的 SMI 和 MIB 都比较简单，同时存在较多安全缺陷。</p>
@@ -1577,7 +1578,7 @@ IF-MIB::ifOperStatus.3
 </tr>
 <tr>
 <td style="text-align:left">更多数据类型</td>
-<td style="text-align:left">支持 <code>Counter32</code>、<code>Counter64</code>、<code>Gauge32</code>、<code>UInteger32</code>、<code>Opaque</code> 等</td>
+<td style="text-align:left">新增 <code>Counter64</code>、<code>UInteger32</code>；<code>Counter</code>/<code>Gauge</code> 更名为 <code>Counter32</code>/<code>Gauge32</code>（SMIv1 已有）</td>
 </tr>
 <tr>
 <td style="text-align:left">更细的错误码</td>
@@ -1633,7 +1634,7 @@ v2c Trap PDU（tag A7）：
       ... 业务变量 ...                  ← 后面才是业务数据
 </code></pre></div></code></pre>
 <p>v2 的 Trap 变成「一个带两个特殊 varbind 的通用 PDU」，好处是格式统一了——解析 GET 响应的代码稍作修改就能解析 Trap。代价是告警类型不再是一个整数，而是一个 OID，你得先用 MIB 把这个 OID 翻译成告警名。</p>
-<p><code>snmpTrapOID</code> 取值举例，接口 down 的告警是 <code>1.3.6.1.6.3.1.1.5.3</code>（<code>linkDown</code>），v1 里对应的是 <code>generic-trap = 3</code>。同一件事，两种表达。</p>
+<p><code>snmpTrapOID</code> 取值举例，接口 down 的告警是 <code>1.3.6.1.6.3.1.1.5.3</code>（<code>linkDown</code>），v1 里对应的是 <code>generic-trap = 2</code>。同一件事，两种表达。</p>
 <h3 id="v2c-的安全状况" tabindex="-1">v2c 的安全状况 <a class="header-anchor" href="#v2c-的安全状况"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>和 v1 完全一样：团体名明文，没有认证，没有加密。功能变强了，安全原地踏步。</p>
 <p>这一点在实际运维里经常被搞混。有人看到设备配了 v2c，就以为比 v1 安全。不是。v2c 相对 v1 的全部改进都在<strong>功能和效率</strong>上，安全上零进步。要安全只能上 v3。</p>
@@ -1792,6 +1793,7 @@ view      monitor       excluded  1.3.6.1.2.1.1.6     # sysLocation
 group     monitorGroup  usm  monitor  authPriv  read  monitor
 createUser monitor  SHA  &quot;auth-pass-here&quot;  AES  &quot;priv-pass-here&quot;
 </code></pre></div></code></pre>
+<p>（这段是示意：<code>snmpd.conf</code> 里 <code>group</code> 行只写到用户名，读写权限要另起一行 <code>access monitorGroup &quot;&quot; usm authPriv exact monitor none none</code>。）</p>
 <p>配置完，监控账号连 <code>sysContact</code> 和 <code>sysLocation</code> 都读不到，写更别想。</p>
 <h3 id="v3-的消息格式" tabindex="-1">v3 的消息格式 <a class="header-anchor" href="#v3-的消息格式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>v3 的报文头和 v1/v2c 完全是两套，它是「三段式」：消息头 + 安全参数 + 数据。</p>
@@ -1861,7 +1863,7 @@ createUser monitor  SHA  &quot;auth-pass-here&quot;  AES  &quot;priv-pass-here&q
 </tr>
 <tr>
 <td style="text-align:left">authenticationParameters</td>
-<td style="text-align:left">认证参数，认证运算所需密钥。未启用认证则为空</td>
+<td style="text-align:left">认证参数，即报文的 HMAC 摘要（密钥不随报文发送）。未启用认证则为空</td>
 </tr>
 <tr>
 <td style="text-align:left">privacyParameters</td>
@@ -2100,7 +2102,7 @@ snmp-server user monitor monitorGroup v3 auth sha &quot;&lt;auth&gt;&quot; priv 
 <td style="text-align:left">引擎发现阶段就断了，先确认设备开了 v3</td>
 </tr>
 </tbody>
-</table></div><p>有个细节值得记住：团体名错的时候设备是<strong>静默丢弃</strong>，不回任何错误。所以你看到的是超时，不是「认证失败」。这个设计让排查变难——超时既是网络不通的样子，也是团体名错的样子，只能靠抓包区分：包到了设备、没回包，就是团体名的问题。</p>
+</table></div><p>有个细节：团体名错的时候设备是<strong>静默丢弃</strong>，不回任何错误。所以你看到的是超时，不是「认证失败」。这个设计让排查变难——超时既是网络不通的样子，也是团体名错的样子，只能靠抓包区分：包到了设备、没回包，就是团体名的问题。</p>
 <h3 id="轮询与告警的配合" tabindex="-1">轮询与告警的配合 <a class="header-anchor" href="#轮询与告警的配合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>SNMP 的两种取数方式要配合用。</p>
 <div class="table-wrap"><table><thead>

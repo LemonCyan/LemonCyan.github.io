@@ -257,7 +257,7 @@ Device &lt;-----------&gt; IOMMU(可选) &lt;-----------&gt; Memory
     <span class="hljs-type">atomic_t</span> _count;            <span class="hljs-comment">/* 引用计数，0 表示可以回收 */</span>
 };
 </code></pre></div></code></pre>
-<p>4.4 里引用计数是 <code>atomic_t _count</code>，4.18 之后换成 <code>atomic_t _refcount</code>，别照抄到新树。</p>
+<p>4.4 里引用计数是 <code>atomic_t _count</code>，4.7 之后换成 <code>atomic_t _refcount</code>，别照抄到新树。</p>
 <p>页框要编号才管得动，这个号是 PFN（page frame number）。算法很直接：物理内存从 0 地址开始时，PFN 0 就是物理地址 0 那一页；物理内存从 x 地址开始时，第一个页框号是 <code>x &gt;&gt; PAGE_SHIFT</code>。顺带把物理地址空间和物理内存的区别钉死：物理地址空间从 0 开始到体系结构支持的最大值为止（ARM 32 位是 4G，ARM64 支持 48 bit 就是 256T），这么大的空间不是都给内存，I/O 也占一部分，内存只占其中一段有限区间。所以物理地址空间有空洞，物理内存没有。</p>
 <p><code>struct page</code> 和 PFN 之间靠 <code>page_to_pfn</code> / <code>pfn_to_page</code> 两个宏换算。这俩宏的实现就是内存模型的全部秘密——三种 memory model 的区别，说到底就是这两个宏怎么写，具体实现放第六到第八章。</p>
 <p>先拆一个源材料里的混讲：<code>struct page</code>、<code>mem_map[]</code>、<code>get_free_page</code> 是物理页这一层；<code>brk</code>、<code>malloc</code> 是用户进程虚拟地址空间这一层。两者不在一个层面。<code>malloc</code> 在用户态堆上切字节，堆不够了调 <code>brk</code> 扩大，<code>brk</code> 按页大小的倍数调整进程堆边界。内核这边 <code>__get_free_pages</code> 直接要物理页，粒度是页不是字节。把 <code>malloc</code> 和 <code>get_free_page</code> 摆一张表里比「谁更灵活」是错的，它们解决两个层的问题，中间还隔着页表、VMA 和缺页异常。物理页怎么落到进程 VA 上，看 <a href="/B.%E5%86%85%E6%A0%B8/03-%E5%86%85%E5%AD%98%E7%AE%A1%E7%90%86/%E5%9C%B0%E5%9D%80%E7%A9%BA%E9%97%B4%E4%B8%8E%E5%9C%B0%E5%9D%80%E7%BF%BB%E8%AF%91/" class="wikilink">地址空间与地址翻译</a>。</p>
@@ -346,7 +346,7 @@ Device &lt;-----------&gt; IOMMU(可选) &lt;-----------&gt; Memory
     __MAX_NR_ZONES
 };
 </code></pre></div></code></pre>
-<p>枚举顺序有意义：越靠前地址越低，分配时的 fallback 也按这个顺序由低到高找。<code>ZONE_MOVABLE</code> 和 <code>ZONE_DEVICE</code> 排最后，因为它们不是「更低的地址」，是两种特殊切分。</p>
+<p>枚举顺序有意义：越靠前地址越低，分配时的 fallback 也按这个顺序由低到高找。<code>ZONE_MOVABLE</code> 和 <code>ZONE_DEVICE</code> 排在末尾，因为它们不是「更低的地址」，是两种特殊切分。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>zone</th>
@@ -439,7 +439,7 @@ Device &lt;-----------&gt; IOMMU(可选) &lt;-----------&gt; Memory
 <p>另一个细节：<code>mem_map</code> 这块数组本身占的内存，位于直接映射（directly mapped）区间。内核虚拟地址和物理地址只差一个固定偏移，页表在初始化时就建好了，不需要为 <code>struct page</code> 数组再建页表。这个性质在第八章会变成一个重要差异点——<code>SPARSEMEM_VMEMMAP</code> 恰恰放弃了它。</p>
 <p>FLAT 的局限很明确：物理内存有空洞就管不了。空洞来自 I/O 空间占位，或者内存热插拔留下的缺口。一旦有洞，<code>mem_map</code> 数组就得为洞里的 PFN 也留位置，白烧内存；洞多的时候烧得离谱。这就是 Discontiguous 和 Sparse 要解决的问题。</p>
 <h2 id="七三种内存模型discontiguous" tabindex="-1">七、三种内存模型：Discontiguous <a class="header-anchor" href="#七三种内存模型discontiguous"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>物理地址空间有空洞时 FLAT 顶不住。Discontiguous 的思路是：把物理内存按 node 切开，每个 node 内部是连续的一大块，node 之间允许有洞。node 内部仍按 FLAT 那套管，所以它本质上是 FLAT 的多 node 版本。</p>
+<p>物理地址空间有空洞时 FLAT 顶不住。Discontiguous 的思路是：把物理内存按 node 切开，每个 node 内部是连续的一大块，node 之间允许有洞。node 内部仍按 FLAT 那套管，所以它其实是 FLAT 的多 node 版本。</p>
 <p>这种模型下 <code>struct pglist_data</code> 有多个，每个 node 自己维护一个 <code>struct page</code> 数组，挂在 <code>node_mem_map</code> 成员上——地位等同于 FLAT 里的 <code>mem_map</code>。PFN 换算不再是减法，得先找 node：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> __pfn_to_page(pfn)                      \
 ({  unsigned long __pfn = (pfn);                \
@@ -600,7 +600,7 @@ Device &lt;-----------&gt; IOMMU(可选) &lt;-----------&gt; Memory
 <p>往上一层再包一次，屏蔽差异：<code>page_to_pfn</code> 就是 <code>__page_to_pfn</code>，<code>pfn_to_page</code> 就是 <code>__pfn_to_page</code>。</p>
 <p><code>pfn_valid()</code> 值得单独说。它判断一个 PFN 是否对应真实存在的内存，三种模型下实现完全不同：FLAT 下是范围判断（<code>pfn &gt;= min_low_pfn &amp;&amp; pfn &lt; max_low_pfn</code>）；Discontiguous 下要逐 node 查；Sparse 下要先看 section 在不在、再看 section 是否 online。分配器、<code>virt_to_page</code>、热插拔、内存错误处理都要调它，是选内存模型时最该先确认的接口。</p>
 <p>ARM64 只支持 <code>CONFIG_SPARSEMEM</code> 加 <code>CONFIG_SPARSEMEM_VMEMMAP</code>，<code>CONFIG_FLATMEM</code> 和 <code>CONFIG_DISCONTIGMEM</code> 都不提供。原因直白：ARM64 的物理内存布局由固件给，段与段之间常有洞，还支持热插拔，前两种的要求都满足不了。x86_64 同样走 <code>CONFIG_SPARSEMEM_VMEMMAP</code>。32 位 ARM 和早期 x86 才会用 <code>CONFIG_FLATMEM</code>。</p>
-<p><code>CONFIG_DISCONTIGMEM</code> 在 5.1 内核周期被移除（具体 commit hash 未验证），剩余用户全部转向 <code>SPARSEMEM</code>。你读 4.x 的代码会看到它，读 5.1 以后看不到，别以为是漏了。</p>
+<p><code>CONFIG_DISCONTIGMEM</code> 在 5.14 内核周期被移除（commit bb1c50d3967f），剩余用户全部转向 <code>SPARSEMEM</code>。你读 4.x 的代码会看到它，读 5.14 以后看不到，别以为是漏了。</p>
 <h2 id="十伙伴系统为什么必须是-2-的幂" tabindex="-1">十、伙伴系统：为什么必须是 2 的幂 <a class="header-anchor" href="#十伙伴系统为什么必须是-2-的幂"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>物理页从 <code>memblock</code> 交给伙伴系统之后，分配的最小单位就是一页。但内核从来不按页一页页分，它按 2 的幂分：1、2、4、8……直到 1024 页。</p>
 <p>为什么非要 2 的幂？因为回收时要能合并。分配器把相邻的两个同样大小的空闲块合成一个大块，这个过程反复递归，才能把零散页重新拼成大块。要求「两个块能从地址上判断出是兄弟」——第 n 块和第 n+1 块是 buddy——唯一干净的判据是块大小对齐到 2 的幂次。任何非 2 的幂尺寸，兄弟关系都要靠额外元数据，合并逻辑立刻变复杂。</p>
@@ -839,7 +839,7 @@ done_merging:
 </code></pre></div></code></pre>
 <p><code>free_pages</code> 是 zone 总空闲页，<code>requested</code> 是这次要的页数，<code>free_blocks_total</code> 是各 order 上空闲块的总数。<code>free_pages / requested</code> 表示「按页数算够不够」，<code>free_blocks_total</code> 越大说明块越碎，两项一除，碎得越厉害指数越接近 1000。</p>
 <p>搬迁只在一个 zone 内部进行，不跨 zone。方向有讲究：把 zone 低地址的页尽量往 zone 末端挪，让空闲块在低地址端聚成大块。申请新位置由 <code>compaction_alloc</code> 负责，它从 zone 末尾往前找空闲页。</p>
-<p>搬迁分同步和异步。内存申请失败后第一次 compact 走异步，后面 reclaim 之后再试的那次走同步。同步只搬当前没被使用的页，遇到正在用的就跳过；异步会遍历并等所有 <code>MOVABLE</code> 页用完之后再搬。异步搬得干净，但会卡住分配路径；同步快，但搬不动的页就跳过了。</p>
+<p>搬迁分同步和异步。内存申请失败后第一次 compact 走异步，后面 reclaim 之后再试的那次走同步。异步只搬当前没被使用的页，遇到正在用的就跳过；同步会遍历并等所有 <code>MOVABLE</code> 页用完之后再搬。同步搬得干净，但会卡住分配路径；异步快，但搬不动的页就跳过了。</p>
 <p>搬一页不是拷内存就完了，页表项得跟着改。这套映射信息从哪来？从 <code>page-&gt;mapping</code> 出发，靠 rmap 找到所有映射了这页的页表项，逐个改写。匿名页挂在 <code>anon_vma</code> 上，文件页挂在 <code>address_space</code> 的 <code>i_mmap</code> 上。这套机制是 <a href="/B.%E5%86%85%E6%A0%B8/03-%E5%86%85%E5%AD%98%E7%AE%A1%E7%90%86/%E9%A1%B5%E9%9D%A2%E5%9B%9E%E6%94%B6%E4%B8%8E%E9%80%86%E5%90%91%E6%98%A0%E5%B0%84/" class="wikilink">页面回收与逆向映射</a> 的主体，compaction 只是它的一个使用者。反向映射要是坏了，compaction 会把页搬到新地址，页表还指着老地址，进程下次访问就崩。</p>
 <h2 id="十五碎片防治之二按可移动性组织页migrate-type" tabindex="-1">十五、碎片防治之二：按可移动性组织页（migrate type） <a class="header-anchor" href="#十五碎片防治之二按可移动性组织页migrate-type"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按可移动性，物理页分三类：</p>
@@ -867,7 +867,7 @@ done_merging:
 <td>用户空间内存：匿名页、page cache</td>
 </tr>
 </tbody>
-</table></div><p>4.x 之后还多两个：<code>MIGRATE_CMA</code>（<code>CONFIG_CMA</code>，CMA 预留区专用）、<code>MIGRATE_ISOLATE</code>（<code>CONFIG_MEMORY_ISOLATION</code>，热拔插时临时隔离），再加 <code>MIGRATE_RESERVE</code>（预留区）。新版本还加了 <code>MIGRATE_HIGHATOMIC</code>（给原子分配留的高阶块，4.13 之后），<code>MIGRATE_TYPES</code> 总数随版本变，别写死。</p>
+</table></div><p>4.x 之后还多两个：<code>MIGRATE_CMA</code>（<code>CONFIG_CMA</code>，CMA 预留区专用）、<code>MIGRATE_ISOLATE</code>（<code>CONFIG_MEMORY_ISOLATION</code>，热拔插时临时隔离），再加 <code>MIGRATE_RESERVE</code>（预留区）。新版本还加了 <code>MIGRATE_HIGHATOMIC</code>（给原子分配留的高阶块，4.4 之后），<code>MIGRATE_TYPES</code> 总数随版本变，别写死。</p>
 <p>思路直白：申请时按可移动性先在对应类型的空闲页里找，尽量让同类页聚集。聚集之后，可挪的那一片就真能挪，compaction 有活干。数据结构的体现就是 <code>free_list</code> 从一条变成 <code>MIGRATE_TYPES</code> 条（结构见第十一章）。</p>
 <p>指定类型里找不到货怎么办？从备用类型挪用。挪用之后这块页归到新类型链表里，内核管这个动作叫「盗用」。备用类型的优先级是张静态表：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> fallbacks[MIGRATE_TYPES][<span class="hljs-number">4</span>] = {
@@ -1186,7 +1186,7 @@ grep mapdrv /proc/devices                               <span class="hljs-commen
 ./maptest /dev/mapfile                                  <span class="hljs-comment"># 验证映射</span>
 </code></pre></div></code></pre>
 <p><code>maptest</code> 读到的内容应该就是驱动在 vmalloc 空间里写的那串字符。读到就说明用户页表成功指向了那段散落的物理页。</p>
-<p>老例子的坑得指出来：<code>get_free_page(0)</code> 早没了（见附）；<code>remap_page_range</code> 在 2.6.11 之后被 <code>remap_pfn_range</code> 取代；<code>nopage</code> 在 4.6 之后统一成 <code>fault</code>（传 <code>vm_fault</code> 结构）；设备号别写死 254，按 <code>grep mapdrv /proc/devices</code> 的输出填；<code>vmalloc</code> 区的地址过 <code>virt_to_phys()</code> 是错的，得走 <code>vmalloc_to_page()</code> 再 <code>page_to_phys()</code>。</p>
+<p>老例子的坑得指出来：<code>get_free_page(0)</code> 早没了（见第十九节）；<code>remap_page_range</code> 在 2.6.11 之后被 <code>remap_pfn_range</code> 取代；<code>nopage</code> 在 4.6 之后统一成 <code>fault</code>（传 <code>vm_fault</code> 结构）；设备号别写死 254，按 <code>grep mapdrv /proc/devices</code> 的输出填；<code>vmalloc</code> 区的地址过 <code>virt_to_phys()</code> 是错的，得走 <code>vmalloc_to_page()</code> 再 <code>page_to_phys()</code>。</p>
 <h2 id="十九易错点速查" tabindex="-1">十九、易错点速查 <a class="header-anchor" href="#十九易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排，都是从上面内容里直接推出来的。</p>
 <p><strong>PFN 不是物理地址右移。</strong> 只有物理内存从 0 开始时 PFN 才等于 <code>pa &gt;&gt; PAGE_SHIFT</code>。内存从 <code>PHYS_OFFSET</code> 开始的话，第一个页框号是 <code>PHYS_OFFSET &gt;&gt; PAGE_SHIFT</code>，FLAT 下靠 <code>ARCH_PFN_OFFSET</code> 补差。ARM64 的 <code>memstart_addr</code> 起决定作用。</p>

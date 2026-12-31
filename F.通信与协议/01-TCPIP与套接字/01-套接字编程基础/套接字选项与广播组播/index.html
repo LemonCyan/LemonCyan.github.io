@@ -534,7 +534,7 @@ bind: Address already in use
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>两边都设了选项才通过，去掉任意一个，第二次 <code>bind</code> 就失败。第四个地址里的 <code>128.160.1.230</code> 要换成你自己机器上真有的地址，否则会得到 <code>EADDRNOTAVAIL</code>。</p>
+<p>两边都设了选项才通过，去掉任意一个，第二次 <code>bind</code> 就失败。代码里 <code>128.160.1.230</code> 要换成你自己机器上真有的地址，否则会得到 <code>EADDRNOTAVAIL</code>。</p>
 <p>第四种情况只用于 UDP 组播，跟 TCP 关系不大，素材作者也没写测试程序。第八章会把它讲透。</p>
 <p>这套程序在 Linux 下编译通过，其他 UNIX 平台也能跑。</p>
 <h3 id="慎用的一面" tabindex="-1">慎用的一面 <a class="header-anchor" href="#慎用的一面"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -584,7 +584,7 @@ bind: Address already in use
 <td>与 <code>SO_REUSEADDR</code> 等效</td>
 </tr>
 </tbody>
-</table></div><p><code>SO_REUSEPORT</code> 的语义，UNPv1 里的原话意思是：它允许完全重复的捆绑，但仅当所有想绑相同 IP 和端口的套接字都指定了这个选项才行。一个设一个不设，后者失败。另外，如果被绑的 IP 是一个组播地址，那两个选项等效。</p>
+</table></div><p><code>SO_REUSEPORT</code> 的语义，UNPv1 里的原话意思是：它允许完全重复的捆绑，但仅当所有想绑相同 IP 和端口的套接字都指定了这个选项才行。一个设一个不设，后者失败。如果被绑的 IP 是一个组播地址，那两个选项等效。</p>
 <p>Linux 上 <code>SO_REUSEPORT</code> 还有一条额外要求：参与复用的 socket 必须属于同一个 euid，不满足就 <code>EACCES</code>。这条写在 <code>man 7 socket</code> 里，不是各家实现都一致，跨平台时先查文档。</p>
 <p>多 worker 的写法就是个模板：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* reuseport.c —— 多个进程同时监听 10013 */</span>
@@ -861,11 +861,11 @@ bind(fd, (<span class="hljs-keyword">struct</span> sockaddr *)&amp;addr, <span c
 <tbody>
 <tr>
 <td><code>224.0.0.0/24</code></td>
-<td>链路本地，TTL 必须是 1，路由器不转发（<code>224.0.0.1</code> 是本子网所有主机）</td>
+<td>链路本地，TTL 必须是 1，路由器不转发（<code>224.0.0.1</code> 是本子网所有主机，mDNS 用 <code>224.0.0.251</code>）</td>
 </tr>
 <tr>
 <td><code>224.0.1.0</code> 起</td>
-<td>一些公开的协议用途，比如 mDNS 用 <code>224.0.0.251</code></td>
+<td>一些公开的协议用途，比如 NTP 用 <code>224.0.1.1</code></td>
 </tr>
 <tr>
 <td><code>239.0.0.0/8</code></td>
@@ -921,8 +921,8 @@ bind(fd, (<span class="hljs-keyword">struct</span> sockaddr *)&amp;addr, <span c
 # route add default gw 192.168.40.1 dev eth0
 </code></pre></div></code></pre>
 <p><code>224.0.0.0</code> 配掩码 <code>240.0.0.0</code> 就是 <code>224.0.0.0/4</code>，一条路由覆盖整个组播段。内核发组播跟发单播一样要查路由表，查不到就报不可达。</p>
-<p><strong>坑二：<code>setsockopt: No such device</code>。</strong> 这条报错跟网卡无关，问题在组播 IP 本身：送进内核的那个 32 位网络地址开头不是 <code>1110</code>，内核的合法性检查通不过，找不到对应的组播设备，就回一个 <code>ENODEV</code>。</p>
-<p>原因九成是字节序。把 <code>&quot;239.1.2.3&quot;</code> 当整数直接赋给 <code>sin_addr.s_addr</code>，得到的是主机字节序的数字，内核按网络字节序解释，前四位自然对不上。两种正确写法：</p>
+<p><strong>坑二：<code>setsockopt: Invalid argument</code>。</strong> 这条报错是 <code>EINVAL</code>，问题在组播 IP 本身：送进内核的那个 32 位网络地址开头不是 <code>1110</code>，<code>ipv4_is_multicast()</code> 检查通不过。如果报的是 <code>No such device</code>，那是 <code>imr_interface</code> 指定的网卡不存在，不是组地址的问题。</p>
+<p>原因九成是字节序。用 <code>inet_network()</code> 拿到主机字节序的数字后直接赋给 <code>sin_addr.s_addr</code>，没做 <code>htonl()</code>，内核按网络字节序解释，前四位自然对不上。两种正确写法：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">sockaddr_in</span> <span class="hljs-title">srv</span>;</span>
 
 <span class="hljs-comment">/* 写法一：inet_aton 直接填结构体（推荐） */</span>
@@ -1001,7 +1001,7 @@ srv.sin_addr.s_addr = htonl(inet_network(<span class="hljs-string">&quot;239.1.2
 <p>几个要点：</p>
 <ul>
 <li>加入和 bind 的先后没有硬性要求，先 bind 端口再 join 更清晰。绑 <code>INADDR_ANY</code> 或绑组地址本身都能收到 IPv4 组播。</li>
-<li><code>imr_interface</code> 填 <code>INADDR_ANY</code> 让内核挑网卡；多网卡机器上建议显式填某块网卡的 IPv4 地址，否则会从错的那块加入。填错网卡地址会得到 <code>setsockopt: No such device</code>，跟第八章的坑二是同一个报错、不同成因。</li>
+<li><code>imr_interface</code> 填 <code>INADDR_ANY</code> 让内核挑网卡；多网卡机器上建议显式填某块网卡的 IPv4 地址，否则会从错的那块加入。填错网卡地址会得到 <code>setsockopt: No such device</code>；组地址本身不是组播地址则是 <code>Invalid argument</code>。</li>
 <li>成员关系是按 socket 记的。同一个进程开两个 socket 加入同一个组，退出时两个都要退。</li>
 <li>不显式 <code>IP_DROP_MEMBERSHIP</code>，<code>close()</code> 时内核也会自动退。差别在于长驻进程频繁开关 socket 时，显式退出更好查。</li>
 <li>同一台机器上多个进程收同一组的同一端口，每个进程都要设 <code>SO_REUSEADDR</code>，并把组地址作为本地 IP 绑——这就是第四章 UNPv1 第二条建议的用处。</li>
@@ -1029,7 +1029,7 @@ srv.sin_addr.s_addr = htonl(inet_network(<span class="hljs-string">&quot;239.1.2
 <td>允许经过 n-1 台路由器</td>
 </tr>
 </tbody>
-</table></div><p>默认是 1，意味着「开箱就在本地链路」。要跨网段，必须显式调大，而且中间路由器得支持组播路由（IGMP / PIM），否则包到边界就没了。</p>
+</table></div><p>默认是 1，只在本链路内走。要跨网段，必须显式调大，而且中间路由器得支持组播路由（IGMP / PIM），否则包到边界就没了。</p>
 <p><code>IP_MULTICAST_LOOP</code> 控制本机回环：开着的时候，你发出去的组播包会回送给本机那些加入了这个组的 socket。单机收发的调试全靠它——一台机器既当发送端又当接收端，不用第二台机器就能验证代码。关掉之后，本机只看得到别的机器发来的包。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> ttl = <span class="hljs-number">4</span>;
 <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> loop = <span class="hljs-number">0</span>;      <span class="hljs-comment">/* 0 关，1 开 */</span>
@@ -1141,9 +1141,14 @@ setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &amp;loop, <span class="hljs-keywo
 <td>加组播路由，配默认网关</td>
 </tr>
 <tr>
+<td><code>setsockopt</code> 报 <code>Invalid argument</code></td>
+<td>组地址不是 <code>224.0.0.0/4</code>，常见是字节序错</td>
+<td>用 <code>inet_pton</code> / <code>inet_aton</code> 填结构体</td>
+</tr>
+<tr>
 <td><code>setsockopt</code> 报 <code>No such device</code></td>
-<td>组地址字节序错，首位不是 <code>1110</code>；或 <code>imr_interface</code> 填错网卡</td>
-<td>用 <code>inet_pton</code> / <code>inet_aton</code> 填结构体；核对网卡地址</td>
+<td><code>imr_interface</code> 填错网卡，或本机没有对应接口</td>
+<td>核对网卡地址</td>
 </tr>
 <tr>
 <td>本机收不到自己发的组播</td>

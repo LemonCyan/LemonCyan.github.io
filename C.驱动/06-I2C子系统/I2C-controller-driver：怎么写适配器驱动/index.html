@@ -203,7 +203,7 @@
 <tr>
 <td>提供一个 <code>struct i2c_algorithm</code></td>
 <td><code>adap-&gt;algo</code></td>
-<td>至少 <code>master_xfer</code> + <code>functionality</code></td>
+<td>至少 <code>master_xfer</code>（或 <code>smbus_xfer</code>）+ <code>functionality</code></td>
 </tr>
 <tr>
 <td>分配并初始化 <code>struct i2c_adapter</code></td>
@@ -281,7 +281,7 @@
 <li><code>class</code>：这条总线上允许探测哪些类型的 slave。只有类型匹配的设备才能绑上来。取值（<code>include/linux/i2c.h</code>）：<code>I2C_CLASS_HWMON</code> 硬件监控（lm-sensors 那类）、<code>I2C_CLASS_DDC</code> 显示通道，用来读显示器信息、<code>I2C_CLASS_SPD</code> 存储类模组、<code>I2C_CLASS_DEPRECATED</code> 已弃用的 class。用 DT 描述设备的驱动一般填 <code>I2C_CLASS_DEPRECATED</code>，等于关掉自动探测。</li>
 <li><code>algo</code>：指向你的 <code>i2c_algorithm</code>。这是驱动的主体。</li>
 <li><code>algo_data</code>：私有指针。惯例是回指你自己的控制器结构体，<code>master_xfer</code> 里从 <code>adap-&gt;algo_data</code> 取回来用。</li>
-<li><code>bus_lock</code>：core 内部锁，别动。5.x 里这行换成了 <code>const struct i2c_lock_operations *lock_ops;</code>（5.0 引入，用来支持锁定总线的实现差异；精确引入版本未验证），驱动仍然不应直接操作。</li>
+<li><code>bus_lock</code>：core 内部锁，别动。<code>const struct i2c_lock_operations *lock_ops;</code> 从 4.9 起出现（v4.8 还没有），<code>bus_lock</code> 和 <code>mux_lock</code> 仍留在结构体里；驱动仍然不应直接操作。</li>
 <li><code>timeout</code>：单位 jiffies。传输失败要不要重试、能重试多久，看它和 <code>retries</code>。</li>
 <li><code>retries</code>：重试次数。重试逻辑由 core 做，你只给数字。consumer 对返回时间有要求的，靠 <code>timeout</code> 兜住。</li>
 <li><code>dev</code>：适配器在设备模型里的体现。<code>dev.parent</code> 一般指回你的 platform device。</li>
@@ -291,7 +291,7 @@
 <li><code>userspace_clients_lock</code> / <code>userspace_clients</code>：给 <code>i2c-dev</code> 的用户态 client 用的链表和锁。</li>
 <li><code>bus_recovery_info</code>：总线卡死后的恢复钩子。要写的话看 <code>Documentation/i2c/gpio-fault-injection</code> 和 <code>i2c_recover_bus()</code>。</li>
 </ul>
-<p>一句话记：<strong>必填的是 <code>owner</code>、<code>algo</code>、<code>dev.parent</code>、<code>name</code>，可选但有实际影响的是 <code>class</code>、<code>retries</code>、<code>timeout</code>、<code>nr</code>、<code>algo_data</code>、<code>bus_recovery_info</code>。</strong></p>
+<p><strong>必填的是 <code>owner</code>、<code>algo</code>、<code>dev.parent</code>、<code>name</code>，可选但有实际影响的是 <code>class</code>、<code>retries</code>、<code>timeout</code>、<code>nr</code>、<code>algo_data</code>、<code>bus_recovery_info</code>。</strong></p>
 <h2 id="二i2c_adapter-的分配与初始化" tabindex="-1">二、i2c_adapter 的分配与初始化 <a class="header-anchor" href="#二i2c_adapter-的分配与初始化"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>适配器内存谁分配，取决于你打算怎么管生命周期。三种写法，按项目内核版本挑。</p>
 <p><strong>写法一：直接内嵌在控制器结构体里。</strong> 这是最老的写法，<code>i2c-s3c2410.c</code> 就是这么干的：</p>
@@ -326,7 +326,7 @@
 };
 </code></pre></div></code></pre>
 <p>整个结构体用一次 <code>devm_kzalloc()</code> 申请，<code>adap</code> 跟着走，不用单独 free，也不用单独写 <code>release</code> 回调。<code>container_of(adap, struct s3c24xx_i2c, adap)</code> 就能从适配器拿回控制器。</p>
-<p><strong>写法二：<code>i2c_alloc_adapter()</code> 单独分配。</strong> 3.x 有 <code>i2c_alloc_adapter(sizeof_priv, THIS_MODULE)</code>，分配 <code>sizeof(struct i2c_adapter) + sizeof_priv</code> 一块内存，返回的 <code>adap</code> 后面跟着私有区，用 <code>i2c_get_adapdata()</code>/<code>i2c_set_adapdata()</code> 存取。要用就得自己写 <code>adap-&gt;dev.release</code> 把它 <code>kfree()</code> 掉。这个接口在后续版本被移除，具体移除版本未验证，新代码别用。</p>
+<p><strong>写法二：单独分配适配器内存。</strong> 不用内嵌时，自己 <code>kzalloc(sizeof(struct i2c_adapter))</code>（或把适配器和私有区放在一块连续内存里），给 <code>adap-&gt;dev.release</code> 配一个回调负责 <code>kfree()</code>，私有数据用 <code>i2c_set_adapdata()</code> 挂到 <code>adap-&gt;dev</code> 的 drvdata 上。注意主线没有 <code>i2c_alloc_adapter()</code> 这个 API：2.6.32 到 3.14 的 <code>include/linux/i2c.h</code> 里都没有，3.14 的 <code>drivers/i2c/i2c-core.c</code> 里也搜不到；旧文章或厂商树里看到它要打问号。</p>
 <p><strong>写法三：托管注册，5.13+。</strong> <code>devm_i2c_add_adapter(dev, adap)</code>，卸载时自动 <code>i2c_del_adapter()</code>，省掉 remove 里那一行。5.13 引入，用之前确认内核版本（未在更早版本上验证回移情况）。它管的是注册，不管 <code>adap</code> 本身的内存。</p>
 <p>初始化顺序按依赖排，别乱：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_i2c_probe</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> platform_device *pdev)</span>
@@ -429,7 +429,7 @@
 </tbody>
 </table></div><p>三个要点。</p>
 <p>一，<code>master_xfer</code> 和 <code>smbus_xfer</code> 的取舍。注释写得很明确：算法做不了 I2C 级访问就把 <code>master_xfer</code> 设 NULL；能做 SMBus 就填 <code>smbus_xfer</code>；<code>smbus_xfer</code> 为 NULL 时 SMBus 协议由普通 I2C 报文模拟。绝大多数 SoC 控制器属于「我只会发标准 I2C」，所以填 <code>master_xfer</code>、不填 <code>smbus_xfer</code>。</p>
-<p>二，返回值语义。<code>master_xfer</code> 返回的是<strong>成功处理的 msg 条数</strong>，不是字节数。core 的 <code>i2c_transfer()</code> 那层会拿它和 <code>num</code> 比，不等就返回 <code>-EIO</code>（具体映射逻辑见 <code>drivers/i2c/i2c-core-base.c</code> 的 <code>__i2c_transfer</code>，5.x）。所以中途第 2 条失败时，返回 1 而不是错误码，反而会让上层以为全成功——正确做法是失败即返回负值，别返回半截计数。</p>
+<p>二，返回值语义。<code>master_xfer</code> 返回的是<strong>成功处理的 msg 条数</strong>，不是字节数。core 的 <code>i2c_transfer()</code> 把 <code>__i2c_transfer()</code> 的返回值原样返回；<code>__i2c_transfer()</code> 只在返回 <code>-EAGAIN</code> 时按 <code>adap-&gt;retries</code> 和 <code>adap-&gt;timeout</code> 重试，并不做 <code>ret != num</code> 的转换（3.14 / 4.18 / 5.10 源码一致），<code>i2c-dev</code> 也把正数条数原样交给用户态。所以 2 条 msg 里第 2 条失败时返回 1，调用方如果只判断 <code>ret &lt; 0</code> 就会当成成功；即使判断了 <code>ret != num</code>，具体错误原因（<code>-ENXIO</code> 还是 <code>-ETIMEDOUT</code>）也丢了。正确做法是失败即返回负值，别返回半截计数。</p>
 <p>三，错误码要按 <code>Documentation/i2c/fault-codes</code> 来。常用几个：<code>-ENXIO</code>（地址无应答）、<code>-EAGAIN</code>（仲裁丢失，可重试）、<code>-ETIMEDOUT</code>（等不到控制器完成）、<code>-EOPNOTSUPP</code>（不支持这种传输）。</p>
 <p><code>i2c_msg</code> 是传输单位，你自己也得懂它：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/uapi/linux/i2c.h */</span>
@@ -534,12 +534,12 @@
 };
 </code></pre></div></code></pre>
 <p>这是 <code>i2c-s3c2410.c</code> 的真实写法。没有 <code>smbus_xfer</code>，SMBus 请求由 core 转成 I2C 报文，功能上没问题，只是慢一点。绝大多数移植场景到这就够了。</p>
-<p>真要实现，签名要一字不差：参数是 <code>(adap, u16 addr, unsigned short flags, char read_write, u8 command, int size, union i2c_smbus_data *data)</code>，返回 <code>s32</code>。函数体按 <code>size</code> 分派：<code>I2C_SMBUS_QUICK</code> 只发地址无数据；<code>I2C_SMBUS_BYTE</code> 看 <code>read_write</code> 决定是收还是发 command；<code>I2C_SMBUS_BYTE_DATA</code> 是 command 加 1 字节 <code>data-&gt;byte</code>；<code>I2C_SMBUS_WORD_DATA</code> 是 2 字节；<code>I2C_SMBUS_BLOCK_DATA</code> 是长度加数据；不认识的一律返回 <code>-EOPNOTSUPP</code>。</p>
+<p>真要实现，签名要一字不差：参数是 <code>(adap, u16 addr, unsigned short flags, char read_write, u8 command, int size, union i2c_smbus_data *data)</code>，返回 <code>int</code>。函数体按 <code>size</code> 分派：<code>I2C_SMBUS_QUICK</code> 只发地址无数据；<code>I2C_SMBUS_BYTE</code> 看 <code>read_write</code> 决定是收还是发 command；<code>I2C_SMBUS_BYTE_DATA</code> 是 command 加 1 字节 <code>data-&gt;byte</code>；<code>I2C_SMBUS_WORD_DATA</code> 是 2 字节；<code>I2C_SMBUS_BLOCK_DATA</code> 是长度加数据；不认识的一律返回 <code>-EOPNOTSUPP</code>。</p>
 <p>几个坑说在前面。</p>
 <p><code>I2C_SMBUS_WORD_DATA</code> 是小端先发低字节，这是 SMBus 规范定的，不是主机的字节序。别直接 <code>memcpy</code> 一个字出去。<code>I2C_SMBUS_BLOCK_DATA</code> 的最大长度是 32（<code>I2C_SMBUS_BLOCK_MAX</code>），包里第一字节是长度，要单独处理，不能当成 <code>data-&gt;block[0]</code> 个数据字节直接发。</p>
-<p><strong>PEC。</strong> SMBus 有可选的包错误校验，CRC-8，多项式 <code>x^8 + x^2 + x + 1</code>，core 里有现成的 <code>i2c_smbus_data</code> 校验辅助，但发不发取决于 <code>flags &amp; I2C_CLIENT_PEC</code> 和你的 <code>functionality</code> 里有没有 <code>I2C_FUNC_SMBUS_PEC</code>。硬件能算就让硬件算，硬件不能算就在 driver 里算，然后声明支持。声明了 <code>I2C_FUNC_SMBUS_PEC</code> 却不真正校验，属于撒谎，会出事。</p>
+<p><strong>PEC。</strong> SMBus 有可选的包错误校验，CRC-8，多项式 <code>x^8 + x^2 + x + 1</code>。core 内部有现成的 CRC-8 辅助（<code>i2c-core-smbus.c</code> 的 <code>i2c_smbus_pec()</code> 一族，static 没导出），驱动里要用得自己算；发不发取决于 <code>flags &amp; I2C_CLIENT_PEC</code> 和你的 <code>functionality</code> 里有没有 <code>I2C_FUNC_SMBUS_PEC</code>。硬件能算就让硬件算，硬件不能算就在 driver 里算，然后声明支持。声明了 <code>I2C_FUNC_SMBUS_PEC</code> 却不真正校验，属于撒谎，会出事。</p>
 <p><code>functionality</code> 里 SMBus 的位要和你 <code>switch</code> 里支持的 <code>size</code> 一一对应，别多声明。第五章和第六章要交叉检查。</p>
-<p>最后提醒一句版本：<code>i2c_algorithm</code> 结构体从 3.x 到 6.x 成员没变过，但 <code>smbus_xfer</code> 的返回类型在某个版本从 <code>int</code> 改成了 <code>s32</code>（精确版本未验证，5.x 已是 <code>s32</code>）。写新驱动用 <code>s32</code>，老的 <code>int</code> 也能编。</p>
+<p>最后提醒一句版本：<code>i2c_algorithm</code> 的成员变过——5.10 的 <code>struct i2c_algorithm</code> 已经有 <code>master_xfer_atomic</code> / <code>smbus_xfer_atomic</code>（6.6 里也还在），3.x 和 4.18 没有这两项；<code>smbus_xfer</code> 的返回类型一直是 <code>int</code>（3.14、4.18、5.10、6.6 都是 <code>int</code>，不是 <code>s32</code>）。写新驱动照当前内核头文件抄签名就行。</p>
 <h2 id="六functionality告诉-core-你支持什么" tabindex="-1">六、functionality：告诉 core 你支持什么 <a class="header-anchor" href="#六functionality告诉-core-你支持什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>functionality</code> 返回一个 <code>u32</code> 位图，描述「这套 algo/adapter 组合」能干什么。consumer 侧用 <code>i2c_check_functionality(adap, I2C_FUNC_SMBUS_BYTE_DATA)</code> 之类的调用先问一句再干活，所以这里必须诚实。</p>
 <p>位定义来自 <code>include/uapi/linux/i2c.h</code>：</p>
@@ -578,7 +578,7 @@
 </tr>
 <tr>
 <td><code>I2C_FUNC_SLAVE</code></td>
-<td><code>0x00100000</code></td>
+<td><code>0x00000020</code></td>
 <td>支持从机模式</td>
 </tr>
 <tr>
@@ -647,10 +647,10 @@
 <td>用 I2C 报文实现写块</td>
 </tr>
 </tbody>
-</table></div><p>两点必须自己核对：<code>I2C_FUNC_SLAVE</code> 与 <code>I2C_FUNC_SMBUS_WRITE_BYTE_DATA</code> 的数值在这些头文件里是重名的（从机模式复用了一个 SMBus 位），以你实际内核的 <code>include/uapi/linux/i2c.h</code> 为准，我上面这张表是按常见版本整理的，个别值标<strong>未验证</strong>。写代码时不要手写数字，一律用宏。</p>
+</table></div><p>表里的值取自 v6.6 的 <code>include/uapi/linux/i2c.h</code>，<code>I2C_FUNC_SLAVE</code>（0x20）和 <code>I2C_FUNC_SMBUS_WRITE_BYTE_DATA</code>（0x00100000）各占一位，没有重名。写代码时不要手写数字，一律用宏。</p>
 <p>一个最小可用的实现就一行：<code>return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL;</code>。</p>
 <p><code>I2C_FUNC_SMBUS_EMUL</code> 是个组合宏，意思是「SMBus 我用 I2C 报文模拟，这些事务都能做」，它覆盖了 byte/byte_data/word_data/block 的模拟能力。用 <code>I2C_FUNC_SMBUS_EMUL</code> 有个前提：你的 <code>master_xfer</code> 至少能处理单条写、单条读、读后写组合这三种形态，因为模拟全靠这三种拼出来。</p>
-<p><code>i2c-s3c2410.c</code> 的 <code>functionality</code> 稍复杂，因为它要看传入的 <code>quirks</code>：轮询模式（<code>QUIRK_POLL</code>）返回 <code>I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL</code>，中断模式只返回 <code>I2C_FUNC_I2C</code>。逻辑是：中断模式下这个老控制器在某些边角时序上靠不住，只报纯 I2C；轮询模式反而是给 HDMIPHY 这类要读 EDID 的场合用的，报上 SMBus 模拟。这段是我按素材里 <code>quirks</code> 的用法重写的示意，<strong>具体返回值未在原始内核中逐行核对</strong>。</p>
+<p><code>i2c-s3c2410.c</code> 的 <code>functionality</code> 并不看 <code>quirks</code>：v3.14 和 v4.18 的 <code>s3c24xx_i2c_func()</code> 都是直接 <code>return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL | I2C_FUNC_NOSTART | I2C_FUNC_PROTOCOL_MANGLING;</code>，轮询和中断模式返回同一组位（v4.18 源码核对过）。</p>
 <p>一个判断准则：<strong>你 <code>master_xfer</code> 里没实现的 flag，<code>functionality</code> 里就别报。</strong> 报了 <code>I2C_FUNC_PROTOCOL_MANGLING</code> 却不处理 <code>I2C_M_IGNORE_NAK</code>，上层传下来就是一堆莫名其妙的时序错误。</p>
 <h2 id="七适配器的注册i2c_add_adapter" tabindex="-1">七、适配器的注册：i2c_add_adapter <a class="header-anchor" href="#七适配器的注册i2c_add_adapter"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>适配器填好了，注册到内核。相关 API 在 <code>include/linux/i2c.h</code>：<code>i2c_add_adapter()</code>、<code>i2c_del_adapter()</code>、<code>i2c_add_numbered_adapter()</code> 三个实函数，加上 <code>i2c_get_functionality()</code>、<code>i2c_check_functionality()</code>、<code>i2c_adapter_id()</code> 三个内联；消费侧另有 <code>i2c_get_adapter()</code>/<code>i2c_put_adapter()</code> 和 <code>of_find_i2c_adapter_by_node()</code>（后者注释写明「用完必须 <code>put_device()</code>」）。</p>
@@ -735,7 +735,7 @@
 <p><code>i2c_register_adapter()</code> 里做三件事，对应你关心的三个副作用：</p>
 <p><strong>其一，建设备模型。</strong> 设 <code>dev_set_name(&amp;adap-&gt;dev, &quot;i2c-%d&quot;, adap-&gt;nr)</code>，把 <code>adap-&gt;dev.bus</code> 指向 <code>i2c_bus_type</code>、<code>adap-&gt;dev.type</code> 指向 <code>i2c_adapter_type</code>，然后 <code>device_register(&amp;adap-&gt;dev)</code>。这一路走 <code>device_add() ---&gt; bus_add_device() ---&gt; sysfs_create_link()</code>，于是 <code>/sys/bus/i2c/devices/</code> 下出现 <code>i2c-n</code> 符号链接，指向适配器真正的设备目录。父设备（<code>adap-&gt;dev.parent = &amp;pdev-&gt;dev;</code> 指向 platform device）决定目录落在哪，目录在 <code>/sys/devices/xxxxxxxx.i2c/i2c-n</code>，<code>i2c-n</code> 只是链接别名，不设 parent 就挂到根下。</p>
 <p><strong>其二，完成设备模型之后就轮到子设备。</strong> DT 场景下的调用链是 <code>i2c_register_adapter ---&gt; of_i2c_register_devices ---&gt; i2c_new_device</code>。适配器一注册，它 <code>of_node</code> 下所有子节点都会被建成 <code>struct i2c_client</code> 并挂到 <code>i2c_bus_type</code>。这就是「控制器驱动写对了，设备驱动什么都不用注册」的原因。</p>
-<p><code>i2c_add_adapter()</code> 在 3.x 之后有几处调整：4.x 后期 I2C core 被拆成 <code>i2c-core-base.c</code> / <code>i2c-core-smbus.c</code> / <code>i2c-core-of.c</code>，<code>i2c_add_adapter()</code> 挪到了 <code>i2c-core-base.c</code>，代码骨架基本一致（精确的拆分版本是 4.10 前后，未逐字核对）。5.16 起增加了 <code>i2c_add_adapter()</code> 里对 <code>adap-&gt;dev.of_node</code> 缺失时更严格的检查，具体行为以源码为准。注册失败时不用你释放任何东西，清理路径只管撤自己申请的资源，别在失败路径里调 <code>i2c_del_adapter()</code>。</p>
+<p><code>i2c_add_adapter()</code> 在 3.x 之后有几处调整：I2C core 从 4.13 起拆成 <code>i2c-core-base.c</code> / <code>i2c-core-smbus.c</code> / <code>i2c-core-of.c</code> / <code>i2c-core-acpi.c</code>（v4.12 还是一整个 <code>i2c-core.c</code>），<code>i2c_add_adapter()</code> 挪到了 <code>i2c-core-base.c</code>；4.18 与 5.16 的 <code>i2c_add_adapter()</code> 骨架一致，原文说的“5.16 起对 of_node 缺失加严检查”在 v5.16 源码里看不到。注册失败时不用你释放任何东西，清理路径只管撤自己申请的资源，别在失败路径里调 <code>i2c_del_adapter()</code>。</p>
 <h2 id="八设备树里的-i2c-控制器节点" tabindex="-1">八、设备树里的 I2C 控制器节点 <a class="header-anchor" href="#八设备树里的-i2c-控制器节点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>控制器节点写对了，驱动才能 probe 到，编号和中断线才对。SoC 级 dtsi 里这么写（<code>arch/arm/boot/dts/am33xx.dtsi</code>）：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">i2c0:</span> <span class="hljs-title class_">i2c@44e0b000</span> <span class="hljs-punctuation">{</span>
@@ -967,7 +967,7 @@ out:
 <p><code>devm_request_irq()</code> 申请到的中断由 devm 自动释放，但 remove 里如果早就把设备注销了、中断却还在跑，就会踩到已释放内存。正确顺序在第十四章。</p>
 <h2 id="十二速率配置与总线频率" tabindex="-1">十二、速率配置与总线频率 <a class="header-anchor" href="#十二速率配置与总线频率"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>总线频率不是写死一个常数就完事，得从模块时钟反算分频，再验证实际频率没超过目标值。</p>
-<p>S3C 的做法值得抄：</p>
+<p>S3C 的做法可以对照：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">s3c24xx_i2c_init</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> s3c24xx_i2c *i2c)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">s3c2410_platform_i2c</span> *<span class="hljs-title">pdata</span>;</span>
@@ -1000,11 +1000,11 @@ out:
 <p>自己写驱动时，这一段要照手册的公式来，并做两件事：</p>
 <p><strong>一，向上取整还是向下取整。</strong> 总线频率不能超过目标值。NXP 的 I2C 规范里 100 kHz 是上限，400 kHz 是 Fast-mode 上限。取整要多除一点，宁慢不超。S3C 的实现是超了就报错，这是保守做法，也最安全。</p>
 <p><strong>二，算出实际值后打印出来。</strong> <code>dev_info(i2c-&gt;dev, &quot;bus frequency set to %d KHz\n&quot;, freq);</code> 这一行看着啰嗦，调试时救命。i2cdetect 扫不到设备的第一件事就是看这个值对不对。</p>
-<p>驱动里用 <code>device_property_read_u32(dev, &quot;clock-frequency&quot;, &amp;freq)</code> 读，失败就取 100000。这个接口是 4.4 之后统一的属性读取方式，比直接用 <code>of_property_read_u32()</code> 更通用（也支持 ACPI）。老代码里是 <code>of_property_read_u32(np, &quot;clock-frequency&quot;, &amp;freq)</code>。</p>
+<p>驱动里用 <code>device_property_read_u32(dev, &quot;clock-frequency&quot;, &amp;freq)</code> 读，失败就取 100000。这个接口 3.19 起提供，比直接用 <code>of_property_read_u32()</code> 更通用（也支持 ACPI）。老代码里是 <code>of_property_read_u32(np, &quot;clock-frequency&quot;, &amp;freq)</code>。</p>
 <p>还有一条：<code>i2c_adapter</code> 自己没有「频率」字段。频率是私有结构体的事，<code>i2c_algorithm</code> 也管不着。上层想知道频率只能看你打印的 log 或者读控制器。有的 SoC 提供 <code>bus_clk_rate</code> 之类的 sysfs 属性，那是驱动自己加的非标准接口。</p>
 <h2 id="十三i2c_parse_fw_timings从设备树读时序" tabindex="-1">十三、i2c_parse_fw_timings：从设备树读时序 <a class="header-anchor" href="#十三i2c_parse_fw_timings从设备树读时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>严格的 I2C 时序不只是频率，还涉及 SCL 高低电平时间、SDA 建立保持时间、START/STOP 建立时间这些。这些参数在 DT 里有标准属性名，core 提供了一个统一解析函数。</p>
-<p><code>i2c_parse_fw_timings()</code>，4.15+ 引入（精确引入版本记作 4.15，未在更早版本核对）。原型：</p>
+<p><code>i2c_parse_fw_timings()</code>，4.5 引入（v4.4 还没有，v4.5 已有）。原型：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">i2c_parse_fw_timings</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-keyword">struct</span> i2c_timings *t, <span class="hljs-type">bool</span> use_defaults)</span>;
 </code></pre></div></code></pre>
 <p><code>struct i2c_timings</code> 的字段与对应 DT 属性：</p>
@@ -1079,7 +1079,7 @@ dev_dbg(dev, <span class="hljs-string">&quot;bus freq %u Hz, scl rise %u ns\n&qu
         timings.bus_freq_hz, timings.scl_rise_ns);
 </code></pre></div></code></pre>
 <p>怎么用这些值算寄存器，取决于控制器。一类是直接把高低电平时间写进寄存器：新 SoC 的 I2C 控制器寄存器就是「SCL 高电平计数」和「SCL 低电平计数」，输入 ns 除以时钟周期就是计数值。二类是只有分频系数、时序靠频率保证，老控制器属于这类，此时升/降时间只用来校验频率能否达成：周期减去 <code>scl_rise_ns</code>、<code>scl_fall_ns</code> 再减余量，可用低电平时间小于等于 0 就说明这个频率在这块板上做不到。这就是为什么很多驱动里能看到「算出分频后拿 <code>scl_rise_ns</code> 再核一遍」的代码。三类是滤波配置：<code>digital_filter_width_ns</code> 对应数字毛刺滤波器，宽度小于它的脉冲被吃掉；<code>analog_filter_width_ns</code> 对应模拟滤波器。板上干扰大、长线走线、或者有热插拔连接器的时候，这两个参数决定通信稳不稳。</p>
-<p>拿不到 <code>i2c_parse_fw_timings()</code> 的老内核（4.15 之前），只能自己 <code>of_property_read_u32()</code> 一个个读，属性名一样，函数不一样。新驱动尽量用它：省掉重复代码，DT 属性名也跟同目录各驱动保持一致。注意它在 <code>linux/i2c.h</code> 里，不在 <code>i2c-core.h</code>。</p>
+<p>拿不到 <code>i2c_parse_fw_timings()</code> 的老内核（4.5 之前），只能自己 <code>of_property_read_u32()</code> 一个个读，属性名一样，函数不一样。新驱动尽量用它：省掉重复代码，DT 属性名也跟同目录各驱动保持一致。注意它在 <code>linux/i2c.h</code> 里，不在 <code>i2c-core.h</code>。</p>
 <h2 id="十四适配器的注销与资源释放" tabindex="-1">十四、适配器的注销与资源释放 <a class="header-anchor" href="#十四适配器的注销与资源释放"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>注销顺序和注册顺序严格相反。这是「设备还在用、资源已经没了」唯一可靠的避免方式。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">s3c24xx_i2c_remove</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> platform_device *pdev)</span>
@@ -1094,13 +1094,14 @@ dev_dbg(dev, <span class="hljs-string">&quot;bus freq %u Hz, scl rise %u ns\n&qu
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
+<p>（这个 <code>s3c24xx_i2c_remove()</code> 是为了讲顺序重写的示意，不是 v4.18 原文。v4.18 的实际顺序是：<code>clk_unprepare()</code> → <code>pm_runtime_disable()</code> → <code>s3c24xx_i2c_deregister_cpufreq()</code> → <code>i2c_del_adapter()</code> → 释放 pinctrl；它先 <code>clk_unprepare()</code> 是因为 probe 里已经 <code>clk_disable()</code> 过，<code>prepare</code> 只是引用计数，不等于把正在用的时钟关掉。）</p>
 <p>顺序的道理：<code>i2c_del_adapter()</code> 会先解绑所有子 <code>i2c_client</code>，也就是把挂在这根总线上的设备驱动 <code>remove()</code> 掉，让它们停止发 I2C 传输。之后你才能安全地关时钟、放引脚。反过来的话，设备驱动还在 xfer，时钟被你关了，就是总线挂死。</p>
-<p><code>i2c_del_adapter()</code> 内部做：</p>
+<p><code>i2c_del_adapter()</code> 内部做（以 v5.10 为例）：</p>
 <ol>
-<li>把适配器从 <code>i2c_adapter_idr</code> 里删掉。</li>
-<li>注销所有子设备（<code>of_i2c_unregister_devices()</code> 或逐个 <code>i2c_unregister_device()</code>）。</li>
+<li>先用 <code>idr_find()</code> 确认适配器确实注册过，然后通知总线上的驱动适配器要移除，清理 sysfs 创建的 userspace client。</li>
+<li>注销所有子设备（<code>device_for_each_child()</code> 配 <code>__unregister_client</code> / <code>__unregister_dummy</code>，DT 场景还有 <code>of_i2c_unregister_devices()</code>）。</li>
 <li><code>device_unregister(&amp;adap-&gt;dev)</code>，等 <code>dev_released</code> completion。</li>
-<li>清 <code>algo</code>、<code>algo_data</code>。</li>
+<li>最后才从 <code>i2c_adapter_idr</code> 删号（<code>idr_remove()</code>），并 <code>memset(&amp;adap-&gt;dev, 0, sizeof(adap-&gt;dev))</code>——它不清 <code>algo</code> / <code>algo_data</code>。</li>
 </ol>
 <p>注意第 3 步：<code>i2c_del_adapter()</code> 会等设备引用计数归零。如果此时还有个用户态进程 <code>open(&quot;/dev/i2c-0&quot;)</code> 没关，它会一直等。调试时遇到 <code>rmmod</code> 卡住，多半是这个。</p>
 <p><strong>devm 托管能省掉什么。</strong> 用 <code>devm_i2c_add_adapter()</code>（5.13+）时，remove 里那行 <code>i2c_del_adapter()</code> 不用写，devm 框架在设备 detach 时按逆序自动调。但<strong>顺序</strong>问题它管不了：devm 的释放顺序是「后注册的先释放」，<code>devm_i2c_add_adapter()</code> 在 probe 末尾调用，所以它会比前面的 <code>devm_clk_get()</code>、<code>devm_ioremap_resource()</code> 先释放。这个顺序恰好是对的——适配器先撤，资源后撤。</p>
@@ -1191,7 +1192,7 @@ module_exit(i2c_adap_s3c_exit);
 </code></pre></div></code></pre>
 <p><code>id_table</code> 走非 DT 匹配（<code>name</code> 对 <code>platform_device.name</code>），<code>of_match_table</code> 走 DT 匹配。两个都留着，是为了同一份代码同时支持老板子的板级文件和新的 DT 板子。</p>
 <p><code>subsys_initcall</code> 而不是 <code>module_init</code>：I2C 总线驱动要比下面挂的设备驱动先就位。用 <code>module_init</code> 会出现「设备驱动先 probe、找不到适配器、<code>-EPROBE_DEFER</code>、再来一轮」的情况，能用但慢。</p>
-<p><code>QUIRK_*</code> 这个东西值得学：同一份代码服务多个 SoC 变体，差异用 <code>driver_data</code> 打标志位埋进 <code>i2c-&gt;quirks</code>，后面所有分支都查这个标志。比复制一份驱动好得多。</p>
+<p><code>QUIRK_*</code> 这种做法：同一份代码服务多个 SoC 变体，差异用 <code>driver_data</code> 打标志位埋进 <code>i2c-&gt;quirks</code>，后面所有分支都查这个标志。比复制一份驱动好得多。</p>
 <p><code>.pm = S3C24XX_DEV_PM_OPS</code> 是电源管理回调集合（<code>suspend</code>/<code>resume</code>/运行时 PM），控制器挂起时要保存恢复寄存器，这块不能省。</p>
 <p><strong>第 4 步：probe 跑起来。</strong> 见第九章的骨架。跑通之后 <code>dmesg</code> 里应该出现三行：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>s3c-i2c s3c2410-i2c: slave address 0x10

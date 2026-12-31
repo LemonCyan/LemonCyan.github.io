@@ -394,21 +394,21 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <td>512 B</td>
 <td>16 B</td>
 <td>1</td>
-<td>0x50~0x53（A1 借作 A8）</td>
+<td>0x50~0x57（A2、A1 为硬件地址，bit1 为 A8）</td>
 </tr>
 <tr>
 <td>AT24C08</td>
 <td>1024 B</td>
 <td>16 B</td>
 <td>1</td>
-<td>0x50~0x53（A1/A2 借作 A9/A8）</td>
+<td>0x50~0x53（A2=0 时，bit2/bit1 为 A9/A8）</td>
 </tr>
 <tr>
 <td>AT24C16</td>
 <td>2048 B</td>
 <td>16 B</td>
 <td>1</td>
-<td>0x50~0x51</td>
+<td>0x50~0x57（bit3~bit1 为 A10~A8）</td>
 </tr>
 </tbody>
 </table></div><p>几个硬件层面的点：写保护引脚 WP 拉高后整片只读，原理图上常直接接地；上电后片内地址指针指向最后一次访问的位置，不保证是 0，第一次读之前一定要先写一次地址；AT24C08C 的 SOT23 封装没有 A2 引脚，手册要求软件里 A2 位恒为 0。</p>
@@ -472,7 +472,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <span class="hljs-comment">/* 在 smdk2440_machine_init 里 */</span>
 i2c_register_board_info(<span class="hljs-number">0</span>, i2c_devices, ARRAY_SIZE(i2c_devices));
 </code></pre></div></code></pre>
-<p>这里是 <code>0x50</code>，因为板上把 AT24C08 的 A2/P1/P0 全接了地。第二个参数是 I2C 控制器编号，第三个是设备信息数组，第四个是数量。顺序不能反：<code>i2c_register_board_info()</code> 必须在 I2C 适配器注册之前执行，也就是放在 <code>platform_add_devices()</code> 之前 —— 老接口只是把 <code>i2c_board_info</code> 挂到全局链表上，等某个适配器注册时再把与它编号对应的条目实例化成 <code>i2c_client</code>，挂晚了就没人来取了。设备树方式（现代平台）：</p>
+<p>这里是 <code>0x50</code>，因为板上把 AT24C08 的 A2/P1/P0 全接了地。第一个参数是 I2C 控制器编号，第二个是设备信息数组，第三个是数量。顺序不能反：<code>i2c_register_board_info()</code> 必须在 I2C 适配器注册之前执行，也就是放在 <code>platform_add_devices()</code> 之前 —— 老接口只是把 <code>i2c_board_info</code> 挂到全局链表上，等某个适配器注册时再把与它编号对应的条目实例化成 <code>i2c_client</code>，挂晚了就没人来取了。设备树方式（现代平台）：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-variable">&amp;i2c_0</span> <span class="hljs-punctuation">{</span>
     <span class="hljs-attr">status</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;okay&quot;</span><span class="hljs-punctuation">;</span>
     <span class="hljs-attr">clock-frequency</span> <span class="hljs-operator">=</span> <span class="hljs-params">&lt;<span class="hljs-number">100000</span>&gt;</span><span class="hljs-punctuation">;</span>
@@ -641,7 +641,7 @@ err_class:
 <p>测试程序按素材的协议来：先读 5 个位置（上电后是旧值），再写 &quot;hello&quot; 到 0x05~0x09，再读回来。<code>unsigned char address[5] = {0x05, 0x06, 0x07, 0x08, 0x09};</code>、<code>data[5] = {'h', 'e', 'l', 'l', 'o'}</code>，读的时候 <code>rbuf = address[i]; read(fd, &amp;rbuf, 1); printf(&quot;-0x[%x]-&quot;, rbuf);</code>，写的时候 <code>wbuf[0] = address[i]; wbuf[1] = data[i]; write(fd, wbuf, 2);</code>。</p>
 <p>素材实测输出里有个细节值得看：读回的第一轮是 <code>0x[62]-0x[61]-0x[79]-0x[21]-0x[21]</code>，第二轮是 <code>0x[68]-0x[65]-0x[6c]-0x[6c]-0x[6f]</code>，正好是 <code>hello</code> 的 ASCII。第一轮那 5 个字节是 EEPROM 里的残留值 —— 但严格说，<strong>同一块板子重启后这 5 个字节不会是随机的，而是上次写进去的东西</strong>。做实验时别指望它是 0x00。</p>
 <h2 id="八用-smbus-接口读写-eeprom" tabindex="-1">八、用 SMBus 接口读写 EEPROM <a class="header-anchor" href="#八用-smbus-接口读写-eeprom"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>上一章的两条 msg，本质上就是一个 SMBus Read Byte。内核把它封装成了 <code>i2c_smbus_read_byte_data()</code>。</p>
+<p>上一章的两条 msg，就是一个 SMBus Read Byte。内核把它封装成了 <code>i2c_smbus_read_byte_data()</code>。</p>
 <p>SMBus 的帧定义来自内核《The SMBus Protocol》文档，逐条对照：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -991,7 +991,7 @@ at24c08 probe()
     <span class="hljs-keyword">return</span> ret == <span class="hljs-number">1</span> ? <span class="hljs-number">0</span> : (ret &lt; <span class="hljs-number">0</span> ? ret : -EIO);
 }
 </code></pre></div></code></pre>
-<p><strong>这里有个性能陷阱。</strong> 按上面这么写，写 1 个显存字节要发 4 个字节的帧（地址 + 0x40 + 数据 + 停止），刷一整屏 1024 字节就是 1024 次独立事务。在 100kHz 下，算上起始停止开销，一帧要百毫秒级。</p>
+<p><strong>这里有个性能陷阱。</strong> 按上面这么写，写 1 个显存字节要发 4 个字节的帧（地址 + 0x40 + 数据 + 停止），刷一整屏 1024 字节就是 1024 次独立事务。在 100kHz 下，算上起始停止开销，一整屏要百毫秒级。</p>
 <p>优化的办法是利用 <strong>Co = 0 的「连续」语义</strong>：一次事务里先发 <code>0x40</code>，然后跟 N 个数据字节，芯片会把它们当作连续显存依次写入，列地址自动加一。帧变成 <code>S Addr+W A 0x40 A D0 A D1 A ... A P</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">oled_write_data_burst</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> i2c_client *client,
                                  <span class="hljs-type">const</span> u8 *data, <span class="hljs-type">int</span> n)</span>
@@ -1223,7 +1223,7 @@ at24c08 probe()
 <p><strong>写一个字符</strong>：一个 6×8 的字符在页寻址下有个麻烦 —— 字高 8 像素，起点 y 不在 8 的整数倍上就骑在页边界上，得跨两页拼字节。素材的做法绕开了这个问题：<code>oled_p6x8str()</code> 只接受页坐标，不接受像素坐标。</p>
 <p><code>oled_putc_6x8(client, x, page, c)</code> 的思路很简单：先判 <code>c &lt; 0x20 || c &gt; 0x7E</code> 换成空格，再取 <code>idx = c - 0x20</code>，<code>oled_pos()</code> 定位后连发 6 个字节。这种写法的约束也是优点：<strong>字符只能对齐到页</strong>。8 页 × 128 列，每个字符占 6 列，一排能放 21 个字符（126 列）。</p>
 <p>素材的 <code>oled_p6x8str()</code> 在此基础上做了自动换行：循环里先 <code>while ((str[j] &lt; 0x20) || (str[j] &gt; 0x80)) str[j] = 32;</code> 把没有点阵的字符替换成空格，<code>k = str[j] - 32</code> 取下标，<code>if (x &gt; 121) { x = 0; page++; }</code> 换行，然后 <code>oled_pos(client, x, page)</code> 连发 6 字节，最后 <code>x += 6; j++</code>。</p>
-<p>这段有四个隐患。第一，<code>while</code> 循环改的是入参字符串本身，<code>str[j] = 32;</code> 直接写用户传进来的缓冲区，只读段就会崩；原稿在字符设备 <code>write()</code> 里先 <code>copy_from_user()</code> 到局部数组再调用，所以没炸，但函数本身的契约不安全，改成局部变量判空即可。第二，<code>x &gt; 121</code> 的边界：6 列一组，最后一组起点 120 占 120~125，屏幕 0~127，所以 120 才是合法最后一组；<code>x &gt; 121</code> 允许 121 起写，会用到 126~131 列，越界了（越界列不显示，但会把页指针推过去），改成 <code>x &gt; 120</code>。第三，没有页边界检查，<code>page++</code> 之后没判断是否超过 7，字符串太长会写到不存在的页。第四，没有返回值，写失败（<code>-ENXIO</code>）全被吞掉，用户态看不到，要把 <code>oled_write_data()</code> 的返回值往上冒。</p>
+<p>这段有四个隐患。第一，<code>while</code> 循环改的是入参字符串本身，<code>str[j] = 32;</code> 直接写用户传进来的缓冲区，只读段就会崩；原稿在字符设备 <code>write()</code> 里先 <code>copy_from_user()</code> 到局部数组再调用，所以没炸，但函数本身的契约不安全，改成局部变量判空即可。第二，<code>x &gt; 121</code> 的边界：6 列一组，从 0 起按 6 步进，最后一组起点 120 占 120~125，屏幕到 127 为止；<code>x &gt; 121</code> 会放行 121 起写，占 121~126，虽然没出界，但打乱了 6 列对齐，所以改成 <code>x &gt; 120</code>。第三，没有页边界检查，<code>page++</code> 之后没判断是否超过 7，字符串太长会写到不存在的页。第四，没有返回值，写失败（<code>-ENXIO</code>）全被吞掉，用户态看不到，要把 <code>oled_write_data()</code> 的返回值往上冒。</p>
 <p>对齐一页的写法只适合固定排版。要真正按像素坐标写字，得在影子缓冲区里做逐像素位操作，实现 <code>oled_draw_char_pixel(x, y, c)</code>，每一列按位拼进相邻两页的字节。比对齐版多十几行，但能做滚动、居中、任意 y 坐标。素材没做，本篇也不展开 —— 那是显示子系统的话题。</p>
 <p>上板验证就是 <code>./main &quot;hello zhengyang&quot;</code>，屏幕显示对应字符串，<code>lsmod</code> 里能查到 <code>oled_dev</code>，<code>rmmod oled_drv</code> 后 <code>oled remove</code> 打印出来。素材原文配的屏幕照片在抓取时丢失了，这里只有文字记录。</p>
 <h2 id="十七字库的制作与使用" tabindex="-1">十七、字库的制作与使用 <a class="header-anchor" href="#十七字库的制作与使用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>

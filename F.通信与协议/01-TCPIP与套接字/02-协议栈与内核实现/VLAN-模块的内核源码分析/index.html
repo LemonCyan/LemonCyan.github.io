@@ -194,6 +194,7 @@
 <p>本篇只讲内核源码：VLAN 虚拟设备在内核里是什么结构、怎么注册出来、发的时候标签插在哪、收的时候标签在哪剥。不讲「VLAN 是什么」「VID 和 PVID 怎么配」——那些在《VLAN 原理与配置》里。也不讲网桥转发算法本身，只在第八章说清楚 VLAN 设备进网桥后收发走哪条路。代码基准是 linux 3.14 的 <code>net/8021q/</code>，遇到 2.6.x 的老实现会在关键处点一句，因为网上流传的分析文章大半是 2.6 时代的，混着看会迷惑。</p>
 <p>一句话抓住主线：VLAN 设备是一个虚拟网络设备，它没有自己的硬件，<code>vlan_dev_priv</code> 建在一个真实设备之上。收的时候由它剥掉帧头那 4 字节，发的时候由它插进去。内核视角里它和物理网卡没有区别——都是 <code>struct net_device</code>，所以能配 IP、能进网桥、能被策略路由选中，这也是整个模块设计的立足点。</p>
 </blockquote>
+<p><strong>版本核对（对照 v3.14 源码）</strong>：本篇不少代码块和叙述混入了 2.6 时代的实现，不能整体当作 3.14 的 <code>net/8021q/</code> 源码。已确认的出入：①3.14 的接收主干是 <code>__netif_receive_skb_core()</code> 里的 <code>vlan_untag()</code> + <code>vlan_do_receive()</code>，没有 <code>vlan_skb_recv</code>、<code>vlan_hwaccel_do_receive</code> 和 0x8100 的 <code>packet_type</code> 注册；②VLAN 处理在网桥 <code>rx_handler</code> 之前，不在 <code>rx_handler</code> 之后；③VLAN 设备组仍是 <code>net_device-&gt;vlan_info</code> 里的 <code>vlan_group</code> 二维数组，没有 <code>real_dev-&gt;vlan_list</code> 链表；④<code>vlan_dev_init()</code> 只切换 <code>header_ops</code>/<code>hard_header_len</code>，没有 <code>vlan_netdev_accel_ops</code>。下面在相关段落逐条注明，代码块保持原样供对照。</p>
 <h2 id="一vlan-模块在内核里的位置" tabindex="-1">一、VLAN 模块在内核里的位置 <a class="header-anchor" href="#一vlan-模块在内核里的位置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先看目录。VLAN 功能的代码在 <code>net/8021q/</code> 下，编译出来是一个独立模块 <code>8021q.ko</code>，也可以直接编进内核。别去 <code>net/core/</code> 或驱动目录找，那些地方只有配合它的钩子。</p>
 <div class="table-wrap"><table><thead>
@@ -283,7 +284,7 @@ vlan_ioctl_set(vlan_ioctl_handler);
        --&gt; skb-&gt;dev 改成 eth0.100，剥掉标签 --&gt; netif_rx 再走一遍
        --&gt; IP 层看到的是 eth0.100 收的包
 </code></pre></div></code></pre>
-<p>这张图里有个点值得停一下：<strong>VLAN 设备对外是一个完整的 <code>net_device</code>，所以上层完全不知道标签这回事</strong>。你给 <code>eth0.100</code> 配 IP，路由表里出接口写 <code>eth0.100</code>，ARP 邻居表挂在 <code>eth0.100</code> 上，iptables 的 <code>-i eth0.100</code> 能用——这些能够成立，全靠 <code>net_device</code> 这一层抽象。内核没有为 VLAN 设备另造一套对象体系，这是它简洁的地方。</p>
+<p>这张图里要注意：<strong>VLAN 设备对外是一个完整的 <code>net_device</code>，所以上层完全不知道标签这回事</strong>。你给 <code>eth0.100</code> 配 IP，路由表里出接口写 <code>eth0.100</code>，ARP 邻居表挂在 <code>eth0.100</code> 上，iptables 的 <code>-i eth0.100</code> 能用——这些能够成立，全靠 <code>net_device</code> 这一层抽象。内核没有为 VLAN 设备另造一套对象体系，这是它简洁的地方。</p>
 <p><code>register_vlan_device</code> 的注释写得很直白：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Attach a VLAN device to a mac address (ie Ethernet Card).
  * Returns 0 if the device was created or a negative error code otherwise.
@@ -439,7 +440,7 @@ vlan_ioctl_set(vlan_ioctl_handler);
 </code></pre></div></code></pre>
 <p>所以拿到 <code>net_device *</code> 就等于拿到了全部 VLAN 私有数据，一次指针偏移而已，没有查表。</p>
 <p>一个坑：老文章里这个结构体叫 <code>struct vlan_dev_info</code>，取数据的宏叫 <code>vlan_dev_info(dev)</code>。这个命名在 linux 3.10 左右被改成了 <code>vlan_dev_priv</code>。你照 2.6 的文章去 3.14 的代码里搜 <code>vlan_dev_info</code>，搜不到，别以为代码被删了。</p>
-<p>还差一个历史包袱要交代：<code>struct vlan_group</code>。</p>
+<p>接着看负责查找的容器：<code>struct vlan_group</code>（3.14 里它挂在每个真实设备的 <code>struct vlan_info</code> 中，<code>net_device-&gt;vlan_info</code> 指向它）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">vlan_group</span> {</span>
     <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> nr_vlan_devs;
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hlist_node</span> <span class="hljs-title">hlist</span>;</span>                        <span class="hljs-comment">/* linked list */</span>
@@ -447,9 +448,10 @@ vlan_ioctl_set(vlan_ioctl_handler);
                                              [<span class="hljs-title">VLAN_GROUP_ARRAY_SPLIT_PARTS</span>];</span>
 };
 </code></pre></div></code></pre>
-<p>这是 2.6 / 早期 3.x 的做法：一块真实网卡上挂的所有 VLAN 设备，塞进一个二维指针数组，第一维是协议（0x8100 / 0x88a8），第二维是 VID 分段；数组本身又挂在一个全局哈希表上：</p>
+<p>3.14 里也是这样：一块真实网卡上挂的所有 VLAN 设备，塞进 <code>vlan_info-&gt;grp</code> 的二维指针数组，第一维是协议（0x8100 / 0x88a8），第二维是 VID 分段，用到哪段才分配哪段：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hlist_head</span> <span class="hljs-title">vlan_group_hash</span>[<span class="hljs-title">VLAN_GRP_HASH_SIZE</span>];</span>
 </code></pre></div></code></pre>
+<p>（上面这个 <code>vlan_group_hash</code> 是 2.6 时代的写法；3.14 没有这个全局哈希表，<code>vlan_group</code> 直接放在每个真实设备的 <code>vlan_info</code> 里。）</p>
 <p>为什么不把链表头直接塞进 <code>struct net_device</code>？源码作者自己讨论过这个问题：塞进去查找更快，省掉哈希计算；但每个 <code>net_device</code> 都要多一个链表指针，全系统几万个设备就是几万次额外内存。这是内存和性能的取舍。</p>
 <p>查找和设置就围绕这个二维数组：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 功能：根据 vlan id 以及 vlan_group 变量，查找符合条件的 vlan device */</span>
@@ -478,7 +480,27 @@ vlan_ioctl_set(vlan_ioctl_handler);
 }
 </code></pre></div></code></pre>
 <p>用 CIDR 分段是为了省内存：VID 有 4096 个，一次性铺满太浪费，按 <code>VLAN_GROUP_ARRAY_PART_LEN</code> 切段，用到哪段才分配哪段。</p>
-<p>到了 3.10 之后，<code>vlan_group</code> 被整个删掉了，取而代之的是 <code>struct net_device</code> 里一个 <code>struct list_head vlan_list</code>，所有 VLAN 设备通过 <code>vlan_dev_priv(dev)-&gt;hlist</code> 挂上去。查找退化成遍历链表：</p>
+<p>3.14 里 <code>vlan_group</code> 并没有被删掉（6.x 里它还在）：设备挂在 <code>net_device-&gt;vlan_info-&gt;grp</code> 里，查找走上面那个二维数组。3.14 的 <code>__vlan_find_dev_deep()</code> 长这样：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_device</span> *__<span class="hljs-title">vlan_find_dev_deep</span>(<span class="hljs-keyword">struct</span> <span class="hljs-title">net_device</span> *<span class="hljs-title">dev</span>,
+                                        __<span class="hljs-title">be16</span> <span class="hljs-title">vlan_proto</span>, <span class="hljs-title">u16</span> <span class="hljs-title">vlan_id</span>)
+{</span>
+    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">vlan_info</span> *<span class="hljs-title">vlan_info</span> =</span> rcu_dereference(dev-&gt;vlan_info);
+
+    <span class="hljs-keyword">if</span> (vlan_info) {
+        <span class="hljs-keyword">return</span> vlan_group_get_device(&amp;vlan_info-&gt;grp,
+                                     vlan_proto, vlan_id);
+    } <span class="hljs-keyword">else</span> {
+        <span class="hljs-keyword">struct</span> net_device *upper_dev;
+
+        upper_dev = netdev_master_upper_dev_get_rcu(dev);
+        <span class="hljs-keyword">if</span> (upper_dev)
+            <span class="hljs-keyword">return</span> __vlan_find_dev_deep(upper_dev,
+                                        vlan_proto, vlan_id);
+    }
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+}
+</code></pre></div></code></pre>
+<p>（下面这段 <code>real_dev-&gt;vlan_list</code> + <code>hlist_for_each_entry_rcu()</code> 的写法不是 3.14 的代码，<code>struct net_device</code> 里也没有 <code>vlan_list</code> 字段；当作误抄的示意看，别去源码里找：）</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_device</span> *__<span class="hljs-title">vlan_find_dev_deep</span>(<span class="hljs-keyword">struct</span> <span class="hljs-title">net_device</span> *<span class="hljs-title">real_dev</span>,
                                         __<span class="hljs-title">be16</span> <span class="hljs-title">vlan_proto</span>, <span class="hljs-title">u16</span> <span class="hljs-title">vlan_id</span>)
 {</span>
@@ -504,7 +526,7 @@ vlan_ioctl_set(vlan_ioctl_handler);
     <span class="hljs-keyword">return</span> found;
 }
 </code></pre></div></code></pre>
-<p>一块网卡上挂不了几个 VLAN，遍历比哈希更快也更好写。老代码里的 <code>VLAN_GROUP_ARRAY_SPLIT_PARTS</code>、<code>vlan_group_hash</code> 这些符号在新内核里全没了，读到相关分析要能分清年代。</p>
+<p><code>VLAN_GROUP_ARRAY_SPLIT_PARTS</code>、<code>vlan_group_get_device()</code>、<code>vlan_group_set_device()</code> 这些符号在 3.14 和之后的 6.x 里都还在；只有 <code>vlan_group_hash</code> 那种全局哈希是 2.6 的老写法。</p>
 <p>数据结构的账到此结清。后面所有流程都只操作这几样东西：<code>vlan_dev_priv</code> 里的 <code>vlan_id</code>、<code>flags</code>、<code>real_dev</code>，外加 <code>skb</code> 上的 <code>vlan_tci</code> 字段。</p>
 <h2 id="三vlan-设备的注册与创建" tabindex="-1">三、VLAN 设备的注册与创建 <a class="header-anchor" href="#三vlan-设备的注册与创建"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>建一个 VLAN 设备有两条入口，殊途同归：</p>
@@ -517,7 +539,7 @@ vconfig add eth0 100
                                         └─&gt; ADD_VLAN_CMD
                                                 └─&gt; register_vlan_device
 </code></pre></div></code></pre>
-<p><code>register_vlan_device</code> 是两条路的汇合点，也是整个模块最值得读的函数之一。它做的事用一句话说清：申请一个 <code>net_device</code>，把 VLAN 私有数据填好，把 <code>netdev_ops</code> 指到 VLAN 自己的那套回调上，然后注册进系统。</p>
+<p>两条路的汇合点其实是 <code>register_vlan_dev()</code>（<code>register_vlan_device()</code> 只是 ioctl 那条路的前置封装：校验、命名、<code>alloc_netdev</code>、填私有数据，再调 <code>register_vlan_dev()</code>）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Attach a VLAN device to a mac address (ie Ethernet Card).
  * Returns 0 if the device was created or a negative error code otherwise.
  */</span>
@@ -676,7 +698,7 @@ out_free_newdev:
 <li><code>dent = NULL</code>，procfs 目录项等注册成功后再加。</li>
 <li><code>flags = VLAN_FLAG_REORDER_HDR</code>，默认开<strong>重排头</strong>。这个位决定收发时标签的插入时机，第五章细说。</li>
 </ul>
-<p>第五段 <code>register_vlan_dev</code>，光看名字像是「注册设备」，实际还多两件事：</p>
+<p>第五段调 <code>register_vlan_dev</code>。下面的代码块与 3.14 源码对不上，先看它想表达的流程，再看代码块后的更正：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">register_vlan_dev</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *dev)</span>
 {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">vlan_dev_priv</span> *<span class="hljs-title">vlan</span> =</span> vlan_dev_priv(dev);
@@ -704,7 +726,8 @@ out_free_newdev:
     ...
 }
 </code></pre></div></code></pre>
-<p>三件事：<code>dev_hold(real_dev)</code> 给真实网卡加引用计数，<code>netdev_upper_dev_link</code> 建立上下层从属关系（<code>ip link</code> 输出里那层 <code>master</code>/<code>vlan</code> 的缩进就是它），<code>hlist_add_head_rcu</code> 挂进 <code>real_dev-&gt;vlan_list</code> 供查找。<code>dev_hold(dev)</code> 是给 procfs 那个 class 地址加的账。卸载时逐项反向拆掉，<code>unregister_vlan_dev</code> 里一一对应。</p>
+<p>（上面这段 <code>register_vlan_dev</code> 不是 3.14 的源码。3.14 的实际顺序是：<code>vlan_vid_add()</code> → 取 <code>real_dev-&gt;vlan_info-&gt;grp</code> → 首次有 VLAN 设备时初始化 GVRP/MVRP applicant → <code>vlan_group_prealloc_vid()</code> → <code>register_netdevice(dev)</code> → <code>netdev_upper_dev_link(real_dev, dev)</code> → <code>dev_hold(real_dev)</code> → <code>netif_stacked_transfer_operstate()</code>/<code>linkwatch_fire_event()</code> → <code>vlan_group_set_device(grp, ...)</code> → <code>grp-&gt;nr_vlan_devs++</code>。没有 <code>dev_hold(dev)</code>，也没有 <code>hlist_add_head_rcu(&amp;vlan-&gt;hlist, &amp;real_dev-&gt;vlan_list)</code>；<code>vlan_proc_add_dev()</code> 是在 <code>vlan_newlink</code>/<code>vlan_ioctl_handler</code> 等调用方里做的。）</p>
+<p>3.14 里这些步骤各有分工：<code>vlan_vid_add()</code> 让真实网卡（及其 VLAN 加速驱动）登记这个 VID；<code>vlan_group_set_device()</code> 把 VLAN 设备放进 <code>grp</code> 的数组；<code>netdev_upper_dev_link()</code> 建立上下层关系；<code>dev_hold(real_dev)</code> 加引用计数。卸载时的逆操作在 <code>unregister_vlan_dev()</code> 里：清数组项、<code>netdev_upper_dev_unlink()</code>、<code>vlan_vid_del()</code>、<code>dev_put(real_dev)</code>。</p>
 <p>老 ioctl 那条路由 <code>vlan_ioctl_handler</code> 走。它先 <code>copy_from_user</code> 把参数捞进来，然后加 <code>rtnl_lock</code>——因为接下来要动设备链表，必须拿全局 RTNL 锁：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">vlan_ioctl_handler</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net *net, <span class="hljs-type">void</span> __user *arg)</span>
 {
@@ -819,7 +842,7 @@ out:
 <p><code>vlan_dev_vlan_id(dev)</code> 同理，返回 <code>vlan_dev_priv(dev)-&gt;vlan_id</code>。那个 <code>23</code> 就是 <code>IFNAMSIZ</code> 减一，是上面 <code>args.device1[23] = 0</code> 的来源。</p>
 <p>设备建好之后，<code>eth0.100</code> 出现在 <code>ip link</code> 里，但还没有 IP、没有 up。它能不能工作，取决于底下 <code>eth0</code> 的状态，也取决于它自己的 <code>netdev_ops</code>——下一章。</p>
 <h2 id="四vlan_opsnetdev_ops-的实现" tabindex="-1">四、vlan_ops：netdev_ops 的实现 <a class="header-anchor" href="#四vlan_opsnetdev_ops-的实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>vlan_setup</code> 里把 <code>dev-&gt;netdev_ops</code> 指向了 <code>vlan_netdev_ops</code>，但这只是一份「兜底」赋值。真正定下来是在 <code>vlan_dev_init</code> 里，它会根据真实网卡有没有硬件 VLAN 能力，在两个 ops 表之间选一个：</p>
+<p><code>vlan_setup</code> 里把 <code>dev-&gt;netdev_ops</code> 指向 <code>vlan_netdev_ops</code>，<code>vlan_dev_init</code>（<code>ndo_init</code>）里也是固定用 <code>vlan_netdev_ops</code>，只按真实网卡有没有硬件 VLAN 能力切换 <code>header_ops</code> 和 <code>hard_header_len</code>。下面代码块里的 <code>vlan_netdev_accel_ops</code> 在 3.14 里并不存在，3.14 的实际写法看代码块后的说明：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">vlan_dev_init</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *dev)</span>
 {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">vlan_dev_priv</span> *<span class="hljs-title">vlan</span> =</span> vlan_dev_priv(dev);
@@ -846,14 +869,27 @@ out:
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>这段是硬件加速和软件路径的分岔口，第七、八两章反复回来看它。现在先记住两点结论：</p>
+<p>（3.14 的实际逻辑是：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (vlan_hw_offload_capable(real_dev-&gt;features,
+                            vlan_dev_priv(dev)-&gt;vlan_proto)) {
+    dev-&gt;header_ops      = &amp;vlan_passthru_header_ops;
+    dev-&gt;hard_header_len = real_dev-&gt;hard_header_len;
+} <span class="hljs-keyword">else</span> {
+    dev-&gt;header_ops      = &amp;vlan_header_ops;
+    dev-&gt;hard_header_len = real_dev-&gt;hard_header_len + VLAN_HLEN;
+}
+dev-&gt;netdev_ops = &amp;vlan_netdev_ops;
+</code></pre></div></code></pre>
+<p>）</p>
+<p>这段是硬件加速和软件路径的分岔口，第七、八两章反复回来看它。现在先记住两点结论（按 3.14）：</p>
 <ul>
-<li>网卡能自己插标签（<code>NETIF_F_HW_VLAN_CTAG_TX</code>）→ 用 <code>vlan_netdev_accel_ops</code>，<code>hard_header_len</code> 不含那 4 字节，也不改 <code>header_ops</code>。</li>
-<li>网卡不能 → 用 <code>vlan_netdev_ops</code>，<code>hard_header_len = real_dev-&gt;hard_header_len + VLAN_HLEN</code>（18 而不是 14），<code>header_ops</code> 换成 VLAN 自己那套。</li>
+<li>网卡能自己插标签（<code>vlan_hw_offload_capable(real_dev-&gt;features, vlan_proto)</code>）→ <code>header_ops = &amp;vlan_passthru_header_ops</code>，<code>hard_header_len</code> 不含那 4 字节。</li>
+<li>网卡不能 → <code>header_ops = &amp;vlan_header_ops</code>（<code>vlan_dev_hard_header</code>），<code>hard_header_len = real_dev-&gt;hard_header_len + VLAN_HLEN</code>（18 而不是 14）。</li>
+<li>两种情况的 <code>netdev_ops</code> 都是 <code>vlan_netdev_ops</code>，没有 <code>vlan_netdev_accel_ops</code> 这张表。</li>
 </ul>
 <p><code>hard_header_len</code> 加 4 不是摆设。上层按它算 headroom，<code>skb_realloc_headroom</code> 会多留 4 字节，正好够 <code>skb_push</code> 塞标签。</p>
-<p><code>vlan_dev_init</code> 挂在哪？它是 <code>netdev_ops-&gt;ndo_init</code>。设备注册时 <code>register_netdevice</code> 会调一次，返回非 0 就注册失败。对应的 <code>ndo_uninit</code> 是 <code>vlan_dev_uninit</code>，负责 <code>vlan_vid_del</code> 撤掉协议注册。</p>
-<p><code>vlan_netdev_ops</code> 这张表不长，逐项都有明确用意：</p>
+<p><code>vlan_dev_init</code> 挂在哪？它是 <code>netdev_ops-&gt;ndo_init</code>。设备注册时 <code>register_netdevice</code> 会调一次，返回非 0 就注册失败。对应的 <code>ndo_uninit</code> 是 <code>vlan_dev_uninit</code>，3.14 里只负责释放 per-CPU 统计和 egress 映射链表；<code>vlan_vid_del()</code> 是在 <code>unregister_vlan_dev()</code> 里调用的。</p>
+<p><code>vlan_netdev_ops</code> 里和 VLAN 语义相关的几项（3.14 还有 <code>ndo_change_mtu</code>、<code>ndo_validate_addr</code>、<code>ndo_set_mac_address</code>、<code>ndo_do_ioctl</code> 以及 FCoE/netpoll 项，这里只列一部分）：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>回调</th>
@@ -865,12 +901,12 @@ out:
 <tr>
 <td><code>ndo_init</code></td>
 <td><code>vlan_dev_init</code></td>
-<td>选 ops 表、设 header_ops 和 hard_header_len</td>
+<td>按真实网卡能力设 header_ops 和 hard_header_len</td>
 </tr>
 <tr>
 <td><code>ndo_uninit</code></td>
 <td><code>vlan_dev_uninit</code></td>
-<td>撤掉 VID 相关的协议注册</td>
+<td>释放 per-CPU 统计和 egress 映射链表</td>
 </tr>
 <tr>
 <td><code>ndo_open</code></td>
@@ -899,7 +935,7 @@ out:
 </tr>
 <tr>
 <td><code>ndo_fix_features</code></td>
-<td><code>vlan_fix_features</code></td>
+<td><code>vlan_dev_fix_features</code></td>
 <td>按真实网卡能力裁 capabilities</td>
 </tr>
 <tr>
@@ -909,7 +945,7 @@ out:
 </tr>
 <tr>
 <td><code>ndo_neigh_setup</code></td>
-<td><code>vlan_neigh_setup</code></td>
+<td><code>vlan_dev_neigh_setup</code></td>
 <td>让邻居表知道接口类型</td>
 </tr>
 </tbody>
@@ -918,7 +954,7 @@ out:
 <li>查底层状态：<code>if (!(real_dev-&gt;flags &amp; IFF_UP) &amp;&amp; !(vlan-&gt;flags &amp; VLAN_FLAG_LOOSE_BINDING)) return -ENETDOWN;</code></li>
 <li><code>dev_uc_add(real_dev, dev-&gt;dev_addr)</code>：VLAN 设备的 MAC 和真实网卡不同时，把它注册到真实网卡的单播地址表。</li>
 <li><code>IFF_ALLMULTI</code> 时 <code>dev_set_allmulti(real_dev, 1)</code>，<code>IFF_PROMISC</code> 时 <code>dev_set_promiscuity(real_dev, 1)</code>。</li>
-<li><code>netif_carrier_off(dev)</code>，随后等真实网卡 carrier 变化时由 <code>netdev_upper_dev_link</code> 建的上层关系通知下来。</li>
+<li>按 flags 发 GVRP/MVRP 的 join 请求；如果真实网卡 carrier 正常就 <code>netif_carrier_on(dev)</code>。只有前面某步失败时才走 <code>netif_carrier_off(dev)</code>。</li>
 </ol>
 <p>第 1 条里的 <code>VLAN_FLAG_LOOSE_BINDING</code> 是实用开关。默认情况下底层网卡 down 了，VLAN 设备 up 会失败并返回 <code>-ENETDOWN</code>；打开 loose binding（<code>ip link set eth0.100 type vlan loose_binding on</code>）就允许在底层没 up 时先把 VLAN 设备 up 起来，等底层起来再通。做网络自动化脚本时这个位能省不少事。</p>
 <p>第 2、3 条是把 VLAN 设备的状态<strong>透传</strong>给真实网卡。为什么必须透传？因为真实网卡不认识 VLAN 设备，收到的帧是带标签的，混杂模式必须由真实网卡打开，才能把不属于自己 MAC 的帧也捞上来给 VLAN 层处理。</p>
@@ -1135,7 +1171,7 @@ dev_queue_xmit --&gt; dev_hard_start_xmit
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>u32 vlan_qos = (vlan_prio &lt;&lt; VLAN_PRIO_SHIFT) &amp; VLAN_PRIO_MASK;
 </code></pre></div></code></pre>
 <p><code>VLAN_PRIO_SHIFT</code> 是 13，<code>VLAN_PRIO_MASK</code> 是 <code>0xe000</code>。TCI 的 bit15-13 是优先级，紧挨其上的 bit12 是 DEI，低 12 位是 VID，所以优先级要左移 13 位。<code>vlan_dev_set_egress_priority</code> 分两步：先在 <code>(skb_prio &amp; 0xF)</code> 那个桶的链表里找同 <code>priority</code> 的节点，找到就改 <code>vlan_qos</code> 并维护 <code>nr_egress_mappings</code>（只在值从 0 变非 0 或反之时动计数）；找不到就 <code>kmalloc</code> 一个新节点插到桶头，插之前先 <code>smp_wmb()</code> 保证字段都已落内存，再发布指针。</p>
-<p>第 2 步 <code>skb-&gt;dev = vlan-&gt;real_dev</code> 是整个发送路径的枢纽。在它之前 <code>dev</code> 是 <code>eth0.100</code>，之后 <code>skb-&gt;dev</code> 是 <code>eth0</code>。为什么必须在 <code>dev_queue_xmit</code> 之前改？因为 <code>dev_queue_xmit</code> 会拿 <code>skb-&gt;dev</code> 找发送队列、找 qdisc、找驱动的 <code>ndo_start_xmit</code>。指向虚拟设备会直接空指针。</p>
+<p>第 2 步 <code>skb-&gt;dev = vlan-&gt;real_dev</code> 是整个发送路径的枢纽。在它之前 <code>dev</code> 是 <code>eth0.100</code>，之后 <code>skb-&gt;dev</code> 是 <code>eth0</code>。为什么必须在 <code>dev_queue_xmit</code> 之前改？因为 <code>dev_queue_xmit</code> 会拿 <code>skb-&gt;dev</code> 找发送队列、找 qdisc、找驱动的 <code>ndo_start_xmit</code>。还指向 VLAN 设备的话，它又会进 <code>vlan_dev_hard_start_xmit</code>，自己调自己，也找不到真实网卡的队列。</p>
 <p>第 3 步前面那个 <code>netpoll_tx_running</code> 分支是网络控制台（netpoll）专用的旁路。netconsole 打印日志时走的是轮询模式，不能进正常队列，所以直接调 <code>vlan_netpoll_send_skb</code> 把标签插好再 <code>ndo_start_xmit</code>。</p>
 <p>第 4 步统计，注意 <code>len = skb-&gt;len</code> 是在 <code>dev_queue_xmit</code> <strong>之前</strong>取的——<code>dev_queue_xmit</code> 会改 skb（比如 GSO 分段），取完再用会算错字节数。</p>
 <p>老版本（2.6 / 早期 3.x）的发送函数长得不一样，标签是用 <code>__vlan_put_tag</code> 真往帧里插的：</p>
@@ -1189,7 +1225,7 @@ skb-&gt;dev = vlan_dev_info(dev)-&gt;real_dev;   <span class="hljs-comment">/* �
 <th>路径</th>
 <th>触发条件</th>
 <th>skb 状态</th>
-<th>处理函数</th>
+<th>3.14 的处理函数</th>
 </tr>
 </thead>
 <tbody>
@@ -1197,16 +1233,16 @@ skb-&gt;dev = vlan_dev_info(dev)-&gt;real_dev;   <span class="hljs-comment">/* �
 <td>硬件加速</td>
 <td>网卡剥离标签，置 <code>skb-&gt;vlan_tci</code></td>
 <td>帧里没有标签，<code>protocol</code> 已是内层类型</td>
-<td><code>vlan_hwaccel_do_receive</code></td>
+<td><code>vlan_do_receive()</code></td>
 </tr>
 <tr>
 <td>软件路径</td>
 <td>帧里带 0x8100，<code>skb-&gt;protocol == 0x8100</code></td>
 <td>帧里 4 字节还在</td>
-<td><code>vlan_skb_recv</code></td>
+<td><code>vlan_untag()</code> 摘掉标签后同样进 <code>vlan_do_receive()</code></td>
 </tr>
 </tbody>
-</table></div><p>两条路径都在 <code>netif_receive_skb</code> 这个交汇点上分出来。3.14 的主干逻辑（裁掉和 VLAN 无关的）：</p>
+</table></div><p>两条路径都在 <code>netif_receive_skb</code> 这个交汇点上分出来。3.14 的 <code>__netif_receive_skb_core()</code> 顺序是：协议为 0x8100/0x88a8 时先 <code>vlan_untag()</code> 摘标签 → ptype_all 抓包点 → <code>if (vlan_tx_tag_present(skb)) { ... if (vlan_do_receive(&amp;skb)) goto another_round; }</code> → <code>rx_handler</code>（网桥/macvlan）→ <code>ptype_base</code> 分发。3.14 里没有 <code>vlan_skb_recv</code>/<code>vlan_hwaccel_do_receive</code>（那是 2.6 时代的函数），也没有 0x8100 的 packet_type 注册。下面的旧伪码和 <code>vlan_skb_recv</code> 代码块只作年代对照：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">netif_receive_skb</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> sk_buff *skb)</span>
 {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">packet_type</span> *<span class="hljs-title">ptype</span>, *<span class="hljs-title">pt_prev</span>;</span>
@@ -1243,8 +1279,8 @@ skb-&gt;dev = vlan_dev_info(dev)-&gt;real_dev;   <span class="hljs-comment">/* �
 <p>三个观察点。</p>
 <p>第一，<code>skb-&gt;vlan_tci &amp;&amp; vlan_hwaccel_do_receive(skb)</code> 这一行是硬件加速路径的入口，它在 <code>ptype_all</code> 遍历之前就把包处理掉了，直接返回。所以开了硬件 VLAN offload 的机器上，抓包工具在物理网卡上看到的是剥掉标签的帧。</p>
 <p>第二，为什么软件路径能命中？因为<strong>不支持 VLAN 的网卡把 0x8100 当普通 ethertype 收上来</strong>。驱动填 <code>skb-&gt;protocol</code> 的规则是「取帧的第 13、14 字节」，也就是 <code>h_vlan_proto</code>，于是 <code>skb-&gt;protocol</code> 就成了 0x8100。这行为在协议栈看来和收到了一个「以太网类型为 0x8100 的帧」没区别，于是按常规去 <code>ptype_base</code> 哈希桶里找注册了这个类型的处理函数。</p>
-<p>第三，<code>handle_bridge</code> 排在 VLAN 之前。这个顺序有实际影响，第八章讲。</p>
-<p><code>ptype_base</code> 里那个 0x8100 的处理函数，是模块加载时注册的：</p>
+<p>第三，这段伪码里 <code>handle_bridge</code> 排在 VLAN 之前，那是 2.6 的顺序；3.14 的 <code>vlan_do_receive()</code> 在 <code>rx_handler</code> 之前，见第八章的更正。</p>
+<p>（2.6 时代）<code>ptype_base</code> 里那个 0x8100 的处理函数是模块加载时注册的；3.14 已经没有这个注册，软件路径在 <code>__netif_receive_skb_core()</code> 的 <code>vlan_untag()</code> 里处理：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">packet_type</span> <span class="hljs-title">vlan_packet_type</span> __<span class="hljs-title">read_mostly</span> =</span> {
     .type = cpu_to_be16(ETH_P_8021Q),
     .func = vlan_skb_recv,   <span class="hljs-comment">/* VLAN receive method */</span>
@@ -1319,7 +1355,7 @@ err_free:
 <p><code>pskb_may_pull(skb, VLAN_HLEN)</code> 保证 <code>skb-&gt;data</code> 处至少有 4 个字节线性可读。标签如果落在非线性（分页）的片段里，这时 <code>pskb_may_pull</code> 会把它拉到线性区。没这一步，直接解引用 <code>vhdr-&gt;h_vlan_TCI</code> 就是读越界。</p>
 <p><code>SKB 数据结构</code>这块有个细节容易错：<code>vhdr = (struct vlan_hdr *)skb-&gt;data</code>。此时 <code>skb-&gt;data</code> 指向的是标签起点，不是帧头。因为驱动在 <code>eth_type_trans</code> 里已经 <code>skb_pull</code> 过 14 字节了。所以 <code>skb-&gt;data</code> 正好落在 TCI 上。</p>
 <p><code>__find_vlan_dev(dev, vlan_id)</code> 用真实设备和 VID 找到虚拟设备。找不到就丢弃——说明这块网卡上没建过这个 VID 的 VLAN 设备，这个带标签的帧没人要。</p>
-<p><code>skb_pull_rcsum(skb, VLAN_HLEN)</code> 同时做两件事：<code>skb_pull</code> 把 4 字节标签从线性区摘掉（<code>data</code> 后移 4），<code>rcsum</code> 修正校验和。如果上一步是硬件校验和卸载（<code>CHECKSUM_UNNECESSARY</code>），<code>rcsum</code> 会改成 <code>CHECKSUM_COMPLETE</code> 让后面的协议层重算。<strong>注意它只动 <code>data</code> 指针，帧内容没变</strong>——标签 4 字节还留在那块内存里，只是不在 <code>data</code> 之前了。</p>
+<p><code>skb_pull_rcsum(skb, VLAN_HLEN)</code> 做两件事：<code>skb-&gt;len</code> 减 4；<code>skb_postpull_rcsum()</code> 只有在 <code>ip_summed == CHECKSUM_COMPLETE</code> 时才扣掉被摘 4 字节的校验和，不会把 <code>CHECKSUM_UNNECESSARY</code> 改成别的状态；最后 <code>skb-&gt;data += 4</code>。<strong>注意它只动 <code>data</code> 指针，帧内容没变</strong>——标签 4 字节还留在那块内存里，只是不在 <code>data</code> 之前了。</p>
 <p><code>vlan_set_encap_proto</code> 把 <code>skb-&gt;protocol</code> 从 0x8100 改成内层的真实类型：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">vlan_set_encap_proto</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> sk_buff *skb,
                                         <span class="hljs-keyword">struct</span> vlan_hdr *vhdr)</span>
@@ -1372,7 +1408,7 @@ err_free:
 <p>最后 <code>netif_rx(skb)</code> 把包<strong>再送回协议栈一次</strong>。因为 <code>skb-&gt;dev</code> 已经变成了 <code>eth0.100</code>、<code>skb-&gt;protocol</code> 已经变成内层类型、标签已经抹掉，第二次进 <code>netif_receive_skb</code> 时走的完全是另一条路：bridge 不会重复处理（有标志位）、0x8100 的 <code>packet_type</code> 不会再命中（<code>protocol</code> 变了），直接进 IP/ARP 的处理函数。</p>
 <p><code>netif_receive_skb</code> 这个函数在报文接收中会<strong>多次进入</strong>，这一点读代码时要有心理准备：网卡驱动收到报文是第一趟（<code>dev=eth0</code>），bridge 处理完后重入一趟（<code>dev</code> 换成 <code>br0</code> 或另一个口），vlan 处理完成后又重入一趟（<code>dev=eth0.100</code>）。</p>
 <p>bridge 处理完会设置标志，再次进入时 <code>handle_bridge</code> 会跳过，所以不会死循环。VLAN 这一趟同理——<code>skb-&gt;vlan_tci</code> 已被清零、<code>protocol</code> 已改，硬件加速分支和 0x8100 分支都不会再命中。</p>
-<p>3.x 还有另一条更常用的路径，不再走 <code>netif_rx</code> 重入，而是在 <code>netif_receive_skb</code> 内部就地转换。这就是 <code>vlan_untag</code> 加 <code>vlan_do_receive</code>：</p>
+<p>3.14 用的就是这条路：不再走 <code>netif_rx</code> 重入，而是在 <code>__netif_receive_skb_core()</code> 内部就地转换。这就是 <code>vlan_untag</code> 加 <code>vlan_do_receive</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">bool</span> <span class="hljs-title function_">vlan_do_receive</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> sk_buff **skbp)</span>
 {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">sk_buff</span> *<span class="hljs-title">skb</span> =</span> *skbp;
@@ -1435,14 +1471,14 @@ err_free:
 </thead>
 <tbody>
 <tr>
-<td>接收注册方式</td>
-<td><code>dev_add_pack</code>，注册进三层协议链表</td>
-<td><code>packet_type</code> 加 <code>netif_receive_skb</code> 里的 <code>vlan_untag</code></td>
+<td>接收入口</td>
+<td><code>dev_add_pack</code> 注册 0x8100 packet_type</td>
+<td><code>__netif_receive_skb_core()</code> 里的 <code>vlan_untag()</code> + <code>vlan_do_receive()</code>，不再单独注册 packet_type</td>
 </tr>
 <tr>
 <td>剥标签的位置</td>
 <td>VLAN 的接收函数里，改完 <code>skb-&gt;dev</code> 之后</td>
-<td><code>netif_receive_skb</code> 里，改 <code>skb-&gt;dev</code> 之前</td>
+<td><code>vlan_untag()</code> 在改 <code>skb-&gt;dev</code> 之前摘掉标签</td>
 </tr>
 <tr>
 <td>二次入栈</td>
@@ -1460,7 +1496,7 @@ err_free:
 <td>在 real dev 处加/剥标签</td>
 </tr>
 </tbody>
-</table></div><p>最后这张表的最后一行是理解整个演进的钥匙：老实现把 VLAN 当「一个独立设备的事」，新实现把 VLAN 当「一块网卡的事」——标签在真实网卡这一层统一处理，VLAN 设备退化成纯粹的身份标识。这也解释了为什么 <code>skb-&gt;vlan_tci</code> 要设计成一个独立字段而不是帧内数据。</p>
+</table></div><p>最后一行是理解整个演进的钥匙：老实现把 VLAN 当「一个独立设备的事」，3.14 把标签处理更多挪到真实网卡这一层（<code>vlan_untag</code>/<code>vlan_do_receive</code>、<code>dev_hard_start_xmit</code>/硬件），但发送仍要经过 <code>vlan_dev_hard_start_xmit</code>，VLAN 设备不是纯身份标识。这也解释了为什么 <code>skb-&gt;vlan_tci</code> 要设计成一个独立字段而不是帧内数据。</p>
 <h2 id="七硬件加速与软件处理" tabindex="-1">七、硬件加速与软件处理 <a class="header-anchor" href="#七硬件加速与软件处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前面两章反复出现「网卡支持就……否则……」的分叉，这一章把两条路合并成一张图看清。</p>
 <p>标志位是这四对，名字随内核版本改过一次（<code>_CTAG_</code> 是 3.10 之后加的）：</p>
@@ -1545,9 +1581,9 @@ err_free:
 </tbody>
 </table></div><p>那个「抓包看到什么」的差异坑过不少人：在开了 <code>rx-vlan-offload</code> 的机器上 <code>tcpdump -i eth0</code> 看不到 802.1Q 标签，因为标签在驱动层就被摘走了，只有 <code>tcpdump -i eth0.100</code> 能看到解析好的内层报文。想看原始带标签的帧，得 <code>ethtool -K eth0 rxvlan off</code> 关掉卸载。反过来，虚拟化环境里为了让 guest 看到 VLAN，往往要求宿主机关掉 <code>txvlan</code>，否则虚拟机网卡收到的帧没标签，VLAN 感知的 guest 会认为是无标签帧。</p>
 <h2 id="八vlan-与网桥的交互" tabindex="-1">八、VLAN 与网桥的交互 <a class="header-anchor" href="#八vlan-与网桥的交互"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>顺序问题在第六章埋了伏笔：<code>netif_receive_skb</code> 里 <code>handle_bridge</code> 排在 VLAN 分发之前。这意味着<strong>带标签的帧先过网桥，再过 VLAN</strong>。这个顺序决定了两种常见的接法完全不同：</p>
-<p>第一种，把 VLAN 设备加进网桥（<code>brctl addif br1 eth0.100</code>）。帧的处理顺序是：网卡收包 → 网桥看 <code>skb-&gt;dev</code> 是 <code>eth0</code>，不是 <code>br1</code> 的成员，直接放行 → VLAN 剥标签、<code>skb-&gt;dev</code> 变 <code>eth0.100</code> → <code>netif_rx</code> 重入 → 网桥发现 <code>skb-&gt;dev</code> 是 <code>eth0.100</code>，属于 <code>br1</code>，开始转发。VLAN 设备作为网桥端口时，网桥看到的是已经剥干净的帧，转发出去时由出口端口的 VLAN 设备再插标签。</p>
-<p>第二种，把物理网卡加进网桥，让网桥自己做 VLAN 过滤（<code>bridge vlan add</code>）。这条路要求内核开了 <code>CONFIG_BRIDGE_VLAN_FILTERING</code>，网桥在 <code>handle_bridge</code> 里按 802.1Q 标签查 VLAN 表，<code>vlan_filtering=1</code> 时网桥自己解析 TCI。这时 VLAN 设备基本不参与，标签由网桥的 <code>br_handle_frame</code> 处理。</p>
+<p><strong>版本更正</strong>：<code>handle_bridge</code> 排在 VLAN 分发之前是 2.6 时代 <code>netif_receive_skb</code> 的顺序，3.14 不是这样。3.14 的 <code>__netif_receive_skb_core()</code> 先摘 tag、再在 <code>vlan_tx_tag_present(skb)</code> 时调用 <code>vlan_do_receive()</code>，命中 VLAN 设备就 <code>goto another_round</code> 重入；之后才轮到 <code>skb-&gt;dev-&gt;rx_handler</code>（网桥/macvlan）。没命中 VLAN 设备时，帧才带着标签落到网桥的 <code>rx_handler</code>。两种常见接法要按这个顺序看：</p>
+<p>第一种，把 VLAN 设备加进网桥（<code>brctl addif br1 eth0.100</code>）。3.14 下的处理顺序：网卡收包 → <code>vlan_untag()</code> 摘标签 → <code>vlan_do_receive()</code> 找到 <code>eth0.100</code>，把 <code>skb-&gt;dev</code> 改成 <code>eth0.100</code> → <code>goto another_round</code> 重入 → 这次 <code>skb-&gt;dev</code> 是 <code>eth0.100</code>，它的 <code>rx_handler</code> 是 <code>br1</code>，网桥开始转发。VLAN 设备作为网桥端口时，网桥看到的是已经剥干净的帧，转发出去时由出口端口的 VLAN 设备再插标签。</p>
+<p>第二种，把物理网卡加进网桥，让网桥自己做 VLAN 过滤（<code>bridge vlan add</code>）。这条路要求内核开了 <code>CONFIG_BRIDGE_VLAN_FILTERING</code>；物理口上没有对应 VID 的 VLAN 设备时，<code>vlan_do_receive()</code> 返回 false，带标签的帧落到网桥的 <code>rx_handler</code>（<code>br_handle_frame</code>）。<code>vlan_filtering=1</code> 时网桥按 802.1Q 标签查 VLAN 表。这时 VLAN 设备不参与，标签由网桥处理。</p>
 <p>两种接法别混着用。第一层 <code>eth0</code> 上既有 <code>eth0.100</code> 又在 <code>br0</code> 里，再叠一个 VLAN 感知网桥，帧会被剥两次或标签对不上，排查起来很费劲。</p>
 <p>还有一个细节：VLAN 设备的 <code>priv_flags</code> 带 <code>IFF_802_1Q_VLAN</code>，网桥据此在 <code>br_add_if</code> 里做特殊判断（比如不允许把 VLAN 设备设成 <code>br0</code> 的 <code>vlan_filtering</code> 端口）。读 <code>net/bridge/</code> 时看到 <code>is_vlan_dev()</code> 就知道是这一层。</p>
 <h2 id="九gvrp-与-vlan-的动态注册" tabindex="-1">九、GVRP 与 VLAN 的动态注册 <a class="header-anchor" href="#九gvrp-与-vlan-的动态注册"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1581,13 +1617,13 @@ err_free:
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>两处设计值得记：第一，<code>mask</code> 只允许改四个已定义的位，其他位传进来直接 <code>-EINVAL</code>，避免用户态把保留位写坏。第二，只在 <code>netif_running(dev)</code> 时才去发协议帧——设备没 up 就发了也没意义，等 up 的时候再补。</p>
-<p><code>vlan_gvrp_request_join</code> 在 <code>vlan_gvrp.c</code> 里，做的事就是构造一个 GARP 格式的帧，把本设备的 VID 通告出去。它注册在 <code>garp_init_applicant</code> 上，用 GARP 的通用状态机（<code>net/802/garp.c</code>），自己只提供 <code>vlan_gvrp_attr_*</code> 几个回调。MVRP 是同一套框架的另一个应用（<code>net/802/mrp.c</code>），走 <code>VLAN_FLAG_MVRP</code>。</p>
+<p>两处设计：第一，<code>mask</code> 只允许改四个已定义的位，其他位传进来直接 <code>-EINVAL</code>，避免用户态把保留位写坏。第二，只在 <code>netif_running(dev)</code> 时才去发协议帧——设备没 up 就发了也没意义，等 up 的时候再补。</p>
+<p><code>vlan_gvrp_request_join</code> 在 <code>vlan_gvrp.c</code> 里，做的事就是调 <code>garp_request_join()</code>，把本设备的 VID 作为 GVRP 属性交给 GARP 状态机（<code>net/802/garp.c</code>）去发通告；<code>vlan_gvrp_init_applicant()</code> 只是 <code>garp_init_applicant(dev, &amp;vlan_gvrp_app)</code>。<code>vlan_gvrp.c</code> 自己只定义了组地址和属性号，没有 <code>vlan_gvrp_attr_*</code> 回调。MVRP 是同一套框架的另一个应用（<code>net/802/mrp.c</code>），走 <code>VLAN_FLAG_MVRP</code>。</p>
 <p>模块初始化时把这两个应用挂上去：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>vlan_gvrp_init();   <span class="hljs-comment">/* garp_init_applicant(dev, &amp;vlan_gvrp_app) */</span>
 vlan_mvrp_init();
 </code></pre></div></code></pre>
-<p>反过来，接收到的 GVRP/MVRP 帧由 <code>garp_rcv</code> / <code>mrp_rcv</code> 处理，处理后调 <code>vlan_gvrp_app</code> 的回调，回调里会 <code>register_vlan_dev</code> 或 <code>unregister_vlan_dev</code>。这就是「动态注册」的完整链路：协议帧进来 → GARP 状态机 → VLAN 模块建/删设备。</p>
+<p>3.14 里 GVRP/MVRP 只是「申请人」：已经存在的 VLAN 设备带 GVRP/MVRP flag 时，由 GARP/MRP 状态机对外发 Join/Leave。收到 GVRP/MVRP 帧后 GARP/MRP 只更新自己的状态，内核不会自动 <code>register_vlan_dev()</code> 建 VLAN 设备；要动态建 VID，得由用户态（或别的方式）来做。</p>
 <p>生产环境里 GVRP 用得少，多数交换机默认关着，原因是安全性——谁都能往线路上通告 VID 就能蹭进别人的 VLAN。这也是为什么内核默认不开 <code>VLAN_FLAG_GVRP</code>。</p>
 <h2 id="十procfs-与调试信息" tabindex="-1">十、procfs 与调试信息 <a class="header-anchor" href="#十procfs-与调试信息"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>VLAN 模块的调试入口在 <code>/proc/net/vlan/</code>，由 <code>vlanproc.c</code> 注册。两个文件：</p>

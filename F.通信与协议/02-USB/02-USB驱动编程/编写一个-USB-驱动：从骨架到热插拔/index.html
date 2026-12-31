@@ -239,7 +239,7 @@
 <tr>
 <td><code>owner</code></td>
 <td><code>THIS_MODULE</code></td>
-<td>引用计数，模块在用的时候不能被 <code>rmmod</code> 掉</td>
+<td>引用计数，模块在用的时候不能被 <code>rmmod</code> 掉（3.x 起已删，新代码不用写）</td>
 </tr>
 <tr>
 <td><code>name</code></td>
@@ -262,7 +262,7 @@
 <td>设备移除或驱动卸载时内核调它</td>
 </tr>
 </tbody>
-</table></div><p><code>.owner</code> 这一项在 4.x 之后的内核里已经删了，driver core 自己管引用计数。你手上的老代码写着它不要紧，新内核照着抄会编译不过，删掉那行就行。后面还有一堆可选项：<code>suspend</code>、<code>resume</code>、<code>pre_reset</code>、<code>post_reset</code>、<code>supports_autosuspend</code>。先不用管，一个能跑的驱动不需要它们。</p>
+</table></div><p><code>.owner</code> 这一项在 3.x 的内核里就已经没有了（<code>struct usb_driver</code> 里查不到它），模块引用计数改由 driver core 通过 <code>usb_register_driver()</code> 传进去的 <code>THIS_MODULE</code> 管。你手上的老代码写着它不要紧，照抄到 3.x/4.x 会编译不过，删掉那行就行。后面还有一堆可选项：<code>suspend</code>、<code>resume</code>、<code>pre_reset</code>、<code>post_reset</code>、<code>supports_autosuspend</code>。先不用管，一个能跑的驱动不需要它们。</p>
 <h3 id="1.2-一份能编译的骨架" tabindex="-1">1.2 一份能编译的骨架 <a class="header-anchor" href="#1.2-一份能编译的骨架"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>把上面那张表变成代码。这个版本不注册字符设备，只在 probe 里打印设备的 VID/PID 和端点表，验证匹配链路是否打通。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;linux/module.h&gt;</span></span>
@@ -305,7 +305,6 @@ MODULE_DEVICE_TABLE(usb, skel_table);
 }
 
 <span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">usb_driver</span> <span class="hljs-title">skel_driver</span> =</span> {
-	.owner      = THIS_MODULE,
 	.name       = <span class="hljs-string">&quot;skeleton&quot;</span>,
 	.id_table   = skel_table,
 	.probe      = skel_probe,
@@ -471,7 +470,7 @@ module_exit(skel_driver_exit);
 <td><code>disconnect</code> 日志 + 节点消失</td>
 </tr>
 </tbody>
-</table></div><p><code>rmmod</code> 之前要确认引用计数归零。如果你的设备节点还开着（用户态有进程 hold 着），<code>rmmod</code> 会返回 <code>-EBUSY</code>。这不是内核在找麻烦，是 <code>owner</code> 那个字段在起作用。</p>
+</table></div><p><code>rmmod</code> 之前要确认引用计数归零。如果你的设备节点还开着（用户态有进程 hold 着），<code>rmmod</code> 会返回 <code>-EBUSY</code>。这不是内核在找麻烦，是模块的引用计数在起作用（老的写法里靠 <code>.owner = THIS_MODULE</code>，3.x 之后由 driver core 管）。</p>
 <h3 id="2.4-卸载顺序的坑" tabindex="-1">2.4 卸载顺序的坑 <a class="header-anchor" href="#2.4-卸载顺序的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>usb_deregister()</code> 会替你调 <code>disconnect</code>，这一点别搞错。有人在 <code>usb_skel_exit()</code> 里先手动调一遍清理函数，再调 <code>usb_deregister()</code>，结果 <code>disconnect</code> 里对着已经释放的内存又清一次，直接 panic。</p>
 <p>正确的顺序只有一句：<strong>清理逻辑全部写在 <code>disconnect</code> 里，卸载函数只调 <code>usb_deregister()</code></strong>。这样不管是拔设备还是卸模块，走的都是同一条路径，不会有两套清理代码需要同步维护。</p>
@@ -588,7 +587,7 @@ MODULE_DEVICE_TABLE(usb, skel_table);
 	{ }
 };
 </code></pre></div></code></pre>
-<p><code>USB_INTERFACE_INFO</code> 的三项分别对应 <code>bInterfaceClass</code>、<code>bInterfaceSubClass</code>、<code>bInterfaceProtocol</code>。想通配某一项，填 <code>USB_CLASS_ANY</code>（就是 0xff 那套约定）或者干脆用更宽的宏。复合设备必须走接口匹配，因为你只认领其中一个功能，设备级的类字段描述的是整体，对不上。</p>
+<p><code>USB_INTERFACE_INFO</code> 的三项分别对应 <code>bInterfaceClass</code>、<code>bInterfaceSubClass</code>、<code>bInterfaceProtocol</code>，三项都要比。想只匹配其中某一项（比如只匹配接口类），就别用这个宏，直接写 <code>match_flags = USB_DEVICE_ID_MATCH_INT_CLASS</code> 加对应字段。复合设备要按接口匹配，因为你只认领其中一个功能，设备级的类字段描述的是整体，对不上。</p>
 <p>也可以直接写位，不绕宏：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">usb_device_id</span> <span class="hljs-title">demo_ids</span>[] =</span> {
 	{ .match_flags = USB_DEVICE_ID_MATCH_INT_CLASS,
@@ -902,7 +901,7 @@ MODULE_DEVICE_TABLE(usb, skel_table);
 <tr>
 <td><code>name</code></td>
 <td><code>&quot;skel%d&quot;</code></td>
-<td>设备节点名，<code>%d</code> 会被换成次设备号</td>
+<td>设备节点名，<code>%d</code> 填的是 <code>minor - minor_base</code>（不是 <code>interface-&gt;minor</code> 本身）</td>
 </tr>
 <tr>
 <td><code>fops</code></td>
@@ -915,7 +914,7 @@ MODULE_DEVICE_TABLE(usb, skel_table);
 <td>内核从这个基数开始分配</td>
 </tr>
 </tbody>
-</table></div><p><code>usb_class_driver</code> 才是定义设备 IO 的地方，它的核心是 <code>fops</code>。注册成功之后，<code>interface-&gt;minor</code> 就有值了，用 <code>USB_SKEL_MINOR_BASE + interface-&gt;minor</code> 拼出完整次设备号，设备节点 <code>/dev/skel0</code> 也就出来了。</p>
+</table></div><p><code>usb_class_driver</code> 才是定义设备 IO 的地方，它的核心是 <code>fops</code>。注册成功之后，<code>interface-&gt;minor</code> 就是分配到的次设备号（已经含了 <code>minor_base</code>，不用再加 base）。<code>usb_register_dev()</code> 内部用 <code>class_driver-&gt;name</code> 格式化名字，<code>%d</code> 填的是 <code>minor - minor_base</code>，所以第一个设备节点是 <code>/dev/skel0</code>；<code>interface-&gt;minor</code> 则是 <code>minor_base</code> 起的绝对号（静态分配时是 192，开了 <code>CONFIG_USB_DYNAMIC_MINORS</code> 时从 0 起）。</p>
 <p>为什么 <code>usb_register_dev()</code> 的第一个参数是 <code>interface</code> 而不是 <code>device</code>？因为一个 USB 设备可以有多个接口，每个接口的 IO 操作完全不同。注册的单位是接口，不是设备。<code>minor_base</code> 加 <code>minor</code> 这套机制本来就是用来区分不同接口的，只不过 usb-skeleton 这个例子只有一个接口，从代码上不容易察觉。</p>
 <h3 id="4.6-用-goto-搭错误处理链" tabindex="-1">4.6 用 goto 搭错误处理链 <a class="header-anchor" href="#4.6-用-goto-搭错误处理链"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>资源一项一项申请，失败就顺着标号往回退。这是内核驱动的标准写法，不是坏习惯。</p>
@@ -1228,7 +1227,7 @@ usb_skel --&gt; file-&gt;private_data
 	<span class="hljs-keyword">return</span> retval ? retval : writesize;
 }
 </code></pre></div></code></pre>
-<p>两边的 pipe 函数方向相反：收用 <code>usb_rcvbulkpipe()</code>，发用 <code>usb_sndbulkpipe()</code>。第二个参数 <code>ep</code> 是端点号（低 4 位），不是 <code>bEndpointAddress</code> 的完整值。你从端点描述符里拿到的是 <code>0x02</code> 这种完整地址，存进 <code>bulk_out_endpointAddr</code>，传给 pipe 函数时它会自己掩掉方向位。用完整地址也行，掩码会处理掉，但概念上要清楚。</p>
+<p>两边的 pipe 函数方向相反：收用 <code>usb_rcvbulkpipe()</code>，发用 <code>usb_sndbulkpipe()</code>。第二个参数 <code>ep</code> 是端点号（0~15），不是 <code>bEndpointAddress</code> 的完整值。你从端点描述符里拿到的是 <code>0x02</code> 这种完整地址，存进 <code>bulk_out_endpointAddr</code>，传给 pipe 函数前要先取低 4 位（<code>usb_endpoint_num()</code> 或 <code>&amp; USB_ENDPOINT_NUMBER_MASK</code>）。宏里的 <code>__create_pipe()</code> 是 <code>endpoint &lt;&lt; 15</code>，没有掩码；直接把 <code>0x81</code> 这类完整地址传进去，方向位会左移进管道类型字段，管道就错了。</p>
 <h3 id="6.5-ioctl-与类请求" tabindex="-1">6.5 ioctl 与类请求 <a class="header-anchor" href="#6.5-ioctl-与类请求"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>标准字符设备接口不够用的时候加 <code>ioctl</code>。USB 驱动里的 <code>ioctl</code> 主要干两件事：转发类特定请求，或者配置设备参数。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">long</span> <span class="hljs-title function_">skel_ioctl</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> file *file, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> cmd, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> arg)</span>
@@ -1431,7 +1430,7 @@ usb_skel --&gt; file-&gt;private_data
 	usb_free_urb(urb);
 }
 </code></pre></div></code></pre>
-<p><code>urb-&gt;status</code> 那三个负数要提前返回。<code>-ENOENT</code> 表示 urb 被 unlink 了，<code>-ECONNRESET</code> 表示被 kill 了，<code>-ESHUTDOWN</code> 表示设备没了。这三种都是「正常的不正常」，不要打成错误日志，否则每次拔设备都刷一屏告警。回调里不能睡，所以不能用 <code>GFP_KERNEL</code> 再提交下一个 urb，要用 <code>GFP_ATOMIC</code>；也不能调 <code>usb_control_msg()</code>、<code>usb_bulk_msg()</code> 这类同步接口。</p>
+<p><code>urb-&gt;status</code> 那三个负数要提前返回。<code>-ENOENT</code> 来自 <code>usb_kill_urb()</code>（同步取消），<code>-ECONNRESET</code> 来自 <code>usb_unlink_urb()</code>（异步取消），<code>-ESHUTDOWN</code> 表示设备没了。这三种都是「正常的不正常」，不要打成错误日志，否则每次拔设备都刷一屏告警。回调里不能睡，所以不能用 <code>GFP_KERNEL</code> 再提交下一个 urb，要用 <code>GFP_ATOMIC</code>；也不能调 <code>usb_control_msg()</code>、<code>usb_bulk_msg()</code> 这类同步接口。</p>
 <h3 id="7.6-取消" tabindex="-1">7.6 取消 <a class="header-anchor" href="#7.6-取消"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>两个函数，用途不同：<code>usb_kill_urb()</code> 等，回调执行完才返回，用在 <code>disconnect</code>、<code>release</code>、错误处理里；<code>usb_unlink_urb()</code> 不等，立刻返回，用在中断处理里、持着自旋锁时。</p>
 <p><code>usb_kill_urb()</code> 会把 urb 的生命周期终止掉。它内部用 <code>wait_event()</code> 等回调跑完，所以要求调用者能睡。<code>disconnect</code> 能睡，用它。<code>usb_unlink_urb()</code> 不等待，适合在不能睡的上下文里停 urb。代价是你返回之后 urb 还在飞，得靠回调自己处理后续。</p>
@@ -1671,9 +1670,9 @@ usb_skel --&gt; file-&gt;private_data
 				     S_IFCHR | S_IRUSR | S_IWUSR | S_IRGRP |
 				     S_IWGRP | S_IROTH, &amp;skel_fops, <span class="hljs-literal">NULL</span>);
 </code></pre></div></code></pre>
-<p>devfs 在 2.6.13 之后就被移除了，这段代码只能当历史看。现代内核走的是 udev 那套：驱动调 <code>usb_register_dev()</code>，usbcore 在 sysfs 里暴露 <code>dev</code> 属性（主次设备号），udev 读它然后建节点。注册失败也无所谓，udev 子系统会把情况报给用户，你在 <code>dmesg</code> 里能看到。</p>
+<p>devfs 在 2.6.13 被标记为废弃，2.6.32 前后正式移除，这段代码只能当历史看。现代内核走的是 udev 那套：驱动调 <code>usb_register_dev()</code>，usbcore 在 sysfs 里暴露 <code>dev</code> 属性（主次设备号），udev 读它然后建节点。注册失败也无所谓，udev 子系统会把情况报给用户，你在 <code>dmesg</code> 里能看到。</p>
 <h3 id="9.2-节点名的组成" tabindex="-1">9.2 节点名的组成 <a class="header-anchor" href="#9.2-节点名的组成"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>skel_class.name</code> 填的是 <code>&quot;skel%d&quot;</code>，那个 <code>%d</code> 就是次设备号。主设备号是 <code>USB_MAJOR</code>，全系统所有 USB 字符设备共用。次设备号用来区分具体是哪个接口：<code>USB_SKEL_MINOR_BASE + interface-&gt;minor</code>。</p>
+<p><code>skel_class.name</code> 填的是 <code>&quot;skel%d&quot;</code>，那个 <code>%d</code> 是 <code>minor - minor_base</code>（相对编号），不是 <code>interface-&gt;minor</code> 本身。主设备号是 <code>USB_MAJOR</code>，全系统所有 USB 字符设备共用。区分具体接口用的是 <code>interface-&gt;minor</code>，它已经是 <code>usb_register_dev()</code> 算好的绝对次设备号，不要再加 <code>USB_SKEL_MINOR_BASE</code>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>号码</th>
@@ -1978,8 +1977,8 @@ lsusb                                  <span class="hljs-comment"># 看 Bus 001 
                  └─ 端点（endpoint） 零个或多个
 </code></pre></div></code></pre>
 <p><code>probe</code> 拿到的是接口，接口的 <code>cur_altsetting</code> 指向当前活动的那个设置，设置里的 <code>endpoint[]</code> 数组才是端点表。一个具体例子，一个中断端点的描述符：<code>bEndpointAddress = 0x81</code>（第 8 位为 1，输入端点）、<code>bmAttributes = 0x03</code>（中断传输）、<code>wMaxPacketSize = 0x0008</code>（一次 8 字节）、<code>bInterval = 0x08</code>（8 毫秒轮询一次）。</p>
-<p>这四个值就是 <code>probe</code> 里要抄进私有结构的东西。<code>0x81</code> 的 <code>1</code> 是方向位，真正的端点号是低 4 位的 <code>1</code>；<code>0x03</code> 掩掉 <code>USB_ENDPOINT_XFERTYPE_MASK</code> 得到 <code>3</code>，对应 <code>USB_ENDPOINT_XFER_INT</code>。</p>
-<p>一个设备能有多个接口，每个接口是一个独立的逻辑连接。USB 扬声器一个接口走键盘控制、一个走音频流，多半是两个不同的驱动在管。反过来，蓝牙设备两个接口（一个 ACL/EVENT，一个 SCO 链路），却由一个驱动统一管。这是设计选择，不是规矩。<code>interface</code> 转 <code>usb_device</code> 用 <code>interface_to_usbdev(intf)</code>；反方向没有常规需求，因为一个设备对应多个接口，反查没有唯一解。</p>
+<p>这四个值就是 <code>probe</code> 里要抄进私有结构的东西。<code>0x81</code>（1000 0001b）的 bit 7（0x80）是方向位（1 为 IN），端点号是低 4 位的 1；<code>0x03</code> 掩掉 <code>USB_ENDPOINT_XFERTYPE_MASK</code> 得到 <code>3</code>，对应 <code>USB_ENDPOINT_XFER_INT</code>。</p>
+<p>一个设备能有多个接口，每个接口是一个独立的逻辑连接。USB 扬声器一个接口走 HID（音量按键）、一个走音频流，多半是两个不同的驱动在管。反过来，蓝牙设备两个接口（一个 ACL/EVENT，一个 SCO 链路），却由一个驱动统一管。这是设计选择，不是规矩。<code>interface</code> 转 <code>usb_device</code> 用 <code>interface_to_usbdev(intf)</code>；反方向没有常规需求，因为一个设备对应多个接口，反查没有唯一解。</p>
 <h3 id="11.4-四个数据结构的定位" tabindex="-1">11.4 四个数据结构的定位 <a class="header-anchor" href="#11.4-四个数据结构的定位"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>写驱动时会反复和这四个打交道：<code>usb_device</code> 保存设备地址和设备描述符、配置描述符，usbcore 在枚举时分配；<code>usb_bus</code> 保存总线上的地址使用情况、根 hub、带宽，usbcore 在控制器注册时分配；<code>usb_driver</code> 保存驱动名、回调函数指针、<code>id_table</code>，你自己静态定义；<code>urb</code> 保存一次传输的全部参数和状态，由你的驱动 <code>usb_alloc_urb()</code> 出来。</p>
 <p>前两个你不用管，第三个是你写的，第四个是你最常打交道的。<code>usb_driver</code> 是「我是谁」，<code>urb</code> 是「我要干什么」。</p>

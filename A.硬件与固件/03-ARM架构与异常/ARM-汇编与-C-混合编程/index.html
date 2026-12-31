@@ -336,7 +336,7 @@
 <p>几条容易被忽略的规则：</p>
 <ul>
 <li><strong>所有中断和异常发生时，处理器自动切回 ARM 状态</strong>。也就是说 <code>IRQ</code> / <code>FIQ</code> / <code>SWI</code> 的处理函数第一句一定是 ARM 指令，想在处理函数里调 Thumb 函数得再 <code>BX</code> 一次。</li>
-<li><code>MOV</code> 与 <code>ADD</code> 是 Thumb 里<strong>仅有的两个</strong>能访问 <code>R8~R15</code> 的指令，而且这两种形式<strong>不更新条件标志</strong>。</li>
+<li><code>MOV</code>、<code>ADD</code>、<code>CMP</code> 是 Thumb-1 里<strong>仅有的三个</strong>能访问 <code>R8~R15</code> 的指令（编码格式 5 的「高寄存器操作」）；其中 <code>MOV</code> / <code>ADD</code> 的这种形式<strong>不更新条件标志</strong>，<code>CMP</code> 本来就是只改标志的比较指令。</li>
 <li>汇编器里用 <code>.code 32</code> / <code>.code 16</code> 切换编码，或用 <code>.thumb</code> / <code>.arm</code> 伪操作；混编时别忘了告诉链接器（<code>-mthumb-interwork</code>）。</li>
 </ul>
 <h2 id="二数据处理指令" tabindex="-1">二、数据处理指令 <a class="header-anchor" href="#二数据处理指令"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -767,13 +767,13 @@
 <tr>
 <td><code>DA</code></td>
 <td>Decrement After（<code>i--</code>）</td>
-<td><code>LDMFA</code> / <code>STMED</code></td>
+<td><code>LDMFA</code>（DA 存数据无对应的标准栈别名）</td>
 <td>满递增</td>
 </tr>
 <tr>
 <td><code>DB</code></td>
 <td>Decrement Before（<code>--i</code>）</td>
-<td><code>LDMED</code> / <code>STMFD</code></td>
+<td><code>LDMEA</code> / <code>STMFD</code></td>
 <td>空递增</td>
 </tr>
 </tbody>
@@ -1231,7 +1231,7 @@
 <span class="hljs-keyword">asm</span>(<span class="hljs-string">&quot;mov r0, r0&quot;</span>);                    <span class="hljs-comment">/* NOP，短延时 */</span>
 
 <span class="hljs-comment">/* 2. 多条指令：用换行加制表符分隔 */</span>
-<span class="hljs-keyword">asm</span>(<span class="hljs-string">&quot;mov r0, r0&quot;</span>\n\t<span class="hljs-string">&quot;mov r0, r0&quot;</span>);
+<span class="hljs-keyword">asm</span>(<span class="hljs-string">&quot;mov r0, r0\n\t&quot;</span> <span class="hljs-string">&quot;mov r0, r0&quot;</span>);
 
 <span class="hljs-comment">/* 3. 通用模板：四部分 */</span>
 <span class="hljs-keyword">asm</span>(code : output operand <span class="hljs-built_in">list</span> : input operand <span class="hljs-built_in">list</span> : clobber <span class="hljs-built_in">list</span>);
@@ -1294,11 +1294,11 @@
 <h3 id="9.5-clobber-list-与优化" tabindex="-1">9.5 clobber list 与优化 <a class="header-anchor" href="#9.5-clobber-list-与优化"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这是一个真实的坑：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 想用关中断保护 c *= b，但没告诉编译器！ */</span>
-<span class="hljs-keyword">asm</span> <span class="hljs-title function_">volatile</span><span class="hljs-params">(<span class="hljs-string">&quot;mrs r12, cpsr&quot;</span>\n\t<span class="hljs-string">&quot;orr r12, r12, #0xC0&quot;</span>\n\t<span class="hljs-string">&quot;msr cpsr_c, r12&quot;</span> ::: <span class="hljs-string">&quot;r12&quot;</span>, <span class="hljs-string">&quot;cc&quot;</span>)</span>;
+<span class="hljs-keyword">asm</span> <span class="hljs-title function_">volatile</span><span class="hljs-params">(<span class="hljs-string">&quot;mrs r12, cpsr\n\t&quot;</span> <span class="hljs-string">&quot;orr r12, r12, #0xC0\n\t&quot;</span> <span class="hljs-string">&quot;msr cpsr_c, r12&quot;</span> ::: <span class="hljs-string">&quot;r12&quot;</span>, <span class="hljs-string">&quot;cc&quot;</span>)</span>;
 c *= b;   <span class="hljs-comment">/* This may fail. */</span>
 </code></pre></div></code></pre>
 <p><strong>优化器可能把乘法提到两条内联汇编之外</strong>，保护就失效了。修正办法是加 <code>&quot;memory&quot;</code>：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">asm</span> <span class="hljs-title function_">volatile</span><span class="hljs-params">(<span class="hljs-string">&quot;mrs r12, cpsr&quot;</span>\n\t<span class="hljs-string">&quot;orr r12, r12, #0xC0&quot;</span>\n\t<span class="hljs-string">&quot;msr cpsr_c, r12&quot;</span> ::: <span class="hljs-string">&quot;r12&quot;</span>, <span class="hljs-string">&quot;cc&quot;</span>, <span class="hljs-string">&quot;memory&quot;</span>)</span>;
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">asm</span> <span class="hljs-title function_">volatile</span><span class="hljs-params">(<span class="hljs-string">&quot;mrs r12, cpsr\n\t&quot;</span> <span class="hljs-string">&quot;orr r12, r12, #0xC0\n\t&quot;</span> <span class="hljs-string">&quot;msr cpsr_c, r12&quot;</span> ::: <span class="hljs-string">&quot;r12&quot;</span>, <span class="hljs-string">&quot;cc&quot;</span>, <span class="hljs-string">&quot;memory&quot;</span>)</span>;
 c *= b;   <span class="hljs-comment">/* This is safe. */</span>
 </code></pre></div></code></pre>
 <div class="table-wrap"><table><thead>

@@ -380,9 +380,9 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 <ul>
 <li><code>name</code> 不能随便改。<code>kobject</code> 加进内核时要按名字注册到 sysfs，之后这个字段就不该再动。要改名调 <code>kobject_rename</code>，它会主动处理 sysfs 那边的事。默认 <code>name</code> 指向 <code>kobject_add</code> 传进来的格式化字符串生成的堆内存，由 <code>kobject_cleanup</code> 负责释放。</li>
 <li><code>kset</code> 存在而 <code>parent</code> 未指定时，<code>parent</code> 会被设成 <code>kset</code>。别忘了 <code>kset</code> 本身就是个 <code>kobject</code>，所以这在类型上是自洽的。</li>
-<li><code>ktype</code> 是强制的。每个 <code>kobject</code> 必须有一个 <code>ktype</code>，没有的话内核会提示错误。<code>kobject_cleanup</code> 里会拿这一点做检查，<code>sysfs_open_file</code> 里也会因为缺 <code>sysfs_ops</code> 直接拒绝注册 attribute。</li>
+<li><code>ktype</code> 是强制的。每个 <code>kobject</code> 必须有一个 <code>ktype</code>，<code>kobject_init()</code> 里缺了会打印错误。<code>kobject_cleanup</code> 里检查的是 <code>ktype-&gt;release</code> 在不在，<code>sysfs_open_file()</code> 里则会因为缺 <code>sysfs_ops</code> WARN 并拒绝打开。</li>
 <li>三个 <code>state_*_uevent_sent</code> 是配套的：发过 ADD 但没发 REMOVE，注销时会补发 REMOVE，否则用户空间会残留一个已经不存在的设备。</li>
-<li><code>sd</code> 是 sysfs 的内部节点指针，是 <code>struct sysfs_dirent</code> 类型。<strong>4.x 之后 <code>sd</code> 的具体类型和用法有变，字段是否仍名为 <code>sd</code>、其尖层是否改为 <code>kernfs_node</code>，请以你手上的源码为准，本文不保证。</strong></li>
+<li><code>sd</code> 是 sysfs 的内部节点指针，3.10 里是 <code>struct sysfs_dirent *</code>。<strong>4.x 之后这个字段改成了 <code>struct kernfs_node *</code>（kernfs 迁移），字段名仍是 <code>sd</code>；<code>include/linux/kobject.h</code> 里能看到。</strong></li>
 </ul>
 <p>版本对照（重要）：</p>
 <div class="table-wrap"><table><thead>
@@ -396,9 +396,9 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 <tbody>
 <tr>
 <td><code>name</code> 类型</td>
-<td>素材写作 <code>const char *</code></td>
-<td>4.x 改为 <code>const char *</code></td>
-<td>早期 2.6 版本是 <code>char *</code>，后来加 <code>const</code>。见下方勘误</td>
+<td><code>const char *</code></td>
+<td>同 3.x</td>
+<td>更早的 2.6 是 <code>char *</code>，后来加了 <code>const</code>；3.10 和 4.4 都是 <code>const char *</code></td>
 </tr>
 <tr>
 <td>引用计数</td>
@@ -409,14 +409,14 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 <tr>
 <td><code>sd</code></td>
 <td><code>struct sysfs_dirent *</code></td>
-<td>改为 <code>struct kernfs_node *</code>（<code>kernfs</code> 迁移，4.x 中后期）</td>
-<td>具体版本边界未验证</td>
+<td>改为 <code>struct kernfs_node *</code>（<code>kernfs</code> 迁移，3.14 起）</td>
+<td>4.4 的 <code>struct kobject</code> 里已经是 <code>struct kernfs_node *sd</code></td>
 </tr>
 <tr>
 <td><code>state_initialized</code> 等位域</td>
 <td>5 个 1-bit 字段</td>
-<td>字段集合有增删</td>
-<td>现代源码还有 <code>state_in_sysfs</code>、<code>state_add_uevent_sent</code> 等，是否新增其他位未验证</td>
+<td>4.4 仍是这 5 个</td>
+<td>4.4 里打开 <code>CONFIG_DEBUG_KOBJECT_RELEASE</code> 时另有一个 <code>struct delayed_work release</code></td>
 </tr>
 </tbody>
 </table></div><h2 id="四引用计数kref-与-kobject_getput" tabindex="-1">四、引用计数：kref 与 kobject_get/put <a class="header-anchor" href="#四引用计数kref-与-kobject_getput"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -461,7 +461,7 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 <li><code>release</code> 里不能调用任何会再次访问该对象的接口。此时对象已经逻辑死亡。</li>
 <li><code>release</code> 里可以睡眠（它跑在进程上下文），但不要在里面做会 <code>get</code> 自己的事。</li>
 </ul>
-<p>只有一种情况 <code>kfree(kobj)</code> 是对的：<code>kobject</code> 是自己分配的，宿主就是 <code>kobject</code> 本身。这条路径是第十八章会讲的 <code>dynamic_kobj_ktype</code>。</p>
+<p>只有一种情况 <code>kfree(kobj)</code> 是对的：<code>kobject</code> 是自己分配的，宿主就是 <code>kobject</code> 本身。这条路径对应的就是第五章上面那个 <code>dynamic_kobj_ktype</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* lib/kobject.c, line 605 */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dynamic_kobj_release</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> kobject *kobj)</span>
 {
@@ -572,9 +572,9 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 </ul>
 <p>名字相关的坑，三个：</p>
 <ol>
-<li>名字里出现 <code>/</code> 会让 sysfs 目录层级错乱。内核在 <code>sysfs_create_dir</code> 一带有校验，但别指望它帮你挡所有输入。</li>
+<li>名字里出现 <code>/</code> 不会建出层级目录：<code>kobject_set_name_vargs()</code> 会把名字里的 <code>/</code> 改成 <code>!</code>，所以别用名字里的路径分隔符表达层级。</li>
 <li>名字是全局可见的，同一个 parent 下重名会失败。<code>kobject_add</code> 返回负值，且带 <code>__must_check</code>，你必须检查返回值。</li>
-<li>改名不能直接写 <code>kobj-&gt;name</code>。用 <code>kobject_rename</code>，它负责 sysfs 那边的目录迁移；迁移完还要考虑是否发 <code>KOBJ_MOVE</code> uevent。</li>
+<li>改名不能直接写 <code>kobj-&gt;name</code>。用 <code>kobject_rename</code>，它负责 sysfs 那边的目录迁移，并在迁移成功后发 <code>KOBJ_MOVE</code> uevent（环境变量里带 <code>DEVPATH_OLD</code>）。</li>
 </ol>
 <h2 id="八ktype-与-attribute-组" tabindex="-1">八、ktype 与 attribute 组 <a class="header-anchor" href="#八ktype-与-attribute-组"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>kobj_type</code> 的原型，注释标注 <code>include/linux/kobject.h</code> 第 108 行附近：</p>
@@ -615,7 +615,7 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 <td>返回该 <code>kobject</code> 所属命名空间</td>
 </tr>
 </tbody>
-</table></div><p><code>default_attrs</code> 是 <code>struct attribute **</code>，以 NULL 结尾的指针数组。这批 attribute 是「自动打折」的：<code>create_dir</code> 建完目录后调 <code>populate_dir</code>，遍历这个数组逐个建文件。所以你在 ktype 里列出的属性，驱动作者什么都不用写，对象一注册文件就在。</p>
+</table></div><p><code>default_attrs</code> 是 <code>struct attribute **</code>，以 NULL 结尾的指针数组。这批 attribute 是「自动建好」的：<code>create_dir</code> 建完目录后调 <code>populate_dir</code>，遍历这个数组逐个建文件。所以你在 ktype 里列出的属性，驱动作者什么都不用写，对象一注册文件就在。</p>
 <p><code>default_attrs</code> 的实际写法：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">attribute</span> *<span class="hljs-title">my_obj_attrs</span>[] =</span> {
     &amp;dev_attr_foo.attr,
@@ -754,7 +754,7 @@ struct device_driver   -&gt; 内嵌 kobject                       -&gt; /sys/bus
 </tbody>
 </table></div><p><code>kset_create</code> 用 <code>kzalloc</code> 分配时，会配一个 <code>kset_ktype</code> 类型的 ktype，专门用来释放「由 kset 模块自己分配」的空间。这就是「谁分配谁释放」的落地方式：外部 <code>kmalloc</code> 的 kset 用外部提供的 ktype，模块分配的 kset 用 <code>kset_ktype</code>。</p>
 <p>一个常见误解：<code>kset</code> 不是「kobject 的数组」，它只是链表加一个 kobject 头。成员容量没有上限，顺序也不保证。遍历 <code>kset</code> 成员时要拿 <code>list_lock</code>，或者用 <code>kset_find_obj</code> 这类封装。</p>
-<p>版本提示：4.x 里 <code>kset</code> 的字段集合有改动，<code>list_lock</code> 与 <code>list</code> 的组合在 <code>subsys_private</code> 重构过程中出现过调整，<code>uevent_ops</code> 仍在。具体版本边界未验证。</p>
+<p>版本提示：至少到 4.4，<code>struct kset</code> 还是这四个字段（<code>list</code>、<code>list_lock</code>、<code>kobj</code>、<code>uevent_ops</code>）；<code>subsys_private</code> 是 <code>bus_type</code>/<code>class</code> 内部的东西，不是 kset 的字段。</p>
 <h2 id="十一sysfs-是什么把内核数据结构投影成文件树" tabindex="-1">十一、sysfs 是什么：把内核数据结构投影成文件树 <a class="header-anchor" href="#十一sysfs-是什么把内核数据结构投影成文件树"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>sysfs 是一个基于 RAM 的文件系统。它和 <code>kobject</code> 一起，把内核的数据结构导出到用户空间，用文件目录树的形式提供对这些数据结构及其属性的访问。</p>
 <p>它有文件系统的全部属性，但本篇只谈它在设备模型里的角色，不谈 <code>fs/sysfs</code> 的实现细节。要看清三件事：sysfs 与 <code>kobject</code> 的关系、attribute 的概念、sysfs 的文件操作接口。</p>
@@ -891,7 +891,7 @@ out_unlock:
 <li>因此一个从未被访问过的 sysfs 文件，在内存里只是一个 <code>sysfs_dirent</code> 节点，没有 inode，也没有 dentry。</li>
 </ul>
 <p>sysfs 初始化时一次创建三样东西：超级块 <code>sysfs_sb</code>、根目录 dentry <code>root</code>、根 <code>sysfs_dirent</code> 节点 <code>sysfs_root</code>。<code>sysfs_root</code> 下的子节点由后续的设备/属性注册逐步挂上来。</p>
-<p><code>sysfs_dirent</code> 这一整套在 3.14 前后被 <code>kernfs</code> 取代（<code>fs/kernfs/</code>），<code>struct kernfs_node</code> 顶替 <code>sysfs_dirent</code>，<code>s_name</code>/<code>s_parent</code>/<code>s_sibling</code> 变成 <code>name</code>/<code>parent</code>/<code>rb</code>（红黑树）一类的新形态。这段迁移的准确版本边界我未逐一核对，写「未验证」。你在 4.x 源码里搜不到 <code>struct sysfs_dirent</code> 就是这个原因。</p>
+<p><code>sysfs_dirent</code> 这一整套在 3.14 被 <code>kernfs</code> 取代（<code>fs/kernfs/</code>），<code>struct kernfs_node</code> 顶替 <code>sysfs_dirent</code>，名字、父节点、兄弟节点换成 <code>name</code>、<code>parent</code> 和红黑树节点的形式。你在 4.x 源码里搜不到 <code>struct sysfs_dirent</code> 就是这个原因。</p>
 <h2 id="十二kobject-与-sysfs-的绑定过程" tabindex="-1">十二、kobject 与 sysfs 的绑定过程 <a class="header-anchor" href="#十二kobject-与-sysfs-的绑定过程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>绑定入口只有一个：<code>create_dir</code>。它是 <code>kobject_add_internal</code> 最后调的那个内部接口。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* lib/kobject.c, line 47 */</span>
@@ -927,7 +927,7 @@ out_unlock:
 <li><code>populate_dir</code> 失败要 <code>sysfs_remove_dir</code> 回滚。半成品目录不能留。</li>
 <li><code>sysfs_create_dir</code> 接受的是 <code>struct kobject *</code>，也就是 sysfs 这一层直接认 <code>kobject</code>，中间没有别的适配层。这个耦合关系是设计的核心：<code>kobject</code> 就是 sysfs 的目录实体。</li>
 <li><code>sysfs_create_dir</code> 内部要算两样东西：<code>parent_sd</code>（父节点从哪来）和 <code>ns</code>（命名空间）。父节点由 <code>kobj-&gt;parent</code> 的 <code>sd</code> 提供；没有 parent 就挂到 <code>sysfs_root</code>。命名空间由 <code>kobj-&gt;ktype-&gt;child_ns_type</code> 那条线决定。</li>
-<li>返回值 <code>sd</code> 最终被写回 <code>kobj-&gt;sd</code>，此后该 <code>kobject</code> 和它的 sysfs 节点就互指了。</li>
+<li>创建出来的 <code>sd</code> 最终被写回 <code>kobj-&gt;sd</code>（函数本身返回 int 错误码），此后该 <code>kobject</code> 和它的 sysfs 节点就互指了。</li>
 </ol>
 <p>绑定关系的全景：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>kobject_add
@@ -941,7 +941,7 @@ out_unlock:
             -&gt; populate_dir(kobj)         按 ktype-&gt;default_attrs 建文件
        -&gt; state_in_sysfs = 1
 </code></pre></div></code></pre>
-<p>解绑入口也只有两个：<code>kobject_del</code>（摘目录，清 <code>state_in_sysfs</code>）和 <code>kobject_cleanup</code>（计数归零时兜底调用 <code>kobject_del</code>）。所以正常路径下，sysfs 目录的生命周期严格跟着 <code>kobject</code> 的引用计数走，不跟宿主结构体的分配走。</p>
+<p>解绑入口也只有两个：<code>kobject_del</code>（摘目录，清 <code>state_in_sysfs</code>）和 <code>kobject_cleanup</code>（计数归零时兜底调用 <code>kobject_del</code>）。所以 sysfs 目录的生命周期由 <code>kobject_del()</code> 控制：正常注销路径（<code>device_del</code> 等）会先调它把目录摘掉，引用计数归零时 <code>kobject_cleanup()</code> 再兜底调一次；内存释放则只发生在计数归零、<code>ktype-&gt;release</code> 被调用时。</p>
 <h2 id="十三attributekobj_attribute-与-device_attribute" tabindex="-1">十三、attribute：kobj_attribute 与 device_attribute <a class="header-anchor" href="#十三attributekobj_attribute-与-device_attribute"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>sysfs 目录描述的是 <code>kobject</code>，而 <code>kobject</code> 是某个具体类型变量（如 <code>struct device</code>）的一部分。所以「<code>kobject</code> 的属性」实际是宿主变量的属性：可以是名字、一个内部变量、一个字符串，随便什么。这些属性在 sysfs 里以文件形式提供，文件的读写由定义了该属性的模块负责记录和返回。</p>
 <p>一句话概括：<strong>attribute 是内核空间和用户空间交换信息的方法</strong>。某个驱动有个变量，希望用户空间能改它来控制行为，就把它以 sysfs attribute 的形式开放出去。</p>
@@ -1026,9 +1026,9 @@ out_unlock:
 <td><code>/sys/bus/&lt;bus&gt;/drivers/&lt;drv&gt;/</code> 下</td>
 </tr>
 </tbody>
-</table></div><p>关键差别只在第一个参数的类型：<code>kobject</code> / <code>device</code> / <code>class</code> / <code>device_driver</code>。<code>sysfs_ops</code> 拿到的永远是最原始的 <code>struct kobject *</code>，各模块用自己的宏把它转回具体指针。<code>device</code> 那套用的是 <code>to_dev_attr</code> + <code>dev_get_drvdata</code>，<code>class</code> 那套用的是 <code>to_class_attr</code> 加 <code>to_subsys_private</code>。</p>
+</table></div><p>关键差别只在第一个参数的类型：<code>kobject</code> / <code>device</code> / <code>class</code> / <code>device_driver</code>。<code>sysfs_ops</code> 拿到的永远是最原始的 <code>struct kobject *</code>，各模块用自己的宏把它转回具体指针。<code>device</code> 那套用的是 <code>to_dev_attr</code> 加 <code>kobj_to_dev</code>（<code>container_of</code> 反推 <code>struct device</code>），<code>class</code> 那套用的是 <code>to_class_attr</code> 加 <code>to_subsys_private</code>。</p>
 <p><code>kobj_attribute</code> 是本文这一层的原配。它的定义形态和配套宏：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/kobject.h 附近，2.6.x ~ 3.x 形态 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* kobj_attribute 在 include/linux/kobject.h；__ATTR 宏在 include/linux/sysfs.h，2.6.x ~ 3.x 形态 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">kobj_attribute</span> {</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">attribute</span> <span class="hljs-title">attr</span>;</span>
     <span class="hljs-type">ssize_t</span> (*show)(<span class="hljs-keyword">struct</span> kobject *kobj, <span class="hljs-keyword">struct</span> kobj_attribute *attr,
@@ -1051,7 +1051,7 @@ out_unlock:
 <p><code>__ATTR</code> 和 <code>__ATTR_RO</code> 是套路化写法，省掉重复的 <code>.attr = {...}</code>。<code>__ATTR_RO</code> 只给 <code>show</code>，权限 0444，写操作在 VFS 层就被挡掉。这几个宏在各内核版本里形态稳定，但宏的<strong>可写</strong>变体（<code>__ATTR_WO</code>、<code>__ATTR_RW</code>）是在较晚版本才补齐的，具体版本未验证。</p>
 <p><code>device_attribute</code> 的写法与之平行，多一个 <code>DEVICE_ATTR</code> 宏家族，且它的 <code>store</code> 返回 <code>count</code>，<code>show</code> 返回写入 <code>buf</code> 的字节数。两种类型的 <code>show</code>/<code>store</code> 内部都要用 <code>container_of</code> 宏，别手写 <code>(struct device_attribute *)attr</code>，那在属性作为更复杂结构体的成员时会错。</p>
 <h2 id="十四文件的创建与删除" tabindex="-1">十四、文件的创建与删除 <a class="header-anchor" href="#十四文件的创建与删除"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>attribute 变文件的第一步在 <code>system_create_file</code> 这一族接口里。核心是 <code>sysfs_create_file</code>，实现在 <code>fs/sysfs/file.c</code>。它的实现大多是文件系统层面的操作，和设备模型关系不大，此处不展开实现细节，只给契约：</p>
+<p>attribute 变文件的第一步在 <code>sysfs_create_file</code> 这一族接口里。核心是 <code>sysfs_create_file</code>，实现在 <code>fs/sysfs/file.c</code>。它的实现大多是文件系统层面的操作，和设备模型关系不大，此处不展开实现细节，只给契约：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>接口</th>
@@ -1063,7 +1063,7 @@ out_unlock:
 <tr>
 <td><code>sysfs_create_file(kobj, attr)</code></td>
 <td>在 <code>kobj</code> 目录下建一个属性文件</td>
-<td>负 errno，目录不存在时为 <code>-ENOENT</code></td>
+<td>负 errno（重名 <code>-EEXIST</code> 等）；<code>kobj-&gt;sd</code> 为空时 3.10 直接 <code>BUG_ON</code>，不是返回错误码</td>
 </tr>
 <tr>
 <td><code>sysfs_create_files(kobj, attrs)</code></td>
@@ -1102,7 +1102,7 @@ out_unlock:
 <li><code>kobj</code> 的方向别搞反：是「attribute 属于哪个 kobject」，不是「kobject 属于哪个 attribute」。参数顺序是 <code>(kobj, attr)</code>。</li>
 <li>同一目录下属性名不能重复。重名返回 <code>-EEXIST</code>。</li>
 <li>属性文件的 <code>mode</code> 只在创建时生效。运行中 <code>echo 444 &gt; .../</code> 之类不改变内核里的 <code>attr-&gt;mode</code>。</li>
-<li>删除文件不会同步等待所有打开的 fd 关闭。内核侧 <code>sysfs_remove_file</code> 会置 <code>s_active</code> 为 0，新的 <code>open</code> 直接被拒，已打开的 fd 在 close 前仍可读（行为细节各版本有差异，未验证）。</li>
+<li>3.10 的 <code>sysfs_remove_file()</code> 会通过 <code>sysfs_deactivate()</code> 拒掉新的 active 引用、并等已在进行中的读写结束。已经打开的 fd 不会让删除阻塞到 close，但之后再读它会在 <code>sysfs_get_active()</code> 处拿到 <code>-ENODEV</code>。</li>
 </ol>
 <p>自动创建与手动创建的分界：</p>
 <div class="table-wrap"><table><thead>
@@ -1125,7 +1125,7 @@ out_unlock:
 </tr>
 </tbody>
 </table></div><p>第二种方式多了「必须记得删」的责任。忘了删的后果是：<code>kobject</code> 退场时，属性文件指向的 <code>attr</code> 所在的模块内存已经释放，用户读文件就踩到已释放内存。这类 crash 的堆栈大多落在 <code>sysfs_read_file</code>，但根因在你忘了 <code>remove</code>。</p>
-<p>另一个方向的问题：<code>sysfs_remove_file</code> 之后紧接着 <code>kobject_put</code>，看着安全，实测仍会触发访问已释放内存（打开着的 fd 还在等 <code>s_active</code>）。正规做法是先 <code>kobject_del</code> 再 <code>put</code>，让 sysfs 侧确认不再有活跃访问。这个顺序在 <code>kobject_cleanup</code> 里也是这个序。</p>
+<p>另一个方向的问题：<code>sysfs_remove_file</code> 之后紧接着 <code>kobject_put</code>。3.10 里 <code>sysfs_remove_file()</code> 会经由 <code>sysfs_deactivate()</code> 等待正在进行的读写并拒绝新的 active 引用，所以 remove 返回时没有 in-flight 访问，已经打开的 fd 之后再读会拿到 <code>-ENODEV</code>。正规做法仍然推荐先 <code>kobject_del</code> 再 <code>put</code>，让 sysfs 先断开访问再释放内存；<code>kobject_cleanup()</code> 里也是这个顺序。</p>
 <h2 id="十五show--store-的实现约定" tabindex="-1">十五、show / store 的实现约定 <a class="header-anchor" href="#十五show--store-的实现约定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>用户读一个属性文件，控制流怎么从 VFS 走到驱动的 <code>show</code>，全在 <code>fs/sysfs/file.c</code>。看 <code>file_operations</code> 就明白 sysfs 在 VFS 眼里长什么样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* fs/sysfs/file.c, line 472 */</span>
@@ -1208,7 +1208,7 @@ out_unlock:
     ...
 }
 </code></pre></div></code></pre>
-<p>这段是「ktype 为什么必须有 <code>sysfs_ops</code>」的硬证据。注释写得很直白：<strong>每个带 attribute 的 <code>kobject</code> 都必须有一个 ktype</strong>。<code>kobj-&gt;ktype</code> 为空，或 <code>ktype-&gt;sysfs_ops</code> 为空，直接 <code>WARN</code> 然后拒绝打开。这不是可选的约定，是能立刻看到一个 <code>-ENODEV</code> 的硬门槛。</p>
+<p>这段是「ktype 为什么必须有 <code>sysfs_ops</code>」的硬证据。注释写得很直白：<strong>每个带 attribute 的 <code>kobject</code> 都必须有一个 ktype</strong>。<code>kobj-&gt;ktype</code> 为空，或 <code>ktype-&gt;sysfs_ops</code> 为空，直接 <code>WARN</code> 然后返回 <code>-EACCES</code> 拒绝打开（<code>-ENODEV</code> 是下面的 <code>sysfs_get_active()</code> 失败、文件已被删除时的返回值）。这不是可选的约定，是硬门槛。</p>
 <p><code>sysfs_ops</code> 本身：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/sysfs.h, line 124 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">sysfs_ops</span> {</span>
@@ -1290,7 +1290,7 @@ out_unlock:
 <li>转接到 <code>xxx_attribute</code> 里挂的 <code>show</code>/<code>store</code>。</li>
 </ol>
 <p>所以每个 attribute 文件，实际对应一个自定义结构体变量。<code>struct attribute</code> 就是那个必须在偏移 0 处的「头」，让 <code>container_of</code> 能算对位置。这条约束违反不了编译器，但违反只需要一次疏忽。</p>
-<p><code>class_attr_store</code> 与 <code>show</code> 对称，<code>class_attr_namespace</code> 返回命名空间。<code>show</code> 的返回值语义要严格：返回写入的字节数，负数表示错误。返回超出 <code>PAGE_SIZE</code> 的数会触发 <code>WARN</code>，buf 只有一页。</p>
+<p><code>class_attr_store</code> 与 <code>show</code> 对称，<code>class_attr_namespace</code> 返回命名空间。<code>show</code> 的返回值语义要严格：返回写入的字节数，负数表示错误。返回超过 <code>PAGE_SIZE</code> 的数，<code>fill_read_buffer()</code> 会打印一条 bad count 警告并把结果截到 <code>PAGE_SIZE - 1</code>，buf 只有一页。</p>
 <h2 id="十六uevent内核事件怎么通知到用户态" tabindex="-1">十六、uevent：内核事件怎么通知到用户态 <a class="header-anchor" href="#十六uevent内核事件怎么通知到用户态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>uevent 属于 <code>kobject</code>，职责单一：<code>kobject</code> 状态变化（增加、移除等）时通知用户空间程序。</p>
 <p>典型用途就是热拔插。U 盘插上，USB 驱动动态创建表示它的 <code>device</code> 结构（连同其中的 <code>kobject</code>），告知用户空间；用户空间为该盘创建 <code>/dev/</code> 下的设备节点，再通知其他程序把它 mount 上来。整条链路里，驱动只负责「发事件」，剩下的全在用户态。</p>
@@ -1372,7 +1372,7 @@ out_unlock:
 </tr>
 </tbody>
 </table></div><p><code>KOBJ_CHANGE</code> 是兜底口子：驱动要上报的事件不在上面范围内，就用它并在环境变量里带上自定义参数。<code>KOBJ_MAX</code> 是哨兵，不是可用动作。</p>
-<p><code>KOBJ_MOVE</code> 只有在 <code>kobject</code> 真的改变了 sysfs 位置时才该发。先 <code>kobject_rename</code> 再发 MOVE 是正确顺序，反了用户空间拿到的路径已经失效。</p>
+<p><code>KOBJ_MOVE</code> 只有在 <code>kobject</code> 真的改变了 sysfs 位置时才会发。<code>kobject_rename()</code> 在改名成功后自己会调用 <code>kobject_uevent_env(kobj, KOBJ_MOVE, envp)</code>（envp 带 <code>DEVPATH_OLD</code>），不需要驱动再补发；改名失败就不会发。</p>
 <h3 id="16.2-kobj_uevent_env环境变量的容器" tabindex="-1">16.2 kobj_uevent_env：环境变量的容器 <a class="header-anchor" href="#16.2-kobj_uevent_env环境变量的容器"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/kobject.h, line 31 */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> UEVENT_NUM_ENVP         32 <span class="hljs-comment">/* number of env pointers */</span></span>
@@ -1607,11 +1607,11 @@ __printf(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>)
 </table></div><p><code>/sys/module</code> 的规则值得细写，因为行为不直观：</p>
 <ul>
 <li>编译为外部模块（<code>.ko</code>）的，加载后一定出现 <code>/sys/module/&lt;name&gt;/</code>，其下有属性文件和属性目录，表示版本号、加载状态、提供的驱动等。</li>
-<li>编译为内联的（<code>=y</code>），只有存在非 0 值的模块参数时才出现 <code>/sys/module/&lt;name&gt;/</code>。参数放在 <code>/sys/module/&lt;name&gt;/parameters/</code> 下，例如 <code>/sys/module/printk/parameters/time</code>，可读写，控制内联 <code>printk</code> 打印时是否加时间前缀。</li>
+<li>编译为内联的（<code>=y</code>），只有它暴露了可见的模块参数（<code>perm</code> 非 0）或模块版本属性时才出现 <code>/sys/module/&lt;name&gt;/</code>；参数默认值是不是 0 与此无关。参数放在 <code>/sys/module/&lt;name&gt;/parameters/</code> 下，例如 <code>/sys/module/printk/parameters/time</code>，可读写，控制内联 <code>printk</code> 打印时是否加时间前缀。</li>
 <li>内联模块的参数也能写在启动参数上，形态是 <code>&lt;module&gt;.&lt;param&gt;=&lt;value&gt;</code>，例如启动时加 <code>printk.time=1</code>，与向 <code>/sys/module/printk/parameters/time</code> 写 <code>1</code> 等价。</li>
-<li>没有非 0 参数的内联模块不会出现在 <code>/sys/module</code>。</li>
+<li>没有可见参数或版本属性的内联模块不会出现在 <code>/sys/module</code>。</li>
 </ul>
-<p><code>/sys/module</code> 这条规则背后的实现理由是：sysfs 目录由 <code>kobject_add</code> 创建，内联模块的 <code>kobject</code> 只有在需要暴露参数时才会被创建，不创建就没有目录。这也侧面印证了「sysfs 目录 = <code>kobject</code>」这条主线。</p>
+<p><code>/sys/module</code> 这条规则背后的实现理由是：sysfs 目录由 <code>kobject_add</code> 创建，内联模块的 <code>kobject</code> 只有在需要暴露参数或版本属性时才会被创建，不创建就没有目录。这也侧面印证了「sysfs 目录 = <code>kobject</code>」这条主线。</p>
 <p>三层映射一句话记：<strong>kobject → 目录，attribute → 文件，对象关系 → 符号链接</strong>。</p>
 <h2 id="十九sysdevices-与-sysclass-的区别" tabindex="-1">十九、/sys/devices 与 /sys/class 的区别 <a class="header-anchor" href="#十九sysdevices-与-sysclass-的区别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这两个目录最常被混用，但它们回答的是两个不同问题。</p>
@@ -1631,7 +1631,7 @@ __printf(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>)
 <tr>
 <td>是否唯一</td>
 <td>每个设备只出现一次</td>
-<td>同一设备可以出现在多个 class 下（多功能设备）</td>
+<td>一个 <code>struct device</code> 只属于一个 class（<code>dev-&gt;class</code>）；多功能设备拆成多个 device 实例，各自挂到不同 class</td>
 </tr>
 <tr>
 <td>目录类型</td>
@@ -1662,7 +1662,7 @@ __printf(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>)
 <span class="hljs-built_in">readlink</span> -f /sys/class/net/eth0
 </code></pre></div></code></pre>
 <h2 id="二十sysbus-与-sysdrivers" tabindex="-1">二十、/sys/bus 与 /sys/drivers <a class="header-anchor" href="#二十sysbus-与-sysdrivers"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>/sys/bus</code> 是早期内核（2.6.x）的总线入口，每个总线一个目录。在 3.x 之前，<code>/sys/bus/&lt;bus&gt;/</code> 下内容是「本总线上的一切」。3.x 之后总线属性逐步拆到 <code>/sys/devices</code> 与 class 体系，<code>/sys/bus</code> 演变成了一个「索引+注册表」视图。</p>
+<p><code>/sys/bus</code> 是总线的入口，每个总线一个目录。设备真实目录在 <code>/sys/devices</code>，总线目录下的 <code>devices/</code> 和 <code>drivers/</code> 分别提供设备链接和驱动注册视图，<code>/sys/bus</code> 本身更像一个「索引+注册表」。</p>
 <p><code>/sys/bus/&lt;bus&gt;/</code> 的典型内容：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1879,31 +1879,31 @@ find /sys -name <span class="hljs-string">&#x27;mtu&#x27;</span> 2&gt;/dev/null
 <tr>
 <td>8</td>
 <td>忘了检查 <code>kobject_add</code> 返回值</td>
-<td><code>__must_check</code> 会有编译警告，运行期目录没建上，后续 <code>sysfs_create_file</code> 全返回 <code>-ENOENT</code></td>
+<td><code>__must_check</code> 会有编译警告，运行期目录没建上；<code>kobj-&gt;sd</code> 为空时后续 <code>sysfs_create_file</code> 会触发 <code>BUG_ON</code></td>
 <td>检查返回值，失败就回滚已做的初始化</td>
 </tr>
 <tr>
 <td>9</td>
 <td>直接改 <code>kobj-&gt;name</code></td>
 <td>sysfs 目录名和 <code>name</code> 不一致，用户态路径全错</td>
-<td>用 <code>kobject_rename</code>，它处理 sysfs 迁移；是否补发 <code>KOBJ_MOVE</code> 要自己确认</td>
+<td>用 <code>kobject_rename</code>，它处理 sysfs 迁移并发 <code>KOBJ_MOVE</code>（带 <code>DEVPATH_OLD</code>）</td>
 </tr>
 <tr>
 <td>10</td>
 <td><code>name</code> 里带 <code>/</code></td>
-<td>sysfs 目录层级错乱或创建失败</td>
-<td>做输入校验，路径分隔符换掉</td>
+<td><code>kobject_set_name_vargs()</code> 把它换成 <code>!</code>，不会按层级处理</td>
+<td>别靠 <code>/</code> 表达层级；自定义命名时自己校验</td>
 </tr>
 <tr>
 <td>11</td>
 <td><code>ktype</code> 没设或 <code>ktype-&gt;sysfs_ops</code> 没设</td>
-<td><code>open</code> 时 <code>WARN</code>，返回 <code>-ENODEV</code>，属性文件全都打不开</td>
+<td><code>open</code> 时 <code>WARN</code>，返回 <code>-EACCES</code>，属性文件全都打不开</td>
 <td><code>ktype</code> 必填，带 attribute 就必填 <code>sysfs_ops</code></td>
 </tr>
 <tr>
 <td>12</td>
 <td>先 <code>sysfs_create_file</code> 后 <code>kobject_add</code></td>
-<td><code>sysfs_create_file</code> 返回 <code>-ENOENT</code>（父目录还不存在）</td>
+<td>3.10 里 <code>kobj-&gt;sd</code> 为空，<code>BUG_ON(!kobj-&gt;sd)</code> 直接触发内核 BUG；别指望返回错误码</td>
 <td>顺序固定：<code>kobject_add</code> → <code>sysfs_create_file</code></td>
 </tr>
 <tr>
@@ -1915,13 +1915,13 @@ find /sys -name <span class="hljs-string">&#x27;mtu&#x27;</span> 2&gt;/dev/null
 <tr>
 <td>14</td>
 <td><code>sysfs_remove_file</code> 后立刻 <code>kobject_put</code></td>
-<td>仍有打开的 fd 时会访问到已释放内存</td>
-<td>先 <code>kobject_del</code> 再 <code>put</code>，让 sysfs 确认无活跃访问</td>
+<td>已打开的 fd 之后的读写会返回 <code>-ENODEV</code>；若在 remove 之前就释放宿主结构体，才会留下释放后访问窗口</td>
+<td>先 <code>kobject_del</code> 再 <code>put</code>，让 sysfs 先断开访问再释放内存</td>
 </tr>
 <tr>
 <td>15</td>
 <td><code>show</code> 返回超过 <code>PAGE_SIZE</code> 的字节数</td>
-<td>触发 <code>WARN</code>，用户态读到截断内容</td>
+<td>打印 bad count 警告，用户态读到截断内容</td>
 <td>用 <code>scnprintf</code> 而不是 <code>sprintf</code>，控制在一页内</td>
 </tr>
 <tr>
@@ -1932,9 +1932,9 @@ find /sys -name <span class="hljs-string">&#x27;mtu&#x27;</span> 2&gt;/dev/null
 </tr>
 <tr>
 <td>17</td>
-<td><code>store</code> 里直接信 <code>buf</code> 是 <code>\0</code> 结尾</td>
-<td>sysfs 的 <code>store</code> 不保证 buf 有终止符（部分属性类型例外）</td>
-<td>用 <code>count</code> 做边界，必要时自己补 <code>\0</code></td>
+<td><code>store</code> 里不看 <code>count</code>、把 <code>buf</code> 当任意长字符串读</td>
+<td>sysfs 的 <code>fill_write_buffer()</code> 会在 <code>count</code> 处补 <code>\0</code>，但有效数据只到 <code>count</code></td>
+<td>以 <code>count</code> 为边界；需要字符串时靠那个 <code>\0</code>，别 <code>strlen</code> 越界</td>
 </tr>
 <tr>
 <td>18</td>

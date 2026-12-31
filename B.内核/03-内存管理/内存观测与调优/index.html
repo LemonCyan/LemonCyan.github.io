@@ -191,8 +191,8 @@
                   
                   <div class="article-body">
                     <h2 id="一先看懂内存账本procmeminfo" tabindex="-1">一、先看懂内存账本：/proc/meminfo <a class="header-anchor" href="#一先看懂内存账本procmeminfo"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>cat /proc/meminfo</code> 是内存观测的起点。三个约束先记住：单位是 kB（<code>HugePages_*</code> 与 <code>Hugepagesize</code> 除外）；字段顺序是历史包袱，按语义分组看；这是全系统的账，不是你进程的账，找进程用 <code>smaps</code>。</p>
-<p>这份账由 <code>fs/proc/meminfo.c</code> 的 <code>meminfo_proc_show()</code> 拼出来，所有字段都走 <code>show_val_kb()</code>——它只干一件事，把页数左移 <code>PAGE_SHIFT - 10</code> 换成 KB。所以任何字段的内核原值都是页数，看到 204716 kB 就是在说 51179 个 4K 页。</p>
+<p><code>cat /proc/meminfo</code> 是内存观测的起点。三个约束先记住：单位是 kB（<code>HugePages_Total</code>/<code>HugePages_Free</code> 这类页数是纯计数，<code>Hugepagesize</code> 仍然是 kB）；字段顺序是历史包袱，按语义分组看；这是全系统的账，不是你进程的账，找进程用 <code>smaps</code>。</p>
+<p>这份账由 <code>fs/proc/meminfo.c</code> 的 <code>meminfo_proc_show()</code> 拼出来，绝大多数数值字段走 <code>show_val_kb()</code>：把页数左移 <code>PAGE_SHIFT - 10</code> 换成 KB，所以这些字段的内核原值是页数，看到 204716 kB 就是在说 51179 个 4K 页；<code>HugePages_Total</code> 这类计数直接印个数，不换算。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ cat /proc/meminfo
 MemTotal:        7873756 kB      MemFree:          204716 kB
 MemAvailable:    4160828 kB      Buffers:          128364 kB
@@ -334,7 +334,7 @@ PageTables:        38916 kB      CommitLimit:     6034024 kB
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cached = global_page_state(NR_FILE_PAGES) -
             total_swapcache_pages() - i.bufferram;
 </code></pre></div></code></pre>
-<p><code>NR_FILE_PAGES</code> 里有三样：普通文件 page cache、块设备 page cache、swap cache。<code>Cached</code> 只要第一样，所以减掉后两样；<code>total_swapcache_pages()</code> 遍历 <code>swapper_spaces[i].nrpages</code> 求和。</p>
+<p><code>NR_FILE_PAGES</code> 里装着普通文件 page cache、shmem（tmpfs）、块设备 page cache 和 swap cache。<code>Cached</code> 的算法是减去后两样（<code>total_swapcache_pages()</code> 遍历 <code>swapper_spaces[i].nrpages</code> 求和，<code>i.bufferram</code> 是块设备页），shmem 仍然留在里面，所以 <code>Shmem</code> 是 <code>Cached</code> 的子集，meminfo 里另立一行只是单独报出来。</p>
 <p>swap cache 不为跑得快，为的是解决 page frame 与 swap area 的同步：进程要 swap in 一个页，回收模块正好要把它 swap out，两边撞上就乱。解法是页先塞进 swap cache，任何一方动手前都进 cache 看一眼，靠 page descriptor 的 <code>PG_locked</code> 挡竞态。实现仍借用 page cache 那套，每个 swap area 一个 address_space，swap cache 存在对应 address_space 的 radix tree 里。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -372,8 +372,8 @@ PageTables:        38916 kB      CommitLimit:     6034024 kB
 <tr>
 <td><code>Cached</code></td>
 <td><code>NR_FILE_PAGES - swapcache - buffers</code></td>
-<td>普通文件 page cache</td>
-<td>不含 shmem，不含 slab</td>
+<td>文件 page cache，含 shmem</td>
+<td>不含 swap cache、块设备页和 slab；<code>Shmem</code> 是它的子集</td>
 </tr>
 <tr>
 <td><code>SwapCached</code></td>
@@ -395,7 +395,7 @@ PageTables:        38916 kB      CommitLimit:     6034024 kB
 MemAvailable = 4160828 kB                       ← 比三项和高
 三项和 + SReclaimable = 4054924 + 298744 = 4353668 kB   ← 又比三项和低
 </code></pre></div></code></pre>
-<p>两条差异各有出处。往高里走：<code>SReclaimable</code> 被算进去了，298744 KB 扣掉一半与 <code>wmark_low</code> 的小者，净加成 105904 KB 左右——dentry、inode 这类 slab 属于随手能扔，写文件的元数据缓存就在里面，算进可用量合理。</p>
+<p>两条差异各有出处。往高里走：<code>SReclaimable</code> 被算进去了，298744 KB 扣掉一半与 <code>wmark_low</code> 的小者，净加成 105904 KB 左右：dentry、inode 这类 slab 属于随手能扔，写文件的元数据缓存就在里面，算进可用量合理。</p>
 <p>往低里走有两个原因：文件页只按「减去 min(pagecache/2, wmark_low)」计入，内核不敢把全部 page cache 当可用，回收文件页要发 IO，留一半是保守估计；free 那部分先扣了 <code>totalreserve_pages</code>，这是全系统预留的紧急用页，现在多空闲都不能算给别人。还有一条隐含条件：<code>si_mem_available()</code> 假设回收文件页不会引起换出，这个假设在紧张时失效，所以内核宁可低估。</p>
 <p>工程上就一条结论：判断「会不会 OOM」看 <code>MemAvailable</code>；判断「有没有在疯狂回收」看 <code>/proc/vmstat</code> 的 <code>pgscan_direct</code>；判断「缓存吃得多不多」才看 <code>Cached</code>。三者混用会得出互相打架的结论。</p>
 <h2 id="四页缓存与脏页回写的八个时机" tabindex="-1">四、页缓存与脏页：回写的八个时机 <a class="header-anchor" href="#四页缓存与脏页回写的八个时机"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -465,7 +465,7 @@ MemAvailable = 4160828 kB                       ← 比三项和高
               --&gt; wb_check_old_data_flush      --&gt; for_kupdate 模式 wb_writeback
               --&gt; wb_check_background_flush    --&gt; for_background 模式 wb_writeback
 </code></pre></div></code></pre>
-<p>两个工作模式决定脏数据的最长滞留时间：<code>for_kupdate</code> 只回写年龄超过 <code>dirty_expire_interval</code> 的脏数据；<code>for_background</code> 回写当前所有脏数据，前提是脏页总量已越过 background 阈值——<code>wb_check_background_flush</code> 里先判有没有超 <code>background_thresh</code>，没超直接返回。所以「脏数据不到限额」的小写入只能靠 <code>for_kupdate</code> 定时捎出去，这条路径让 <code>dirty_expire_interval</code> 成了掉电窗口的真正上限，而不是 <code>dirty_writeback_interval</code>（第六章算账）。这套命名是 4.x 的，5.x 入口改成 <code>wb_workfn</code>，两个 <code>wb_check_*_flush</code> 仍在，流程树没变。</p>
+<p>两个工作模式决定脏数据的最长滞留时间：<code>for_kupdate</code> 只回写年龄超过 <code>dirty_expire_interval</code> 的脏数据；<code>for_background</code> 回写当前所有脏数据，前提是脏页总量已越过 background 阈值：<code>wb_check_background_flush</code> 里先判有没有超 <code>background_thresh</code>，没超直接返回。所以「脏数据不到限额」的小写入只能靠 <code>for_kupdate</code> 定时捎出去，这条路径让 <code>dirty_expire_interval</code> 成了掉电窗口的真正上限，而不是 <code>dirty_writeback_interval</code>（第六章算账）。这套命名是 4.x 的，5.x 入口改成 <code>wb_workfn</code>，两个 <code>wb_check_*_flush</code> 仍在，流程树没变。</p>
 <h2 id="五dirty_ratio-与-dirty_background_ratio-怎么配" tabindex="-1">五、dirty_ratio 与 dirty_background_ratio 怎么配 <a class="header-anchor" href="#五dirty_ratio-与-dirty_background_ratio-怎么配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>四个限额参数，两两一对：</p>
 <div class="table-wrap"><table><thead>
@@ -728,7 +728,7 @@ sysctl -w vm.swappiness=100        <span class="hljs-comment"># 临时改；持�
 <p><code>numactl --hardware</code> 的输出里有 <code>node distances</code> 一段，格式就是上面这张两行两列的表，距离 21 对 10 意味着跨 node 延迟翻倍。判断依据是实测两边的延迟差：<code>numastat</code> 看跨 node 命中率，跑一遍真实负载对比。这里需要一个实测，本文没有，别照抄别人的值。开不开本地回收，取决于负载是延迟敏感还是吞吐敏感，没有通用答案。</p>
 <h2 id="九zram用-cpu-换内存" tabindex="-1">九、zRAM：用 CPU 换内存 <a class="header-anchor" href="#九zram用-cpu-换内存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>zRAM 的定位一句话：拿内存模拟一块块设备，写进去的数据先压缩再放回内存，不落盘。它是标准块设备，走标准 swap 流程，差别在「写」不产生磁盘 IO，只在 RAM 里做一次压缩；「读」是一次解压。压缩解压比任何 flash 都快几个数量级，所以移动端、容器、低配 VPS 上用它顶替磁盘 swap 是默认选择。</p>
-<p>它解决的是 IO 这个瓶颈，不是内存总量这个瓶颈：压缩有上限，压不动的数据该占多少还占多少。代价也写明白：CPU 开销从「无」变成「按换出量线性增长」，且这笔开销发生在最不该发生的地方——内存已经紧张、kswapd 正在跑的时候。所以 zRAM 的配置从来是「CPU 与内存的交换比」，不是「越大越好」。</p>
+<p>它解决的是 IO 这个瓶颈，不是内存总量这个瓶颈：压缩有上限，压不动的数据该占多少还占多少。代价也写明白：CPU 开销从「无」变成「按换出量线性增长」，且这笔开销发生在最不该发生的地方：内存已经紧张、kswapd 正在跑的时候。所以 zRAM 的配置从来是「CPU 与内存的交换比」，不是「越大越好」。</p>
 <p>配多大没有通用值。配太大，后台应用被压缩缓存得过多，前台抢内存时反而更慢，zsmalloc 分配量上去、碎片风险跟着上去；配太小，压缩区很快写满，swap 换到下一级设备，白做。常见起手是物理内存的 25%～50%，然后在真实负载下测。这里需要一个实测，本文没有。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -991,9 +991,9 @@ SwapFree:        4190208 kB
 </code></pre></div></code></pre>
 <p><code>SwapTotal</code> 是配置的大小，<code>SwapFree</code> 是还没被压缩数据占掉的量。这是逻辑大小，不是物理占用。第二处是真实占用与压缩率：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ cat /sys/block/zram0/mm_stat
-   20480 16777216 4194304    20480      512        0     512        0        0
+   16777216  4194304  4211000        0  4215000      512        0        0        0
 </code></pre></div></code></pre>
-<p>字段依次是 <code>orig_data_size</code>、<code>compr_data_size</code>、<code>mem_used_total</code>、<code>mem_limit</code>、<code>mem_used_max</code>、<code>same_pages</code>、<code>pages_compacted</code>、<code>huge_pages</code>、<code>huge_pages_since</code>。前两个最有用，单位都是字节，压缩比 = <code>orig_data_size / compr_data_size</code>，上例即 16777216 / 4194304 = 4.0。<code>mem_used_total</code> 是实际吃掉的物理内存，跟 <code>disksize</code> 完全不是一个数，判断 zRAM 真实开销看这个。第三处是换入换出总量：</p>
+<p>字段依次是 <code>orig_data_size</code>、<code>compr_data_size</code>、<code>mem_used_total</code>、<code>mem_limit</code>、<code>mem_used_max</code>、<code>same_pages</code>、<code>pages_compacted</code>、<code>huge_pages</code>、<code>huge_pages_since</code>。前两个最有用，单位都是字节，压缩比 = <code>orig_data_size / compr_data_size</code>（例如 16777216 / 4194304 = 4.0）。上面那行示例的数值和这个字段顺序对不上，别照它算，以你机器实际输出的前两个字段为准。<code>mem_used_total</code> 是实际吃掉的物理内存，跟 <code>disksize</code> 完全不是一个数，判断 zRAM 真实开销看这个。第三处是换入换出总量：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ grep -E &#x27;^pswp(in|out)&#x27; /proc/vmstat
 pswpin 1284
 pswpout 96412
@@ -1001,7 +1001,7 @@ pswpout 96412
 <p>单位是页。<code>pswpout</code> 持续涨说明匿名页在往 zRAM 里压，<code>pswpin</code> 涨说明在解压回读。两个都在涨且量级接近，说明有反复换进换出的活页，这种模式很费 CPU，得回头看 <code>swappiness</code> 和 zRAM 大小。</p>
 <h2 id="十五overcommit内核答应给你多少内存" tabindex="-1">十五、overcommit：内核答应给你多少内存 <a class="header-anchor" href="#十五overcommit内核答应给你多少内存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>虚拟内存和物理内存是两笔账。进程通过 <code>brk</code> 或 <code>mmap</code> 拿到一段虚拟地址的使用权，此时没有物理内存；真正分配 page frame 要等访问那段地址、触发缺页异常的那一刻，内核在异常里才去拿页、建页表，然后返回原指令重执行。</p>
-<p>两笔账分开的后果是进程可以申请远超物理内存的虚拟空间。这就是 overcommit 的问题：内核要不要在 <code>malloc</code> 时就拦下来。拦与不拦都有代价：不拦，进程要到真用的时候才失败，失败点不可控；拦，则要维护一套「已承诺（committed）虚拟内存」的账，账算错就会误杀正常程序。<code>committed virtual memory</code> 的取法和 git 的 commit 一个意思：进程向内核提交自己的地址空间请求。<code>/proc/meminfo</code> 有两个字段在报这本账——<code>CommitLimit</code> 是上限（怎么算见第十七章），<code>Committed_AS</code> 是已承诺量，由 <code>vm_committed_as</code> 这个 percpu 计数器统计。判定入口只有一个函数：</p>
+<p>两笔账分开的后果是进程可以申请远超物理内存的虚拟空间。这就是 overcommit 的问题：内核要不要在 <code>malloc</code> 时就拦下来。拦与不拦都有代价：不拦，进程要到真用的时候才失败，失败点不可控；拦，则要维护一套「已承诺（committed）虚拟内存」的账，账算错就会误杀正常程序。<code>committed virtual memory</code> 的取法和 git 的 commit 一个意思：进程向内核提交自己的地址空间请求。<code>/proc/meminfo</code> 有两个字段在报这本账：<code>CommitLimit</code> 是上限（怎么算见第十七章），<code>Committed_AS</code> 是已承诺量，由 <code>vm_committed_as</code> 这个 percpu 计数器统计。判定入口只有一个函数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> __vm_enough_memory(<span class="hljs-keyword">struct</span> mm_struct *mm, <span class="hljs-type">long</span> pages, <span class="hljs-type">int</span> cap_sys_admin)
 {
     <span class="hljs-type">long</span> <span class="hljs-built_in">free</span>, allowed, reserve;
@@ -1046,7 +1046,7 @@ pswpout 96412
     <span class="hljs-keyword">return</span> -ENOMEM;
 }
 </code></pre></div></code></pre>
-<p>七处标注对应七个判断：(1)(2) 是模式分支，其余全是「能给你多少」的扣减项。返回 0 表示批了，<code>-ENOMEM</code> 表示不批，<code>malloc</code> 返回 NULL。设计取向值得单独拎出来：内核对自己的内存申请很大方，对用户空间很吝啬，能拖就拖到最后一刻。初衷是让有限物理内存跑更多进程——能跑 100 个就不该只跑 50 个，靠的就是「虚拟内存可以超卖、物理页按需补给」这条策略。</p>
+<p>七处标注对应七个判断：(1)(2) 是模式分支，其余全是「能给你多少」的扣减项。返回 0 表示批了，<code>-ENOMEM</code> 表示不批，<code>malloc</code> 返回 NULL。设计取向单说一句：内核对自己的内存申请很大方，对用户空间很吝啬，能拖就拖到最后一刻。初衷是让有限物理内存跑更多进程：能跑 100 个就不该只跑 50 个，靠的就是「虚拟内存可以超卖、物理页按需补给」这条策略。</p>
 <h2 id="十六overcommit_memory-的三个取值" tabindex="-1">十六、overcommit_memory 的三个取值 <a class="header-anchor" href="#十六overcommit_memory-的三个取值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> OVERCOMMIT_GUESS        0</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> OVERCOMMIT_ALWAYS       1</span>
@@ -1088,7 +1088,7 @@ pswpout 96412
       + NR_SLAB_RECLAIMABLE    # 可回收 slab，标注过 reclaim 的
 </code></pre></div></code></pre>
 <p>再减 <code>totalreserve_pages</code>（系统预留，供紧急分配），非 root 再减 <code>admin_reserve_kbytes</code>，剩下的和本次申请比。有一处容易看漏：<code>NR_SHMEM</code> 要单独扣，因为 <code>NR_FILE_PAGES</code> 里已经包含这批共享内存页，先加后减净值上把它排除了。</p>
-<p><strong>1：随便。</strong> 无论进程申请多少虚拟地址都批，后果全由进程自己承担——批得越爽，后面缺页时越容易直接撞上 OOM killer。数据库机器上有人会开这个值，理由是 JVM 之类运行时喜欢预留大段虚拟地址而根本不用满。前提是你清楚每台机器上跑什么，且有能力处理 OOM。<strong>2：不批。</strong> 最保守的一档，走 <code>vm_commit_limit()</code> 那一路，维护一本承诺账，承诺总量不能超过上限。好处是 <code>malloc</code> 失败得早、失败得明确，不会出现「申请成功、写入时被杀」；坏处是账算得粗，容易误伤一个本来能从 swap 腾挪的程序。命名不直观，<code>overcommit_memory</code> 读不出「这是策略选择器」，更像 <code>vm_overcommit_policy</code>，内核为兼容保留了这个符号。</p>
+<p><strong>1：随便。</strong> 无论进程申请多少虚拟地址都批，后果全由进程自己承担：批得越爽，后面缺页时越容易直接撞上 OOM killer。数据库机器上有人会开这个值，理由是 JVM 之类运行时喜欢预留大段虚拟地址而根本不用满。前提是你清楚每台机器上跑什么，且有能力处理 OOM。<strong>2：不批。</strong> 最保守的一档，走 <code>vm_commit_limit()</code> 那一路，维护一本承诺账，承诺总量不能超过上限。好处是 <code>malloc</code> 失败得早、失败得明确，不会出现「申请成功、写入时被杀」；坏处是账算得粗，容易误伤一个本来能从 swap 腾挪的程序。命名不直观，<code>overcommit_memory</code> 读不出「这是策略选择器」，更像 <code>vm_overcommit_policy</code>，内核为兼容保留了这个符号。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">cat</span> /proc/sys/vm/overcommit_memory      <span class="hljs-comment"># 0</span>
 sysctl -w vm.overcommit_memory=2
 grep -E <span class="hljs-string">&#x27;CommitLimit|Committed_AS&#x27;</span> /proc/meminfo   <span class="hljs-comment"># 改完立刻对账</span>
@@ -1150,7 +1150,7 @@ Committed_AS:    2712008 kB
 </tr>
 </tbody>
 </table></div><h2 id="十八admin_reserve_kbytes-与-user_reserve_kbytes" tabindex="-1">十八、admin_reserve_kbytes 与 user_reserve_kbytes <a class="header-anchor" href="#十八admin_reserve_kbytes-与-user_reserve_kbytes"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这两个参数是给绝境留的逃生通道。绝境怎么形成：进程 A 缺页要新页，free list 空了，于是扫别的进程的页，把 B、C、D 的页回收掉，其中夹着脏页，得先写盘；系统随即调度到 B，B 立刻需要它刚被扔掉的页，又触发新一轮扫描。极端情况下刚补好的页又被拆走，系统进入抖动，一个按键半分钟没反应。这时候用户想恢复，得 kill 那个吃内存的进程，但 <code>kill</code> 也需要内存——至少要 fork 一个 shell。一点都不留，连救命命令都跑不起来。</p>
+<p>这两个参数是给绝境留的逃生通道。绝境怎么形成：进程 A 缺页要新页，free list 空了，于是扫别的进程的页，把 B、C、D 的页回收掉，其中夹着脏页，得先写盘；系统随即调度到 B，B 立刻需要它刚被扔掉的页，又触发新一轮扫描。极端情况下刚补好的页又被拆走，系统进入抖动，一个按键半分钟没反应。这时候用户想恢复，得 kill 那个吃内存的进程，但 <code>kill</code> 也需要内存，至少要 fork 一个 shell。一点都不留，连救命命令都跑不起来。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>参数</th>
@@ -1178,7 +1178,7 @@ Committed_AS:    2712008 kB
 NEVER 路径：if (!cap_sys_admin) allowed -= admin_reserve_kbytes &gt;&gt; (PAGE_SHIFT - 10);
             if (mm) allowed -= min_t(long, mm-&gt;total_vm / 32, user_reserve_kbytes &gt;&gt; (PAGE_SHIFT - 10));
 </code></pre></div></code></pre>
-<p><code>user_reserve_kbytes</code> 的扣法是 <code>min(mm-&gt;total_vm / 32, reserve)</code>，取「进程虚拟内存的 1/32」和「预留值」的小者，让预留量随进程规模缩放：小进程不需要占满 128MB，大进程也不会只扣 128MB 就放过。<code>admin_reserve_kbytes</code> 只在非 root 时扣，root 不受限——这是故意的，root 得能进得来。</p>
+<p><code>user_reserve_kbytes</code> 的扣法是 <code>min(mm-&gt;total_vm / 32, reserve)</code>，取「进程虚拟内存的 1/32」和「预留值」的小者，让预留量随进程规模缩放：小进程不需要占满 128MB，大进程也不会只扣 128MB 就放过。<code>admin_reserve_kbytes</code> 只在非 root 时扣，root 不受限：这是故意的，root 得能进得来。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ cat /proc/sys/vm/admin_reserve_kbytes
 131072
 </code></pre></div></code></pre>
@@ -1411,7 +1411,7 @@ pgsteal_kswapd    1180     pswpin               0
 421824 412808  97%    0.02K   5278       80     21112K kmalloc-32
  10240   9664  94%    0.10K   1024       10     10240K anon_vma
 </code></pre></div></code></pre>
-<p><code>CACHE SIZE</code> 合计 312881K，<code>SReclaimable</code> 占大头，<code>kmalloc-32</code>、<code>anon_vma</code> 这类随负载波动的缓存不用慌。要盯的是 <code>SUnreclaim</code> 只涨不落——那才是内核泄漏的信号。</p>
+<p><code>CACHE SIZE</code> 合计 312881K，<code>SReclaimable</code> 占大头，<code>kmalloc-32</code>、<code>anon_vma</code> 这类随负载波动的缓存不用慌。要盯的是 <code>SUnreclaim</code> 只涨不落，那才是内核泄漏的信号。</p>
 <p><strong>第四步盯住具体进程。</strong></p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ pmap -x 3841 | tail -3
 Address           Kbytes     RSS   Dirty Mode  Mapping

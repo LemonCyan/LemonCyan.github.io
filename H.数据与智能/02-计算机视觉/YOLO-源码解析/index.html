@@ -315,7 +315,7 @@ pascal_voc.py ──images/labels──► train.py (Solver) ──feed_dict─�
 <li>先看 <code>config.py</code>，把所有数字背下来。<code>448</code>、<code>7</code>、<code>2</code>、<code>20</code>、<code>1470</code>、<code>980</code>、<code>1078</code> 这七个数是理解全文的钥匙。</li>
 <li>再看 <code>pascal_voc.load_pascal_annotation()</code>。这是真值被压成 <code>[7,7,25]</code> 的地方，也是最容易读错的地方。</li>
 <li>然后 <code>yolo_net.build_network()</code>，只看形状怎么一路变到 1470。别看参数名，看 shape。</li>
-<li>接着 <code>loss_layer()</code>。这是全篇最绕的一段，绕的原因不是数学，而是 mask 和 offset 的配合。</li>
+<li>接着 <code>loss_layer()</code>。这是全篇最绕的一段，绕的原因在 mask 和 offset 的配合，不在数学。</li>
 <li>最后 <code>test.interpret_output()</code>。它基本是 <code>loss_layer()</code> 的逆运算，正着看过一遍，倒着看很快。</li>
 </ol>
 <p>有个结构上的事实值得先说：这份实现把 <strong>1470 维当成一个扁平向量</strong>，而不是 <code>[7,7,2,25]</code> 这样自然的多维张量。于是每一处用它，都要靠 <code>boundary1</code>、<code>boundary2</code> 两个下标手切片。</p>
@@ -459,7 +459,7 @@ argparse          # 标准库，命令行
     <span class="hljs-variable language_">self</span>.saver.restore(<span class="hljs-variable language_">self</span>.sess, <span class="hljs-variable language_">self</span>.weights_file)
 </code></pre></div></code></pre>
 <p>从零训练也不是不行，把 <code>config.py</code> 里的 <code>WEIGHTS_FILE</code> 置成 <code>None</code> 就行，第 64 行那句被注释掉的 <code>#WEIGHTS_FILE = None</code> 就是留给这个用的。不过 VOC 上从头训 15000 步，效果会明显差一截。</p>
-<p><code>ImageSets/Main/trainval.txt</code> 和 <code>test.txt</code> 各是一列不带后缀的文件名。<code>trainval.txt</code> 有 17125 行，但 <code>load_labels()</code> 会跳过没有目标的图（<code>num == 0</code>），所以最终进训练集的少于这个数。</p>
+<p><code>ImageSets/Main/trainval.txt</code> 和 <code>test.txt</code> 各是一列不带后缀的文件名。<code>trainval.txt</code> 有 11540 行，<code>test.txt</code> 有 10991 行，但 <code>load_labels()</code> 会跳过没有目标的图（<code>num == 0</code>），所以最终进训练集的少于这个数。</p>
 <h2 id="三配置文件解析" tabindex="-1">三、配置文件解析 <a class="header-anchor" href="#三配置文件解析"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>config.py</code> 是纯常量文件，没有函数没有类。但它决定了后面所有张量的尺寸，六组参数分开看。</p>
 <p>第一组是路径。全部相对 <code>data/</code> 展开：</p>
@@ -486,7 +486,7 @@ CELL_SIZE = <span class="hljs-number">7</span>          <span class="hljs-commen
 BOXES_PER_CELL = <span class="hljs-number">2</span>     <span class="hljs-comment"># 每格预测框数 B_box</span>
 ALPHA = <span class="hljs-number">0.1</span>            <span class="hljs-comment"># leaky relu 负半轴斜率</span>
 </code></pre></div></code></pre>
-<p><code>IMAGE_SIZE</code> 为什么是 448 而不是论文里的 416？因为这份实现要过全连接层，全连接要求展平后的长度固定，而 448 经过这串 stride 能干净地落到 7×7。416 也能落，但作者的权重是 448 训的，改了就得重训。</p>
+<p><code>IMAGE_SIZE</code> 为什么是 448？YOLO v1 原论文的输入就是 448×448，作者的权重也是按 448 训的，改了就得重训。448 经过这串 stride 也正好落到 7×7。</p>
 <p>顺带把 output_size 的推导写在配置里对照着看：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>output_size = S * S * (C + B_box * 5)
             = 7 * 7 * (20 + 2 * 5)
@@ -588,13 +588,13 @@ weights_initializer=tf.truncated_normal_initializer(<span class="hljs-number">0.
     [np.arange(<span class="hljs-variable language_">self</span>.cell_size)] * <span class="hljs-variable language_">self</span>.cell_size * <span class="hljs-variable language_">self</span>.boxes_per_cell),
     (<span class="hljs-variable language_">self</span>.boxes_per_cell, <span class="hljs-variable language_">self</span>.cell_size, <span class="hljs-variable language_">self</span>.cell_size)), (<span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">0</span>))
 </code></pre></div></code></pre>
-<p>展开看，忽略前两维，每个格子拿到的是 <code>[i, i]</code>，i 是该格子的行号：</p>
+<p>展开看，忽略前两维，每个格子拿到的是 <code>[i, i]</code>，i 是该格子的列号：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>offset[0, :, :]  →  [[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6]]
 offset[1, :, :]  →  [[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6]]
 ...
 offset[6, :, :]  →  [[0,0],[1,1],[2,2],[3,3],[4,4],[5,5],[6,6]]
 </code></pre></div></code></pre>
-<p>注意这是给 x 方向用的。y 方向要转置一下，<code>tf.transpose(offset, (0, 2, 1, 3))</code>，才变成「列号」。第一次读这里必然卡住，因为同一个 <code>offset</code> 被用了两次，一次原样一次转置，分别对应 x 和 y。</p>
+<p>注意这是给 x 方向用的。y 方向要转置一下，<code>tf.transpose(offset, (0, 2, 1, 3))</code>，才变成「行号」。第一次读这里必然卡住，因为同一个 <code>offset</code> 被用了两次，一次原样一次转置，分别对应 x 和 y。</p>
 <p>两个 placeholder：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-variable language_">self</span>.images = tf.placeholder(
     tf.float32, [<span class="hljs-literal">None</span>, <span class="hljs-variable language_">self</span>.image_size, <span class="hljs-variable language_">self</span>.image_size, <span class="hljs-number">3</span>], name=<span class="hljs-string">&#x27;images&#x27;</span>)
@@ -1020,7 +1020,7 @@ classes = labels[..., <span class="hljs-number">5</span>:]                      
     tf.constant(<span class="hljs-variable language_">self</span>.offset, dtype=tf.float32),
     [<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.cell_size, <span class="hljs-variable language_">self</span>.cell_size, <span class="hljs-variable language_">self</span>.boxes_per_cell])       <span class="hljs-comment"># [1,7,7,2]</span>
 offset = tf.tile(offset, [<span class="hljs-variable language_">self</span>.batch_size, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>])                <span class="hljs-comment"># [45,7,7,2]</span>
-offset_tran = tf.transpose(offset, (<span class="hljs-number">0</span>, <span class="hljs-number">2</span>, <span class="hljs-number">1</span>, <span class="hljs-number">3</span>))                    <span class="hljs-comment"># [45,7,7,2]，转置后是列号</span>
+offset_tran = tf.transpose(offset, (<span class="hljs-number">0</span>, <span class="hljs-number">2</span>, <span class="hljs-number">1</span>, <span class="hljs-number">3</span>))                    <span class="hljs-comment"># [45,7,7,2]，转置后是行号</span>
 
 predict_boxes_tran = tf.stack(
     [(predict_boxes[..., <span class="hljs-number">0</span>] + offset) / <span class="hljs-variable language_">self</span>.cell_size,          <span class="hljs-comment"># x</span>
@@ -1045,7 +1045,7 @@ predict_boxes_tran = tf.stack(
 <tr>
 <td>y</td>
 <td><code>(pred_y + offset_tran) / 7</code></td>
-<td>同上，但 offset 要用转置（行号变列号）</td>
+<td>同上，但 offset 要用转置（列号变行号）</td>
 </tr>
 <tr>
 <td>w</td>
@@ -1058,7 +1058,7 @@ predict_boxes_tran = tf.stack(
 <td>同上</td>
 </tr>
 </tbody>
-</table></div><p>x 和 y 的偏移为什么不同？因为 <code>offset[0,:,:]</code> 在每个格子里存的是 <code>[row, row]</code>。对 x 来说要用列号，对 y 来说要用行号。原样的 <code>offset</code> 在 x 方向上是列号，转置后在 y 方向上是行号。这就是为什么同一个数组要准备两份。</p>
+</table></div><p>x 和 y 的偏移为什么不同？因为 <code>offset[0,:,:]</code> 在每个格子里存的是 <code>[col, col]</code>。对 x 来说要用列号，对 y 来说要用行号。原样的 <code>offset</code> 在 x 方向上是列号，转置后在 y 方向上是行号。这就是为什么同一个数组要准备两份。</p>
 <p>网络为什么输出 <code>sqrt(w)</code> 而不是 <code>w</code>？这是 YOLO v1 的设计：大框的绝对误差天然比小框大，如果直接回 <code>w</code>，网络会偏向优化大框，小框的定位精度上不去。开方后，大框的误差被压缩、小框的相对权重大了，大小框的定位难度被拉到一个量级。所以网络学的目标是 <code>sqrt(w)</code>，解码时要平方回来。</p>
 <p>损失里对应的就是 <code>boxes_tran</code> 保存 <code>sqrt(truth_w)</code>，和网络输出的 <code>sqrt</code> 域直接做差。这一对必须成对出现：编码用 <code>square</code>、损失用 <code>sqrt</code>，写反了网络会去学 <code>w²</code>，怎么训都收敛不了。</p>
 <p>第三步，算预测框和真值框的 IoU：</p>
@@ -1083,7 +1083,7 @@ union_square = tf.maximum(square1 + square2 - inter_square, <span class="hljs-nu
 
 <span class="hljs-keyword">return</span> tf.clip_by_value(inter_square / union_square, <span class="hljs-number">0.0</span>, <span class="hljs-number">1.0</span>)
 </code></pre></div></code></pre>
-<p>四个防护都是必需的：<code>maximum(0.0, ...)</code> 处理不相交、<code>maximum(..., 1e-10)</code> 防止除零、<code>clip_by_value(0,1)</code> 兜住浮点误差。少了任何一个，训练到中途都会出 NaN。</p>
+<p>三个防护都是必需的：<code>maximum(0.0, ...)</code> 处理不相交、<code>maximum(..., 1e-10)</code> 防止除零、<code>clip_by_value(0,1)</code> 兜住浮点误差。少了任何一个，训练到中途都会出 NaN。</p>
 <p>第四步，构造两个 mask。这是全章最精妙的地方：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>object_mask = tf.reduce_max(iou_predict_truth, <span class="hljs-number">3</span>, keep_dims=<span class="hljs-literal">True</span>)   <span class="hljs-comment"># [45,7,7,1]</span>
 object_mask = tf.cast(
@@ -1416,10 +1416,9 @@ Speed: 0.412s/iter,Load: 0.198s/iter, Remain: 1:41:20
 <p>但有个时序陷阱：<code>pascal_voc('train')</code> 在 <code>update_config_paths</code> 之后创建才正确。<code>main()</code> 里的顺序没问题，自己改代码时别把这两行调换。</p>
 <p>入口：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&#x27;__main__&#x27;</span>:
-    tf.reset_default_graph()
     main()
 </code></pre></div></code></pre>
-<p><code>tf.reset_default_graph()</code> 清空默认图。同一个进程里跑两次 <code>main()</code> 时必需，不然第二次会往旧图上叠，报变量重名。</p>
+<p>原代码的 <code>__main__</code> 里没有 <code>tf.reset_default_graph()</code>。这句清空默认图，同一个进程里跑两次 <code>main()</code> 时必需，不然第二次会往旧图上叠，报变量重名；自己写脚本时要加上。</p>
 <h2 id="九推理与后处理" tabindex="-1">九、推理与后处理 <a class="header-anchor" href="#九推理与后处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>test.py</code> 的 <code>Detector</code> 类和 <code>Solver</code> 结构类似：<code>__init__()</code> 恢复权重，<code>detect()</code> 做前向和坐标还原，<code>interpret_output()</code> 做解码和过滤。</p>
 <p>构造函数和 <code>__init__()</code> 差不多，两点不同：</p>
@@ -1595,7 +1594,7 @@ classes_num_filtered = classes_num_filtered[argsort]
                 ▼
       原图坐标，交给 draw_result
 </code></pre></div></code></pre>
-<p>五步记牢：<strong>阈值过滤 → 解码坐标 → NMS → 映射回原图</strong>。代码里的顺序是解码在过滤之前，但逻辑上过滤可以先做（因为 <code>probs</code> 不依赖解码后的坐标）。两种顺序结果一样，只是 NMS 的候选集大小不同。</p>
+<p>四步记牢：<strong>阈值过滤 → 解码坐标 → NMS → 映射回原图</strong>。代码里的顺序是解码在过滤之前，但逻辑上过滤可以先做（因为 <code>probs</code> 不依赖解码后的坐标）。两种顺序结果一样，只是 NMS 的候选集大小不同。</p>
 <p><code>draw_result()</code> 只是画图，四个细节值得记：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>x = <span class="hljs-built_in">int</span>(result[i][<span class="hljs-number">1</span>]);  y = <span class="hljs-built_in">int</span>(result[i][<span class="hljs-number">2</span>])
 w = <span class="hljs-built_in">int</span>(result[i][<span class="hljs-number">3</span>] / <span class="hljs-number">2</span>);  h = <span class="hljs-built_in">int</span>(result[i][<span class="hljs-number">4</span>] / <span class="hljs-number">2</span>)
@@ -1614,7 +1613,7 @@ cv2.putText(img, result[i][<span class="hljs-number">0</span>] + <span class="hl
     <span class="hljs-keyword">if</span> probs_filtered[i] == <span class="hljs-number">0</span>:
         <span class="hljs-keyword">continue</span>
     <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(i + <span class="hljs-number">1</span>, <span class="hljs-built_in">len</span>(boxes_filtered)):
-        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.iou(boxes_filtered[i], boxes_filtered[j]):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.iou(boxes_filtered[i], boxes_filtered[j]) &gt; <span class="hljs-variable language_">self</span>.iou_threshold:
             probs_filtered[j] = <span class="hljs-number">0.0</span>
 
 filter_iou = np.array(probs_filtered &gt; <span class="hljs-number">0.0</span>, dtype=<span class="hljs-string">&#x27;bool&#x27;</span>)
@@ -1635,14 +1634,7 @@ classes_num_filtered = classes_num_filtered[filter_iou]
     <span class="hljs-keyword">return</span> inter / (box1[<span class="hljs-number">2</span>] * box1[<span class="hljs-number">3</span>] + box2[<span class="hljs-number">2</span>] * box2[<span class="hljs-number">3</span>] - inter)
 </code></pre></div></code></pre>
 <p><code>tb</code> 是交集的宽，<code>lr</code> 是交集的高。都按「左上取大、右下取小」算。任一为负说明不相交，<code>inter</code> 置 0。</p>
-<p>这个 <code>iou()</code> 没有比阈值，只返回 IoU 值。那调用处的 <code>if self.iou(...)</code> 为什么能当布尔用？因为<strong>返回值是浮点数，非零即真</strong>。所以实际判断是「IoU &gt; 0 就抑制」，不是「IoU &gt; 0.5」。</p>
-<p>这是这份实现的一个真实缺陷。<code>IOU_THRESHOLD = 0.5</code> 在 <code>config.py</code> 里定义了，<code>Detector</code> 也赋值给了 <code>self.iou_threshold</code>，但 <code>iou()</code> 里完全没用它。</p>
-<p>后果是：只要两个框有任何重叠（IoU 哪怕 0.01），低分的就被清掉。交叉的两个物体、并排的两个同类目标，都会被误抑制。这解释了素材里那句「小目标检测效果不好，漏检了一个目标」的一部分——不全是模型的问题，NMS 太激进也有一份。</p>
-<p>修法很简单，加一个比较：</p>
-<pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.iou(boxes_filtered[i], boxes_filtered[j]) &gt; <span class="hljs-variable language_">self</span>.iou_threshold:
-    probs_filtered[j] = <span class="hljs-number">0.0</span>
-</code></pre></div></code></pre>
-<p>改完之后，重叠但 IoU 不到 0.5 的框会保留，密集场景的召回明显好一些。这个改动是我读这份代码时最先动手的地方。</p>
+<p>这个 <code>iou()</code> 只返回 IoU 值，不比较阈值，比较放在调用处：<code>if self.iou(...) &gt; self.iou_threshold:</code>。<code>IOU_THRESHOLD = 0.5</code> 在 <code>config.py</code> 里定义，<code>Detector</code> 也赋值给了 <code>self.iou_threshold</code>。重叠但 IoU 不到 0.5 的框会保留。</p>
 <p>再看 NMS 的复杂度。外层 n 次，内层平均 n/2 次，总计 <code>O(n²)</code>。<code>n</code> 是过阈值后的候选数，<code>THRESHOLD = 0.2</code> 的时候一张 VOC 图几十个，<code>n²</code> 在千级，纯 Python 循环也能接受，一次几十毫秒。</p>
 <p>但如果把阈值降到 0.05，候选数会到几百，<code>n²</code> 到万级，Python 循环就成瓶颈了。想提速两条路：用 numpy 向量化算 IoU 矩阵，或者上 <code>cv2.dnn.NMSBoxes</code>。</p>
 <p>还有一点：这份实现是<strong>跨类别 NMS</strong>。<code>j</code> 的范围是 <code>range(i+1, len)</code>，不区分 <code>classes_num_filtered[j]</code> 是不是和 <code>i</code> 同类。所以一条狗和一辆车如果框重叠，也会互相抑制。</p>
@@ -1679,7 +1671,7 @@ classes_num_filtered = classes_num_filtered[filter_iou]
 <td>NMS</td>
 <td>几十个</td>
 <td>几个到十几个</td>
-<td><code>iou_threshold</code>（实际未生效）</td>
+<td><code>iou_threshold=0.5</code></td>
 </tr>
 <tr>
 <td>坐标映射</td>
@@ -1821,7 +1813,7 @@ idx = np.argwhere(labels[<span class="hljs-number">0</span>, :, :, <span class="
     <span class="hljs-built_in">print</span>(<span class="hljs-string">f&#x27;th=<span class="hljs-subst">{th}</span>: <span class="hljs-subst">{<span class="hljs-built_in">len</span>(r)}</span> 个框&#x27;</span>)
 </code></pre></div></code></pre>
 <p>正常应该是阈值越高压出来的框越少。如果 0.01 也只有一两个框，说明网络没训好或者解码错了；如果 0.5 还有几十个框，说明 NMS 没起作用。</p>
-<p>配合第十章的发现，还能验证 NMS 那个 bug：<code>th=0.01</code> 时候选框多，跨类别抑制的影响会被放大，框数会异常少。改成 <code>&gt; self.iou_threshold</code> 再跑一次，数量应该明显回升。</p>
+<p><code>th=0.01</code> 时候选多，跨类别 NMS 的影响会被放大，框数会异常少。</p>
 <p>第十招，单张图的端到端对拍。这是最后一道保险，把训练侧和推理侧的坐标变换对照着跑：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-comment"># 拿一个已知的真值框，走一遍编码-解码，看能不能还原</span>
     cx, cy, w, h = <span class="hljs-number">200.0</span>, <span class="hljs-number">150.0</span>, <span class="hljs-number">120.0</span>, <span class="hljs-number">90.0</span>
@@ -1843,7 +1835,7 @@ idx = np.argwhere(labels[<span class="hljs-number">0</span>, :, :, <span class="
 <p>四行打印对不上，说明你在某一处漏了 <code>/7</code>、<code>*7</code>、平方或开方。这个对拍比读一百行代码都快。</p>
 <p>第十一招，注意 Python 循环里的 dtype。<code>interpret_output()</code> 全程 numpy，<code>boxes *= self.image_size</code> 是原地操作。如果 <code>boxes</code> 是从 float32 的 <code>output</code> reshape 出来的，<code>*=</code> 一个 Python float 不会自动升到 float64，这没问题。但如果某处 <code>np.zeros</code> 没写 dtype，默认是 float64，后面精度校验会对不上。</p>
 <p>排查方式：在 <code>interpret_output()</code> 开头加 <code>print(output.dtype)</code>，是 <code>float32</code> 才对。</p>
-<p>第十二招，<code>tf.reset_default_graph()</code> 别漏。同一个 Jupyter 内核里反复调 <code>main()</code>，不 reset 会报 <code>Variable ... already exists</code>。<code>train.py</code> 和 <code>test.py</code> 的 <code>__main__</code> 块里都有这句，自己写脚本时容易忘。</p>
+<p>第十二招，<code>tf.reset_default_graph()</code> 别漏。同一个 Jupyter 内核里反复调 <code>main()</code>，不 reset 会报 <code>Variable ... already exists</code>。<code>train.py</code> 和 <code>test.py</code> 的 <code>__main__</code> 块里都没有这句，自己写脚本时要加上。</p>
 <h2 id="十二易错点速查" tabindex="-1">十二、易错点速查 <a class="header-anchor" href="#十二易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按「症状 → 病因 → 改法」排，方便对着报错和曲线查。</p>
 <p>先给一张总表，后面逐条展开：</p>
@@ -1887,7 +1879,7 @@ idx = np.argwhere(labels[<span class="hljs-number">0</span>, :, :, <span class="
 </tr>
 <tr>
 <td>密集场景漏检</td>
-<td>跨类别 NMS + IoU 阈值未生效</td>
+<td>跨类别 NMS</td>
 <td><code>interpret_output</code></td>
 </tr>
 <tr>
@@ -1934,14 +1926,14 @@ label[x_ind, y_ind, <span class="hljs-number">0</span>] = <span class="hljs-numb
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">print</span>(<span class="hljs-string">&#x27;候选数:&#x27;</span>, filter_mat_boxes[<span class="hljs-number">0</span>].shape)
 </code></pre></div></code></pre>
 <p>候选数是 0，往回收：<code>probs.max()</code> 是多少？低于 0.2 说明网络没学到东西，不是后处理的问题。</p>
-<p>候选数正常但最终结果为空，就是 NMS 把它全清了。第十章那个 bug：<code>if self.iou(...)</code> 当布尔用，IoU &gt; 0 就抑制。改成 <code>&gt; self.iou_threshold</code> 试试。</p>
+<p>候选数正常但最终结果为空，就是 NMS 把它全清了。可以试着把 <code>IOU_THRESHOLD</code> 调小，看结果会不会变多。</p>
 <p>第六条，所有框整体偏一格。<code>offset</code> 用反了。x 方向应该加列号，y 方向加行号。代码里 <code>offset</code> 原样给 x，<code>offset_tran</code>（转置后）给 y。反过来就是整体偏移一个格子的量级，且偏移量随位置线性增大——图像左上角偏得少，右下角偏得多。</p>
 <p>验证：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">print</span>(sess.run(offset)[<span class="hljs-number">0</span>, :, :, <span class="hljs-number">0</span>])       <span class="hljs-comment"># 每行 [0,1,2,3,4,5,6]</span>
 <span class="hljs-built_in">print</span>(sess.run(offset_tran)[<span class="hljs-number">0</span>, :, :, <span class="hljs-number">0</span>])  <span class="hljs-comment"># 每列 [0,1,2,3,4,5,6]</span>
 </code></pre></div></code></pre>
 <p>第二个输出如果每行都相同，说明转置没起作用。</p>
-<p>第七条，密集场景漏检严重。两个原因叠加：跨类别 NMS，以及 IoU 阈值定义未生效。一群人站在一起，框互相重叠，全被清成一个。改法在第十章。</p>
+<p>第七条，密集场景漏检严重。原因是跨类别 NMS：一群人站在一起，框互相重叠，全被清成一个。改法在第十章。</p>
 <p>这一条要和原理篇里 YOLO 的固有限制分开看：即使 NMS 改对了，一个格子只能出一个目标这个限制还在，两个人中心落在同一格还是漏。那是模型结构的问题，改代码解决不了。</p>
 <p>第八条，训练中途出 <code>NaN</code>。两个来源都在 <code>calc_iou()</code>：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>union_square = tf.maximum(square1 + square2 - inter_square, <span class="hljs-number">1e-10</span>)

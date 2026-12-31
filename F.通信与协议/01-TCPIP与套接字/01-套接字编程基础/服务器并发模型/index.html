@@ -418,7 +418,7 @@ input &gt; quit
 <p>UDP 循环服务器没有连接的概念，结构更简单：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>socket -&gt; bind -&gt; while(1) { recvfrom; 处理; sendto; }
 </code></pre></div></code></pre>
-<p>一个数据报处理完就回去等下一个，没有内层循环，也就没有「被某个客户端钉死」这件事——每个数据报都是独立的，处理完立刻返回。TCP 做不到这一点，因为 TCP 是有连接的字节流，你没法从字节流里切出「这一次请求到这里结束」。这个差异在后面会变成一个好用的类比：IO 多路复用的 TCP 服务器，本质上就是把 UDP 那种「处理完这一下就回去等」的循环，硬搬到了 TCP 上。内核帮你判断哪个 <code>fd</code> 有数据了，你就只处理它这一下，处理完立刻回去等下一轮。</p>
+<p>一个数据报处理完就回去等下一个，没有内层循环，也就没有「被某个客户端钉死」这件事——每个数据报都是独立的，处理完立刻返回。TCP 做不到这一点，因为 TCP 是有连接的字节流，你没法从字节流里切出「这一次请求到这里结束」。这个差异在后面会变成一个好用的类比：IO 多路复用的 TCP 服务器，就是把 UDP 那种「处理完这一下就回去等」的循环，硬搬到了 TCP 上。内核帮你判断哪个 <code>fd</code> 有数据了，你就只处理它这一下，处理完立刻回去等下一轮。</p>
 <h2 id="三多进程并发" tabindex="-1">三、多进程并发 <a class="header-anchor" href="#三多进程并发"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>思路很直接：父进程只负责 <code>accept</code>，接到一个连接就 <code>fork</code> 一个子进程，把服务这个客户端的活整个交给子进程。父进程立刻回到 <code>accept</code> 等下一个。</p>
 <p>流程三步：</p>
@@ -917,7 +917,7 @@ setsockopt(listenfd, SOL_SOCKET, SO_REUSEADDR, &amp;opt, <span class="hljs-keywo
 <p>这是多路复用最容易走偏的地方。事件循环是单线程的，你在循环里对一个 <code>fd</code> 调 <code>recv</code>，如果这个 <code>fd</code> 上根本没有数据，<code>recv</code> 就阻塞了，整个循环停在那儿，其他所有 <code>fd</code> 一个都轮不到。一个客户端发了个半截包就再也不发，全服务器跟着装死。</p>
 <p><code>select</code> 存在的意义就是先问清楚「哪个能读」，然后再 <code>recv</code>。在那个已经就绪的 <code>fd</code> 上 <code>recv</code>，数据已经躺在内核缓冲区里，<code>recv</code> 立刻返回，不会阻塞。所以顺序不能反：先 <code>select</code>，后 <code>recv</code>，而且只对 <code>FD_ISSET</code> 为真的 <code>fd</code> 做 <code>recv</code>。<code>send</code> 也有同样的风险：对端接收窗口满了，<code>send</code> 会卡住。要彻底解决得把 <code>fd</code> 设成非阻塞，<code>send</code> 返回 <code>EAGAIN</code> 就挂个写缓冲，等 <code>select</code> 报可写再发。这一步属于工程化的加法，先知道坑在哪。</p>
 <h3 id="select-的硬上限" tabindex="-1">select 的硬上限 <a class="header-anchor" href="#select-的硬上限"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>fd_set</code> 是一个位图，<code>FD_SETSIZE</code> 定死 1024。想监听第 1025 个 <code>fd</code>，得改内核头文件重编译，等于没有办法。</p>
+<p><code>fd_set</code> 是一个位图，<code>FD_SETSIZE</code> 定死 1024。想监听第 1025 个 <code>fd</code>，得改 libc 头文件重编译，等于没有办法。</p>
 <p>每轮都要把整个位图从用户态拷到内核态、再拷回来，然后用户态从 0 到 <code>maxfd</code> 线性扫一遍。连接数上千时，大多数轮次里就绪的只有一两个 <code>fd</code>，剩下 999 次 <code>FD_ISSET</code> 全是白扫。这是 <code>select</code> 的效率瓶颈所在。</p>
 <p><code>poll</code> 把位图换成结构体数组，摆脱了 1024 的限制，但线性扫描还在。<code>epoll</code> 把「注册」和「等待」拆开：<code>epoll_ctl</code> 一次注册长期生效，<code>epoll_wait</code> 直接返回就绪的那几个，不用遍历全集。三者的取舍在《IO 模型》篇里拆得更细，这里只记结论：连接数小、跨平台要求高，用 <code>select</code>；连接数上千、只在 Linux 上跑，用 <code>epoll</code>。代码骨架完全一样，只换中间那层等待调用。</p>
 <h2 id="七四种模型的对比与选型" tabindex="-1">七、四种模型的对比与选型 <a class="header-anchor" href="#七四种模型的对比与选型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>

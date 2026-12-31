@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一从-api-到内部一次-clk_set_rate-走过了什么" tabindex="-1">一、从 API 到内部：一次 clk_set_rate 走过了什么 <a class="header-anchor" href="#一从-api-到内部一次-clk_set_rate-走过了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>先建立全局的位置感。<code>clk_set_rate</code> 是个很薄的壳，它做三件事：拿锁、算、下发。</p>
+<p>先看全局位置：<code>clk_set_rate</code> 是个很薄的壳，它做三件事：拿锁、算、下发。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29 */</span>
 <span class="hljs-type">int</span> <span class="hljs-title function_">clk_set_rate</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clk *clk, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> rate)</span>
 {
@@ -269,15 +269,15 @@ out:
 <td>无返回值</td>
 </tr>
 </tbody>
-</table></div><p><code>clk_round_rate</code> 是同一套计算流程的只读版：走一样的协商逻辑，但不写硬件、不改缓存。</p>
+</table></div><p><code>clk_round_rate</code> 只做 round：拿 <code>clk_prepare_lock</code> 调 <code>__clk_round_rate</code>，不写硬件、不改 rate 缓存；它不跑 <code>clk_calc_new_rates</code> 那套 calc 流程。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CLK_OF_DECLARE(fixed_clk, &quot;fixed-clock&quot;, of_fixed_clk_setup)
         │  编译期把 of_device_id 塞进 __clk_of_table section
         ▼  of_clk_init(NULL) 遍历并匹配 DTS 的 compatible
         ▼  of_fixed_clk_setup(np)：读 clock-frequency，注册，再 of_clk_add_provider
 </code></pre></div></code></pre>
-<p>核心结论只有一句：<strong>一次 <code>clk_set_rate</code> 动的是一个节点还是一条链，取决于 <code>top</code> 指针落在哪里。</strong> <code>clk_calc_new_rates</code> 返回的 <code>top</code> 就是这条链的顶端，<code>clk_change_rate(top)</code> 从 <code>top</code> 往下逐级落地。这条链怎么算出来的，是第三章到第六章的全部内容。</p>
+<p>记住一点：<strong>一次 <code>clk_set_rate</code> 动的是一个节点还是一条链，取决于 <code>top</code> 指针落在哪里。</strong> <code>clk_calc_new_rates</code> 返回的 <code>top</code> 就是这条链的顶端，<code>clk_change_rate(top)</code> 从 <code>top</code> 往下逐级落地。这条链怎么算出来的，是第三章到第六章的全部内容。</p>
 <blockquote>
-<p><strong>和框架层的接缝：</strong> 框架层那把 <code>struct clk</code> 当句柄讲，本章把它当「用户持有的一份引用」讲。4.x 里 <code>clk_set_rate</code> 的写法变成 <code>clk_set_rate(core-&gt;clk, rate)</code>，然后落到 <code>clk_core_set_rate_nolock(core, rate)</code>，逻辑顺序完全一样，只是 <code>clk</code> 和 <code>clk_core</code> 拆成了两层。</p>
+<p><strong>和框架层的接缝：</strong> 框架层把 <code>struct clk</code> 当句柄讲，本章把它当「用户持有的一份引用」讲。4.x 起 <code>clk_set_rate(struct clk *clk, rate)</code> 先在 <code>struct clk</code> 上处理 <code>exclusive_count</code>，再落到 <code>clk_core_set_rate_nolock(clk-&gt;core, rate)</code>，逻辑顺序一样，只是 <code>clk</code> 和 <code>clk_core</code> 拆成了两层。</p>
 </blockquote>
 <h2 id="二clk_core-与-clk-的两层结构" tabindex="-1">二、clk_core 与 clk 的两层结构 <a class="header-anchor" href="#二clk_core-与-clk-的两层结构"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先看 3.10.29 的单层 <code>struct clk</code>，这是本章所有算法的操作对象：</p>
@@ -452,7 +452,7 @@ out:
 <tr>
 <td>—</td>
 <td><code>clk_core-&gt;protect_count</code></td>
-<td>新增。<strong>4.x 有，3.10 无</strong>；保护期内的 clock 不允许被 <code>clk_disable_unused</code> 关掉。该字段在后续版本被 <code>clk_core-&gt;flags &amp; CLK_IS_CRITICAL</code> 取代，分界版本未验证</td>
+<td>新增。<strong>4.x 有，3.10 无</strong>；配合 <code>clk_rate_exclusive_get/put</code>，rate 独占期间禁止其他消费者改频或切父（5.2.8 仍在）。<code>CLK_IS_CRITICAL</code> 是另一回事，用来禁止 disable/unprepare 关键时钟</td>
 </tr>
 <tr>
 <td>—</td>
@@ -523,7 +523,7 @@ out:
 </code></pre></div></code></pre>
 <p><strong>两条铁律：</strong></p>
 <ol>
-<li><strong>向上只走到有 <code>.round_rate</code> 或有 <code>CLK_SET_RATE_PARENT</code> 的节点。</strong> 一个纯 gate 节点（只有 <code>.enable</code> / <code>.disable</code>）是透明的，rate 原样透传，既不拦请求也不处理。</li>
+<li><strong>向上只走到有 <code>.round_rate</code> 或有 <code>CLK_SET_RATE_PARENT</code> 的节点。</strong> 一个纯 gate 节点（只有 <code>.enable</code> / <code>.disable</code>）自己不会算 rate：置了 <code>CLK_SET_RATE_PARENT</code> 就把 rate 原样透传给父，没置就停在它这里、返回当前值。</li>
 <li><strong>向下必须走完整棵子树。</strong> 上层 rate 一变，所有下游的 <code>recalc_rate</code> 都得重跑，因为你不知道别人缓存的那份频率眼下是什么情况。</li>
 </ol>
 <p>传播路径上的每个节点会经历三种状态，这是判断 bug 的关键：</p>
@@ -560,43 +560,67 @@ out:
 <p><strong>一种要避免的写法：</strong> 素材原文注 4 说得很直接——「clock rate set 有 2 种场景，一是只需修改自身的配置，二是需要同时修改 parent 的 rate（可向上递归）。原文建议少用第二种，以保持系统的简洁性。」跨层改 rate 意味着你的驱动在改别人的硬件配置，一旦有两个驱动都这么干，就是经典的「最后写赢」，而且谁都复现不出对方的现场。</p>
 </blockquote>
 <h2 id="四clk_calc_new_rates-的算法" tabindex="-1">四、clk_calc_new_rates 的算法 <a class="header-anchor" href="#四clk_calc_new_rates-的算法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这是 <code>clk_set_rate</code> 的第一个核心函数。名字是 <code>clk_calc_new_rates</code>（3.10），4.x 里叫 <code>clk_calc_new_rates</code> 的已经是 <code>clk_core_calc_rate_up</code> / <code>clk_core_calc_new_rates</code> 一族，函数名和拆分方式都变过，具体对应关系<strong>未逐行核对</strong>。</p>
+<p>这是 <code>clk_set_rate</code> 的第一个核心函数，3.10.29 和 5.2.8 里都叫 <code>clk_calc_new_rates</code>，只是参数从 <code>struct clk *</code> 换成了 <code>struct clk_core *</code>。</p>
 <p>3.10.29 的形态：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29，函数职责概述 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29 */</span>
 <span class="hljs-type">static</span> <span class="hljs-keyword">struct</span> clk *<span class="hljs-title function_">clk_calc_new_rates</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clk *clk, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> rate)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clk</span> *<span class="hljs-title">top</span> =</span> clk;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> best_parent_rate = <span class="hljs-number">0</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> new_rate;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> flags = clk-&gt;flags;
-        <span class="hljs-comment">/* 1. 先问自己能不能给 */</span>
-        new_rate = __clk_round_rate(clk, rate);
-        <span class="hljs-keyword">if</span> (new_rate == clk-&gt;rate &amp;&amp; !(flags &amp; CLK_SET_RATE_PARENT))
-                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;            <span class="hljs-comment">/* 值没变，也没权限往上动，退出 */</span>
-        <span class="hljs-comment">/* 2. 处理 parent：要么换父，要么改父的 rate */</span>
-        <span class="hljs-keyword">if</span> (new_rate != rate &amp;&amp; (flags &amp; CLK_SET_RATE_PARENT)) {
-                <span class="hljs-keyword">if</span> (__clk_get_parent(clk) == clk-&gt;parent)
-                        <span class="hljs-comment">/* 递归：让 parent 也去算它的 new_rate */</span>
-                        top = clk_calc_new_rates(clk-&gt;parent, ...);
-                <span class="hljs-keyword">else</span>
-                        <span class="hljs-comment">/* 换了父，直接从新父开始 */</span>
-                        top = clk_calc_new_rates(clk-&gt;new_parent, ...);
+
+        <span class="hljs-comment">/* sanity */</span>
+        <span class="hljs-keyword">if</span> (IS_ERR_OR_NULL(clk))
+                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+
+        <span class="hljs-comment">/* save parent rate, if it exists */</span>
+        <span class="hljs-keyword">if</span> (clk-&gt;parent)
+                best_parent_rate = clk-&gt;parent-&gt;rate;
+
+        <span class="hljs-comment">/* never propagate up to the parent */</span>
+        <span class="hljs-keyword">if</span> (!(clk-&gt;flags &amp; CLK_SET_RATE_PARENT)) {
+                <span class="hljs-keyword">if</span> (!clk-&gt;ops-&gt;round_rate) {
+                        clk-&gt;new_rate = clk-&gt;rate;
+                        <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+                }
+                new_rate = clk-&gt;ops-&gt;round_rate(clk-&gt;hw, rate, &amp;best_parent_rate);
+                <span class="hljs-keyword">goto</span> out;
         }
-        <span class="hljs-comment">/* 3. 记下中间值 */</span>
-        clk-&gt;new_rate = new_rate;
-        <span class="hljs-keyword">return</span> top;                     <span class="hljs-comment">/* 返回最顶层那个要动的节点 */</span>
+
+        <span class="hljs-comment">/* need clk-&gt;parent from here on out */</span>
+        <span class="hljs-keyword">if</span> (!clk-&gt;parent) {
+                pr_debug(<span class="hljs-string">&quot;%s: %s has NULL parent\n&quot;</span>, __func__, clk-&gt;name);
+                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+        }
+
+        <span class="hljs-keyword">if</span> (!clk-&gt;ops-&gt;round_rate) {
+                top = clk_calc_new_rates(clk-&gt;parent, rate);
+                new_rate = clk-&gt;parent-&gt;new_rate;
+                <span class="hljs-keyword">goto</span> out;
+        }
+
+        new_rate = clk-&gt;ops-&gt;round_rate(clk-&gt;hw, rate, &amp;best_parent_rate);
+
+        <span class="hljs-keyword">if</span> (best_parent_rate != clk-&gt;parent-&gt;rate) {
+                top = clk_calc_new_rates(clk-&gt;parent, best_parent_rate);
+                <span class="hljs-keyword">goto</span> out;
+        }
+
+out:
+        clk_calc_subtree(clk, new_rate);
+        <span class="hljs-keyword">return</span> top;
 }
 </code></pre></div></code></pre>
 <blockquote>
-<p><strong>勘误说明：</strong> 上面这段是按 3.10 源码结构与素材原文描述重写的骨架，素材第 1 篇对 <code>clk_calc_new_rates</code> 只给了 <code>clk_set_rate</code> 的调用点，没有贴函数体全文。本章的形态描述基于 <code>clk_set_rate</code> 的调用契约与其注释「calculate new rates and get the topmost changed clock」，逐行原文<strong>未验证</strong>。要精确到行，请以手里内核的 <code>drivers/clk/clk.c</code> 为准。</p>
+<p><strong>对照源码：</strong> 上面是 linux-3.10.29 的原文（只删了空行）。返回 <code>NULL</code> 只有三种情况：<code>clk</code> 非法、没置 <code>CLK_SET_RATE_PARENT</code> 且没有 <code>.round_rate</code>、置了 <code>CLK_SET_RATE_PARENT</code> 但没有 parent。它<strong>不会</strong>因为 round 结果等于当前值而返回 <code>NULL</code>；<code>clk_round_rate()</code> 也只调 <code>__clk_round_rate()</code>，不走这套 calc 流程。</p>
 </blockquote>
 <h3 id="算法骨架" tabindex="-1">算法骨架 <a class="header-anchor" href="#算法骨架"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>不管版本怎么变，骨架是固定四步：① <code>round(clk, rate)</code> 拿最接近值；② 如果它等于 <code>clk-&gt;rate</code> 且没有 <code>CLK_SET_RATE_PARENT</code>，返回 <code>NULL</code>（这就是 <code>clk_set_rate</code> 返回 <code>-EINVAL</code> 的那条路）；③ 如果拿不到想要的 rate 又有 <code>CLK_SET_RATE_PARENT</code>，让 parent 用同样的 rate 再算一次；④ 写 <code>clk-&gt;new_rate</code>，返回更新过的 <code>top</code>。</p>
+<p>不管版本怎么变，骨架都是先取父频率、再逐层 round：① 取 <code>clk-&gt;parent-&gt;rate</code> 当 <code>best_parent_rate</code>；② 没置 <code>CLK_SET_RATE_PARENT</code> 时，没有 <code>.round_rate</code> 就把 <code>new_rate</code> 设成 <code>clk-&gt;rate</code> 并返回 <code>NULL</code>（这是 <code>clk_set_rate</code> 返回 <code>-EINVAL</code> 的一条路），有 <code>.round_rate</code> 就调它一次；③ 置了 <code>CLK_SET_RATE_PARENT</code>：没有 parent 同样返回 <code>NULL</code>；没有 <code>.round_rate</code> 就把同样的 rate 转给 parent 递归；有 <code>.round_rate</code> 且回写的 <code>best_parent_rate</code> 与 parent 当前频率不同，也递归 parent；④ 到 <code>out:</code> 调 <code>clk_calc_subtree()</code> 把 <code>new_rate</code> 写进整棵子树，返回最顶层 <code>top</code>。</p>
 <h3 id="为什么返回值是-top-而不是成功失败" tabindex="-1">为什么返回值是 top 而不是成功/失败 <a class="header-anchor" href="#为什么返回值是-top-而不是成功失败"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>因为<strong>要改的往往不止一个节点</strong>。举个例子：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>clk_set_rate(uart0, <span class="hljs-number">115200</span> * <span class="hljs-number">16</span>);
 </code></pre></div></code></pre>
-<p><code>uart0</code> 是个 divider，父是 <code>pclk</code>，<code>pclk</code> 父是 <code>hclk</code>，<code>hclk</code> 父是 <code>mpll</code>。如果 <code>uart0</code> 的 <code>.round_rate</code> 说「我最多只能给到 1.8MHz，再高得改 <code>pclk</code>」，而 <code>pclk</code> 又有 <code>CLK_SET_RATE_PARENT</code>，那么真正要写硬件的就是 <code>hclk</code> 的分频寄存器 + <code>uart0</code> 的分频寄存器两个点。<code>top</code> 指向上层那个（<code>hclk</code> 或更上），<code>clk_change_rate(top)</code> 从它开始往下走，两个点都会被走到。</p>
+<p><code>uart0</code> 是个 divider，父是 <code>pclk</code>，<code>pclk</code> 父是 <code>hclk</code>，<code>hclk</code> 父是 <code>mpll</code>。如果 <code>uart0</code> 有 <code>CLK_SET_RATE_PARENT</code>，它的 <code>.round_rate</code> 回写的 <code>best_parent_rate</code> 又和当前 <code>pclk</code> 频率不同，那么请求会递归到 <code>pclk</code>，<code>pclk</code> 再往 <code>hclk</code> 递。真正要写硬件的就是 <code>hclk</code> 的分频寄存器 + <code>uart0</code> 的分频寄存器两个点。<code>top</code> 指向上层那个（<code>hclk</code> 或更上），<code>clk_change_rate(top)</code> 从它开始往下走，两个点都会被走到。</p>
 <h3 id="两个没变化的区分" tabindex="-1">两个「没变化」的区分 <a class="header-anchor" href="#两个没变化的区分"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>代码里有两处判断「值没变」，语义完全不同：</p>
 <div class="table-wrap"><table><thead>
@@ -610,16 +634,16 @@ out:
 <tr>
 <td><code>clk_set_rate</code> 入口</td>
 <td><code>rate == clk-&gt;rate</code></td>
-<td>用户请求的值和<strong>当前值</strong>相同，整个流程不用启动</td>
+<td>用户请求的值和<strong>当前值</strong>相同，整个流程不用启动，直接返回 0</td>
 </tr>
 <tr>
-<td><code>clk_calc_new_rates</code></td>
-<td><code>new_rate == clk-&gt;rate</code></td>
-<td>round 之后的结果和当前值相同，<strong>这个节点</strong>不用动</td>
+<td><code>clk_propagate_rate_change</code></td>
+<td><code>clk-&gt;rate == clk-&gt;new_rate</code></td>
+<td>这个节点和它的整棵子树都不用通知，直接返回 <code>NULL</code></td>
 </tr>
 </tbody>
-</table></div><p>第一处是捷径，第二处是精确判断。区别在于：用户请求 48MHz，实际 round 出来还是 48MHz，但下游有别的节点受牵连（比如 parent 要改）。真正的判断依据永远是「有没有节点的 <code>new_rate != rate</code>」。</p>
-<h3 id="支持链上的三类节点" tabindex="-1">支持链上的三类节点 <a class="header-anchor" href="#支持链上的三类节点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+</table></div><p><code>clk_calc_new_rates</code> 本身不做「round 结果等于当前值就早退」的判断，它照常调 <code>clk_calc_subtree()</code> 写 <code>new_rate</code>；真正拦住流程的是入口和通知两处。</p>
+<h3 id="支持链上的几类节点" tabindex="-1">支持链上的几类节点 <a class="header-anchor" href="#支持链上的几类节点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>节点类型</th>
@@ -657,8 +681,7 @@ out:
 </table></div><h2 id="五determine_rate-与-round_rate-的关系" tabindex="-1">五、determine_rate 与 round_rate 的关系 <a class="header-anchor" href="#五determine_rate-与-round_rate-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>round_rate</code> 老了，<code>determine_rate</code> 是它的替代品，但两者长期并存，原因很实在：<code>round_rate</code> 的表达能力不够。</p>
 <h3 id="表达能力的问题" tabindex="-1">表达能力的问题 <a class="header-anchor" href="#表达能力的问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>round_rate</code> 的签名：</p>
-<p>它的签名是 <code>long (*round_rate)(struct clk_hw *hw, unsigned long rate, unsigned long *parent_rate)</code>——第三个参数是输入输出双向。
+<p><code>round_rate</code> 的签名是 <code>long (*round_rate)(struct clk_hw *hw, unsigned long rate, unsigned long *parent_rate)</code>，第三个参数是输入输出双向。
 它只能告诉 CCF 两件事：<strong>我能给的最接近值</strong>，以及<strong>我建议的 parent 频率</strong>（通过 <code>*parent_rate</code> 回写）。它没法说：</p>
 <ul>
 <li>「我不行，但我的<strong>另一个</strong> parent 可以」——换父得在 <code>.set_parent</code> 里单独做。</li>
@@ -667,7 +690,7 @@ out:
 <li>「我给出的值和你要的值差多少，这个差值我接受不了」。</li>
 </ul>
 <p><code>determine_rate</code> 换了参数，把这些问题一次性收进一个结构体：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/clk-provider.h，4.16 前后的形态 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/clk-provider.h，v4.3 起的形态 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clk_rate_request</span> {</span>
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> rate;              <span class="hljs-comment">/* 请求值 */</span>
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> min_rate;          <span class="hljs-comment">/* 可接受下界 */</span>
@@ -713,10 +736,8 @@ out:
 </tr>
 </tbody>
 </table></div><h3 id="ccf-的调用优先级" tabindex="-1">CCF 的调用优先级 <a class="header-anchor" href="#ccf-的调用优先级"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>CCF 内部的取用顺序是：<strong>有 <code>.determine_rate</code> 就用它，没有才退到 <code>.round_rate</code></strong>。这条规则在 4.x 的 <code>clk_core_round_rate_nolock</code>（函数名在 4.4 是 <code>clk_core_round_rate_nolock</code>，4.20 之后又拆成 <code>clk_core_determine_round_nolock</code> 等，<strong>未验证</strong>）里体现：</p>
-<p>取用顺序的代码形态是：<code>clk_core_round_rate_nolock</code> 里先看 <code>core-&gt;ops-&gt;determine_rate</code>，没有才走 <code>__clk_core_round_rate_nolock</code> 那条老路径。
-而 <code>__clk_init</code> 时的完整性检查<strong>只针对 <code>round_rate</code></strong>，不针对 <code>determine_rate</code>：</p>
-<p>而 <code>__clk_init</code> 的完整性检查<strong>只针对 <code>round_rate</code></strong>：<code>set_rate</code> 存在时要求 <code>round_rate &amp;&amp; recalc_rate</code> 都在，否则 <code>pr_warning</code> + <code>-EINVAL</code>。这条检查在 3.10 里出现，意味着 <strong>3.10 时代不存在 <code>determine_rate</code></strong>（该回调引入于 4.x，具体版本未验证）。</p>
+<p>CCF 内部的取用顺序是：<strong>有 <code>.determine_rate</code> 就用它，没有才退到 <code>.round_rate</code></strong>。这条规则在 5.2.8 的 <code>clk_core_determine_round_nolock()</code> 里看得很清楚：<code>clk_core_can_round()</code> 判断 <code>determine_rate || round_rate</code>，然后依次走 <code>determine_rate</code> → <code>round_rate</code> → <code>-EINVAL</code>。3.10.29 还没有 <code>determine_rate</code>（该回调在 v3.12 才出现，<code>clk_rate_request</code> 在 v4.3 出现），所以 3.10 的 <code>__clk_init</code> 完整性检查只针对 <code>round_rate</code>：<code>set_rate</code> 存在时要求 <code>round_rate &amp;&amp; recalc_rate</code> 都在，否则 <code>pr_warning</code> + <code>-EINVAL</code>。5.2.8 的 <code>__clk_core_init</code> 已放宽为 <code>(round_rate || determine_rate) &amp;&amp; recalc_rate</code>。</p>
+<p>函数名方面：3.10.29 是 <code>__clk_round_rate(clk, rate)</code>；4.4 是 <code>clk_core_round_rate_nolock(core, rate)</code>；到 4.16 已是 <code>clk_core_round_rate_nolock(core, req)</code> + <code>clk_core_determine_round_nolock(core, req)</code> 两层。</p>
 <h3 id="移植时的判断方法" tabindex="-1">移植时的判断方法 <a class="header-anchor" href="#移植时的判断方法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>不要猜，直接 <code>grep</code>：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>grep -n <span class="hljs-string">&quot;set_rate&quot;</span> include/linux/clk-provider.h | <span class="hljs-built_in">head</span> -20
@@ -726,46 +747,35 @@ grep -rn <span class="hljs-string">&quot;determine_rate&quot;</span> drivers/clk
 <h2 id="六冲突处理谁来否决一次变频" tabindex="-1">六、冲突处理：谁来否决一次变频 <a class="header-anchor" href="#六冲突处理谁来否决一次变频"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>clk_calc_new_rates</code> 算完了，但「算得出」不等于「该做」。有些硬件在特定状态下不能变频——比如某个 PLL 正在给 DDR 供时钟，此刻改它会挂；或者某个外设已经准备好了，变频会让它失步。这类否决权交给 <strong>clock notifier</strong>。</p>
 <p><code>clk_propagate_rate_change</code> 就是收否决票的地方。它从 <code>top</code> 开始<strong>自顶向下遍历整棵子树</strong>，对每个挂着 notifier 的节点触发一遍：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29，函数职责概述 */</span>
-<span class="hljs-type">static</span> <span class="hljs-keyword">struct</span> clk *<span class="hljs-title function_">clk_propagate_rate_change</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clk *clk,
-                                             <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> event)</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29 */</span>
+<span class="hljs-type">static</span> <span class="hljs-keyword">struct</span> clk *<span class="hljs-title function_">clk_propagate_rate_change</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clk *clk, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> event)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clk</span> *<span class="hljs-title">child</span>, *<span class="hljs-title">fail_clk</span> =</span> <span class="hljs-literal">NULL</span>;
         <span class="hljs-type">int</span> ret = NOTIFY_DONE;
-        <span class="hljs-keyword">if</span> (clk-&gt;rate == clk-&gt;new_rate &amp;&amp; event == PRE_RATE_CHANGE)
-                <span class="hljs-keyword">goto</span> skip;            <span class="hljs-comment">/* 这个节点的频率其实没变，不问 */</span>
-        <span class="hljs-keyword">switch</span> (event) {
-        <span class="hljs-keyword">case</span> PRE_RATE_CHANGE:
-                <span class="hljs-keyword">if</span> (clk-&gt;notifier_count)
-                        ret = __clk_notify(clk, event, clk-&gt;rate, clk-&gt;new_rate);
+
+        <span class="hljs-keyword">if</span> (clk-&gt;rate == clk-&gt;new_rate)
+                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+
+        <span class="hljs-keyword">if</span> (clk-&gt;notifier_count) {
+                ret = __clk_notify(clk, event, clk-&gt;rate, clk-&gt;new_rate);
                 <span class="hljs-keyword">if</span> (ret &amp; NOTIFY_STOP_MASK)
                         fail_clk = clk;
-                <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> POST_RATE_CHANGE:
-                <span class="hljs-keyword">if</span> (clk-&gt;notifier_count)
-                        __clk_notify(clk, event, clk-&gt;new_rate, clk-&gt;rate);
-                <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> ABORT_RATE_CHANGE:
-                <span class="hljs-keyword">if</span> (clk-&gt;new_rate == clk-&gt;rate)
-                        <span class="hljs-keyword">goto</span> skip;
-                <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (clk-&gt;notifier_count)
-                        __clk_notify(clk, event, clk-&gt;new_rate, clk-&gt;rate);
-                <span class="hljs-keyword">break</span>;
         }
-skip:
+
         hlist_for_each_entry(child, &amp;clk-&gt;children, child_node) {
-                <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clk</span> *<span class="hljs-title">tmp</span> =</span> clk_propagate_rate_change(child, event);
-                <span class="hljs-keyword">if</span> (tmp)
-                        fail_clk = tmp;
+                clk = clk_propagate_rate_change(child, event);
+                <span class="hljs-keyword">if</span> (clk)
+                        fail_clk = clk;
         }
+
         <span class="hljs-keyword">return</span> fail_clk;
 }
 </code></pre></div></code></pre>
 <blockquote>
-<p><strong>勘误说明：</strong> 这段是按素材原文对 <code>clk_propagate_rate_change</code> 的描述重写的骨架（自顶向下递归、<code>PRE</code> / <code>POST</code> / <code>ABORT</code> 三种 event、<code>NOTIFY_STOP_MASK</code> 判定失败），逐行原文<strong>未验证</strong>。要点在于三个 event 的语义与「失败后立刻反向广播 ABORT」这一对动作。</p>
+<p><strong>对照源码：</strong> 上面是 linux-3.10.29 的原文。它只处理 <code>PRE</code> 和 <code>ABORT</code> 两种 event，两者都用 <code>(clk-&gt;rate, clk-&gt;new_rate)</code> 这组参数。<code>POST</code> 不走这里，而是在 <code>clk_change_rate()</code> 里每个节点改完 rate 后用 <code>(old_rate, clk-&gt;rate)</code> 单独调 <code>__clk_notify()</code>。</p>
 </blockquote>
 <h3 id="三个-event-的时序" tabindex="-1">三个 event 的时序 <a class="header-anchor" href="#三个-event-的时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>时序只有一条主线：<code>clk_calc_new_rates</code> 算出 <code>top</code> → 自顶向下 <code>propagate(PRE)</code>，对每个 <code>new_rate != rate</code> 的节点问一遍，任一方返回 <code>NOTIFY_BAD</code> 就记下 <code>fail_clk</code> → 有 <code>fail_clk</code> 就 <code>propagate(ABORT)</code> 撤回并返回 <code>-EBUSY</code>；没有就 <code>clk_change_rate(top)</code> 落地，再 <code>propagate(POST)</code>，返回 0。
+<p>时序只有一条主线：<code>clk_calc_new_rates</code> 算出 <code>top</code> → 自顶向下 <code>propagate(PRE)</code>，对每个 <code>new_rate != rate</code> 的节点问一遍，任一方返回带 <code>NOTIFY_STOP_MASK</code> 的值就记下 <code>fail_clk</code> → 有 <code>fail_clk</code> 就 <code>propagate(ABORT)</code> 撤回并返回 <code>-EBUSY</code>；没有就 <code>clk_change_rate(top)</code> 落地，<code>POST</code> 通知在 <code>clk_change_rate()</code> 里逐个节点发出，返回 0。
 关键设计：<strong>ABORT 是必须的</strong>。已经收到的 PRE 通知是一份承诺——监听者据此做了准备动作（暂停采样、切换时钟源）。如果变频最终失败却不告诉它，监听者会一直停在「准备中」状态。<code>ABORT_RATE_CHANGE</code> 把这笔账结掉。</p>
 <h3 id="通知的参数" tabindex="-1">通知的参数 <a class="header-anchor" href="#通知的参数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>__clk_notify</code> 传给回调的 <code>struct clk_notifier_data</code>：</p>
@@ -853,7 +863,7 @@ skip:
 }
 </code></pre></div></code></pre>
 <p>对照 <code>__clk_prepare</code>，唯一的结构差异就是开头那个 <code>WARN_ON</code>。<strong>这个 WARN 是 CCF 最常被人撞到的一条</strong>，<code>BUG: WARN_ON(core-&gt;prepare_count == 0)</code> 的 dmesg 基本都来自「只调了 <code>clk_enable</code>，没调 <code>clk_prepare</code>」或者「prepare 和 enable 用的不是同一个 <code>struct clk</code>」。</p>
-<p>两个计数的状态组合可以穷举完，一共四种合法、三种非法：</p>
+<p>两个计数的组合可以穷举，正常的合法状态有三种，其余是异常：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th><code>prepare_count</code></th>
@@ -1142,7 +1152,7 @@ skip:
 <li><strong>回调里不能睡眠的假设不成立</strong>——它在进程上下文，可以睡眠。但<strong>不能反向调用 CCF API</strong>，那会重复拿同一把 mutex，直接死锁。</li>
 <li>回调里能做的事：读寄存器、记录、设置一个标志、唤醒别的线程。不能做的：<code>clk_set_rate</code>、<code>clk_set_parent</code>、<code>clk_prepare</code>、任何进 <code>clk.c</code> 的调用。</li>
 </ul>
-<p>这条约束在框架层第二十五章易错点第 14 条已经点过，这里补上原因：不是因为它是「notifier 就危险」，而是因为 <code>clk_prepare_lock</code> 不可重入。</p>
+<p>这条约束在框架层第二十五章易错点第 14 条已经点过，这里补上原因：原因不在 notifier 本身，在 <code>clk_prepare_lock</code> 不可重入。</p>
 <h2 id="十二notifier-的注册与回调时机" tabindex="-1">十二、notifier 的注册与回调时机 <a class="header-anchor" href="#十二notifier-的注册与回调时机"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>注册的模板：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_clk_notifier_call</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> notifier_block *nb,
@@ -1173,19 +1183,18 @@ ret = clk_notifier_register(priv-&gt;clk, &amp;priv-&gt;clk_nb);
   ├─ clk_calc_new_rates  → 算出 top，沿线写 new_rate
   ├─ propagate(PRE)      → 每个 new_rate != rate 的节点问一遍，可被 NOTIFY_BAD 否决
   │     └─ 被否决 → propagate(ABORT) 通知撤回 → 返回 -EBUSY
-  ├─ clk_change_rate(top) → 逐级 .set_rate + 重算子树
-  ├─ propagate(POST)     → 通知 (old, new_actual)，只告知不可否决
+  ├─ clk_change_rate(top) → 逐级 .set_rate + 重算子树；每个节点 rate 变了就发 POST
   └─ clk_prepare_unlock()
 </code></pre></div></code></pre>
 <p>读到三个关键事实：</p>
 <ol>
 <li><strong>PRE 的 <code>new_rate</code> 是承诺值，POST 的 <code>new_rate</code> 是实测值。</strong> 两者会不等，因为 <code>.set_rate</code> 之后要 <code>.recalc_rate</code> 回读，硬件精度、分频比取整都会造成偏差。在 POST 里应该用 <code>ndata-&gt;new_rate</code>，别用你在 PRE 里记下的那个数。</li>
-<li><strong>ABORT 的参数顺序和 PRE 相反。</strong> PRE 是 <code>(old → new)</code>，ABORT 是 <code>(new → old)</code>——表达「从那个没发生的新值，回到原值」。</li>
-<li><strong>POST 无否决权。</strong> <code>clk_propagate_rate_change</code> 在 POST 分支里不看返回值。频率已经写进硬件了，你再说「不行」没有意义，只能记录。</li>
+<li><strong>ABORT 的参数顺序和 PRE 相同。</strong> 两者都是 <code>(clk-&gt;rate, clk-&gt;new_rate)</code>：<code>old_rate</code> 是当前还生效的值，<code>new_rate</code> 是那个不会发生的目标值。</li>
+<li><strong>POST 无否决权。</strong> POST 通知在 <code>clk_change_rate()</code> 里调用 <code>__clk_notify()</code> 后直接忽略返回值；频率已经写进硬件了，你再说「不行」没有意义，只能记录。</li>
 </ol>
 <h3 id="一个常被忽略的细节跳过条件" tabindex="-1">一个常被忽略的细节：跳过条件 <a class="header-anchor" href="#一个常被忽略的细节跳过条件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>clk_propagate_rate_change</code> 里对每个节点先判断 <code>clk-&gt;rate == clk-&gt;new_rate</code>，相等就 <code>goto skip</code>——<strong>这个节点频率其实没变，不问它</strong>。这个优化带来一个副作用：如果一个 clock 在计算过程中 <code>new_rate</code> 被设成了与 <code>rate</code> 相同的值（比如 round 之后恰好回到原值），挂着 notifier 也收不到通知。</p>
-<p>调试时的表现是「我给 <code>uart0</code> 设了个新频率，但 <code>uart0</code> 的 notifier 没触发，反而是它父节点的 notifier 触发了」。这不是 bug，是 <code>uart0</code> 的 round 结果没变，真正变的是父。</p>
+<p><code>clk_propagate_rate_change</code> 里对每个节点先判断 <code>clk-&gt;rate == clk-&gt;new_rate</code>，相等就直接 <code>return NULL</code>——<strong>这个节点和它的整棵子树都不问</strong>。这个优化带来一个副作用：如果一个 clock 在计算过程中 <code>new_rate</code> 被设成了与 <code>rate</code> 相同的值（比如 round 之后恰好回到原值），挂着 notifier 也收不到通知。</p>
+<p>调试时的表现是「我给 <code>uart0</code> 设了个新频率，但 <code>uart0</code> 的 notifier 没触发，反而是它父节点的 notifier 触发了」。这是 <code>uart0</code> 的 round 结果没变，真正变的是父，不算 bug。</p>
 <h3 id="注销" tabindex="-1">注销 <a class="header-anchor" href="#注销"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>clk_notifier_unregister(priv-&gt;clk, &amp;priv-&gt;clk_nb);
 </code></pre></div></code></pre>
@@ -1276,7 +1285,7 @@ out:
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>按行拆，<code>__clk_init</code> 做六件事：</p>
+<p>按行拆，<code>__clk_init</code> 做这几件事：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>位置</th>
@@ -1345,16 +1354,15 @@ out:
 </tr>
 </tbody>
 </table></div><p>多父必须实现 <code>.get_parent</code> 是硬性要求（<code>Documentation/clk.txt</code> 写明）——内核没法凭空知道硬件此刻选了哪一路，只能问。</p>
-<p>末尾那段 <code>hlist_for_each_entry_safe</code> 就是认领机制：有 <code>.get_parent</code> 的问硬件 index 再比名字，没有的遍历 <code>parent_names[]</code> 挨个比，匹配上就 <code>__clk_reparent</code>。这就是<strong>注册顺序可以乱</strong>的原因；代价是启动阶段有一小段时间 clock 树是破碎的，<code>clk_get_rate</code> 在这些孤儿上返回 0。</p>
+<p>末尾那段 <code>hlist_for_each_entry_safe</code> 就是认领机制：有 <code>.get_parent</code> 的问硬件 index 再比名字，没有的遍历 <code>parent_names[]</code> 挨个比，匹配上就 <code>__clk_reparent</code>。这就是<strong>注册顺序可以乱</strong>的原因；代价是启动阶段有一小段时间 clock 树是破碎的，<code>clk_get_rate</code> 在这些孤儿上可能还是 0。</p>
 <h3 id="全局链表与查找" tabindex="-1">全局链表与查找 <a class="header-anchor" href="#全局链表与查找"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>clk_root_list     ← 所有 CLK_IS_ROOT 的 clock
 clk_orphan_list   ← 无父且非 ROOT 的 clock（等待被认领）
 __clk_lookup(name) 搜索：root_list → root → children …，orphan_list → orphan → children …
 </code></pre></div></code></pre>
-<p>所以一个 clock 如果父链断在任何一级，它在下游 <code>clk_get</code> 是<strong>查不到</strong>的（<code>-ENOENT</code>），不是查到但 rate 为 0。两种故障现象完全不同，别混。</p>
+<p><code>__clk_lookup(name)</code> 先搜 root 子树，再搜 orphan 子树，两条链表里的 clock 都能按名字查到。所以父链断了的 clock 会留在 orphan 链表里（<code>clk_summary</code> 里层级不对或看不到），但 <code>clk_get</code> 仍可能成功拿到句柄；<code>clk_get</code> 返回 <code>-ENOENT</code> 通常是 provider 没注册或 lookup 表里没有这个名字，别把两种现象混为一谈。</p>
 <h2 id="十四of_clk-与-provider-的绑定" tabindex="-1">十四、of_clk 与 provider 的绑定 <a class="header-anchor" href="#十四of_clk-与-provider-的绑定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>DTS 声明了 clock 之后，内核怎么把它们和实际的 <code>struct clk</code> 对上？链条是这条：</p>
-<p>链条是：DTS <code>clocks = &lt;&amp;clocks HCLK_USBH&gt;</code> → <code>of_clk_get(np, index)</code> 内部 <code>of_parse_phandle_with_args(np, &quot;clocks&quot;, &quot;#clock-cells&quot;, index, &amp;clkspec)</code> → <code>of_clk_get_from_provider(&amp;clkspec)</code> → provider 的 <code>get</code> 回调 → <code>struct clk *</code>。</p>
+<p>DTS 声明了 clock 之后，内核怎么把它们和实际的 <code>struct clk</code> 对上？链条是：DTS <code>clocks = &lt;&amp;clocks HCLK_USBH&gt;</code> → <code>of_clk_get(np, index)</code> 内部 <code>of_parse_phandle_with_args(np, &quot;clocks&quot;, &quot;#clock-cells&quot;, index, &amp;clkspec)</code> → <code>of_clk_get_from_provider(&amp;clkspec)</code> → provider 的 <code>get</code> 回调 → <code>struct clk *</code>。</p>
 <p><code>of_clk_get_from_provider</code> 的实现只有十几行，但它定义了 provider 的注册契约：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c */</span>
 <span class="hljs-keyword">struct</span> clk *<span class="hljs-title function_">of_clk_get_from_provider</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> of_phandle_args *clkspec)</span>
@@ -1409,7 +1417,6 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 }
 </code></pre></div></code></pre>
 <p>它扫的是 <code>__clk_of_table</code> 这个 section，往这个 section 里塞条目的是 <code>CLK_OF_DECLARE</code>：</p>
-<p><code>CLK_OF_DECLARE(tag, compatible, callback)</code> 在 <code>__clk_of_table</code> 里定义一个 <code>struct of_device_id</code>，<code>compatible</code> 填进去，<code>data</code> 填成 <code>callback</code>。</p>
 <p><code>CLK_OF_DECLARE(tag, compatible, callback)</code> 干的事：在 <code>__clk_of_table</code> 里定义一个 <code>struct of_device_id</code>，<code>compatible</code> 填进去，<code>data</code> 填成 <code>callback</code>。</p>
 <p>三个关键性质：</p>
 <ol>
@@ -1427,7 +1434,7 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
           把「父名字 == 我刚注册的名字」的孤儿全部认领
 时刻 T2: platform_driver 的 probe 阶段
           跨 provider 的依赖靠 -EPROBE_DEFER 重试
-时刻 T3: clk_disable_unused()（late_initcall 之后）
+时刻 T3: clk_disable_unused()（late_initcall 阶段，5.2.8 是 late_initcall_sync）
           把没被任何驱动 get 的 clock 关掉（CLK_IGNORE_UNUSED 的除外）
 </code></pre></div></code></pre>
 <p>T3 是最后一道坎。一个 clock 如果在整个启动过程里没被任何驱动 <code>clk_get</code> + <code>prepare_enable</code>，<code>clk_disable_unused</code> 会把它关掉。这解释了那个经典现象：<strong>bootloader 里开着某个外设的时钟，内核起来后外设不工作了，而 probe 看起来完全正常</strong>。因为 probe 没管时钟（靠 <code>assume bootloader did it</code>），而 <code>clk_disable_unused</code> 把那个「没人用」的时钟给关了。</p>
@@ -1458,11 +1465,11 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 </tbody>
 </table></div><p><code>clk_ignore_unused</code> 的价值在于<strong>验证</strong>：加上它以后问题消失，就说明是 <code>clk_disable_unused</code> 干的，跟你的驱动逻辑无关。它是排查的第一步，不是修复。</p>
 <h3 id="4.x-的重建差异" tabindex="-1">4.x 的重建差异 <a class="header-anchor" href="#4.x-的重建差异"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>4.x 里 <code>__clk_init</code> 被拆成 <code>clk_core_init</code> + <code>clk_hw_create_clk</code>，孤儿机制保留但实现变了：<code>clk_core-&gt;orphan</code> 变成一个显式的 <code>bool</code> 字段，不再靠「挂在哪个链表」来判断；重新认领的函数是 <code>clk_core_reparent_orphans_nolock</code>（函数名<strong>未逐行核对</strong>）。3.10 的 <code>__clk_reparent(clk, new_parent)</code> 在 4.x 是 <code>clk_core_set_parent_nolock</code> 一族 + <code>clk_reparent</code>。语义没变：换 <code>parent</code> 指针、换链表归属、重算整棵子树的 rate。</p>
+<p>4.x 把 <code>__clk_init</code> 改成了 <code>__clk_core_init</code>（5.2.8 和 4.19 都是这个名字，4.4 里还叫 <code>__clk_init</code>），<code>struct clk</code> 句柄由 <code>clk_hw_create_clk</code> 另行创建；孤儿机制保留但实现变了：<code>clk_core-&gt;orphan</code> 变成显式的 <code>bool</code> 字段，不再靠「挂在哪个链表」判断。3.10 的 <code>__clk_reparent(clk, new_parent)</code> 在 5.2.8 里是 <code>clk_reparent(core, new_parent)</code>。语义没变：换 <code>parent</code> 指针、换链表归属、重算整棵子树的 rate。</p>
 <h2 id="十六reset-framework复位控制" tabindex="-1">十六、reset framework：复位控制 <a class="header-anchor" href="#十六reset-framework复位控制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>CCF 讲完，接着讲 reset。这两套框架在同一个 SoC 的 clock/reset 寄存器块里挨着，driver 里也基本成对出现。</p>
 <h3 id="为什么需要它" tabindex="-1">为什么需要它 <a class="header-anchor" href="#为什么需要它"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>复杂 IC 内部有很多独立功能的硬件模块：CPU core、GPU、USB 控制器、MMC 控制器。为功耗和稳定性，它们各自带一个复位信号，软件通过寄存器（一般 1 bit 控 1 个硬件）控制。驱动作者的需求很单纯：「我只想复位我的硬件，不想知道动的是哪个寄存器的哪个 bit。」这就是封装与抽象——驱动看到「reset」这个通用概念，寄存器细节归平台维护者。</p>
+<p>复杂 IC 内部有很多独立功能的硬件模块：CPU core、GPU、USB 控制器、MMC 控制器。为功耗和稳定性，它们各自带一个复位信号，软件通过寄存器（一般 1 bit 控 1 个硬件）控制。驱动作者的需求很单纯：「我只想复位我的硬件，不想知道动的是哪个寄存器的哪个 bit。」封装后的结果：驱动看到「reset」这个通用概念，寄存器细节归平台维护者。</p>
 <h3 id="三个组成部分" tabindex="-1">三个组成部分 <a class="header-anchor" href="#三个组成部分"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1513,7 +1520,7 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 <td><code>reset_control_get_shared</code> / <code>devm_reset_control_array_get</code> + <code>reset_control_assert_array</code></td>
 </tr>
 </tbody>
-</table></div><p>句柄拿到后三个动作：<code>reset_control_reset</code> / <code>reset_control_assert</code> / <code>reset_control_deassert</code>，用完 <code>reset_control_put</code>。DTS 侧就两行：</p>
+</table></div><p>句柄拿到后常用三个动作：<code>reset_control_reset</code> / <code>reset_control_assert</code> / <code>reset_control_deassert</code>（另有 <code>reset_control_status</code> 查状态），用完 <code>reset_control_put</code>。DTS 侧就两行：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-title class_">device</span> <span class="hljs-punctuation">{</span>
     <span class="hljs-attr">resets</span> <span class="hljs-operator">=</span> <span class="hljs-params">&lt;<span class="hljs-variable">&amp;rst</span> <span class="hljs-number">20</span>&gt;</span><span class="hljs-punctuation">;</span>
     <span class="hljs-attr">reset-names</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;reset&quot;</span><span class="hljs-punctuation">;</span>
@@ -1521,11 +1528,13 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 </code></pre></div></code></pre>
 <p><code>resets</code> 字段的具体格式（几个 cell、低位是什么）由 provider 决定，也就是由 provider 的 <code>#reset-cells</code> 决定。上面那个 <code>20</code> 就是一个 cell。</p>
 <h3 id="provider-侧" tabindex="-1">provider 侧 <a class="header-anchor" href="#provider-侧"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/reset-controller.h */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/reset-controller.h，linux-5.2.8 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">reset_controller_dev</span> {</span>
-    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">reset_control_ops</span> *<span class="hljs-title">ops</span>;</span>
+    <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">reset_control_ops</span> *<span class="hljs-title">ops</span>;</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">module</span> *<span class="hljs-title">owner</span>;</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">list</span>;</span>
+    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">reset_control_head</span>;</span>
+    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> *<span class="hljs-title">dev</span>;</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_node</span> *<span class="hljs-title">of_node</span>;</span>
     <span class="hljs-type">int</span> of_reset_n_cells;
     <span class="hljs-type">int</span> (*of_xlate)(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev,
@@ -1557,6 +1566,16 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 <td>挂到全局 <code>reset_controller_list</code></td>
 </tr>
 <tr>
+<td><code>reset_control_head</code></td>
+<td>框架内部</td>
+<td>这个控制器已申请出的 <code>reset_control</code> 链表头</td>
+</tr>
+<tr>
+<td><code>dev</code></td>
+<td>平台驱动</td>
+<td>对应的驱动模型 device</td>
+</tr>
+<tr>
 <td><code>of_node</code></td>
 <td>平台驱动</td>
 <td>对应的 DT node</td>
@@ -1577,11 +1596,12 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 <td>这个控制器管多少路 reset 信号</td>
 </tr>
 </tbody>
-</table></div><p>操作结构体只有三个回调：</p>
+</table></div><p>操作结构体有四个回调（<code>status</code> 可选）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">reset_control_ops</span> {</span>
     <span class="hljs-type">int</span> (*reset)(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> id);
     <span class="hljs-type">int</span> (*assert)(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> id);
     <span class="hljs-type">int</span> (*deassert)(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> id);
+    <span class="hljs-type">int</span> (*status)(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> id);
 };
 </code></pre></div></code></pre>
 <div class="table-wrap"><table><thead>
@@ -1607,9 +1627,13 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 <td>让复位<strong>失效</strong>（模块退出复位态）</td>
 <td>清零</td>
 </tr>
+<tr>
+<td><code>status</code></td>
+<td>查询复位线状态（可选）</td>
+<td>由 provider 读寄存器返回</td>
+</tr>
 </tbody>
-</table></div><p>注册与注销：
-注册与注销只有两句：<code>reset_controller_register(rcdev)</code> / <code>reset_controller_unregister(rcdev)</code>。</p>
+</table></div><p>注册与注销只有两句：<code>reset_controller_register(rcdev)</code> / <code>reset_controller_unregister(rcdev)</code>。</p>
 <h2 id="十七reset-controller-与-consumer-接口" tabindex="-1">十七、reset controller 与 consumer 接口 <a class="header-anchor" href="#十七reset-controller-与-consumer-接口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把两侧放在一张表里，对照看：</p>
 <div class="table-wrap"><table><thead>
@@ -1652,6 +1676,12 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 <td>—</td>
 </tr>
 <tr>
+<td>查询状态</td>
+<td><code>reset_control_status(rstc)</code></td>
+<td><code>.status(rcdev, id)</code>（可选）</td>
+<td>—</td>
+</tr>
+<tr>
 <td>释放句柄</td>
 <td><code>reset_control_put(rstc)</code></td>
 <td>—</td>
@@ -1665,7 +1695,7 @@ __clk_lookup(name) 搜索：root_list → root → children …，orphan_list �
 </tr>
 </tbody>
 </table></div><h3 id="一个最小-provider" tabindex="-1">一个最小 provider <a class="header-anchor" href="#一个最小-provider"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>三星平台的 reset 控制器实现（<code>drivers/reset/hisilicon/</code> 或 <code>drivers/reset/reset-samsung.c</code>，具体文件路径<strong>未验证</strong>）的形态大致是：</p>
+<p>reset provider 的形态大致是（下面是示意，不是某个内核文件的原文，<code>foo_*</code> 都是占位）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 形态示意：id 拆成&quot;哪个寄存器的哪一位&quot;，这是 provider 的全部核心 */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_reset_assert</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> reset_controller_dev *rcdev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> id)</span>
 {
@@ -1689,18 +1719,18 @@ rcdev-&gt;of_node = pdev-&gt;dev.of_node;
 rcdev-&gt;of_reset_n_cells = <span class="hljs-number">1</span>;
 <span class="hljs-keyword">return</span> reset_controller_register(rcdev);
 </code></pre></div></code></pre>
-<p>这段骨架里有两个值得注意的实现选择：</p>
+<p>这段骨架里有两个实现选择值得说明：</p>
 <ol>
 <li><strong><code>.reset</code> 没实现。</strong> 因为复位脉冲宽度由硬件自动保证（有些 SoC 的复位寄存器写一次就自动产生固定宽度的脉冲）。这种情况 consumer 必须用 <code>reset_control_assert</code> + <code>reset_control_deassert</code>，不能指望 <code>reset_control_reset</code>。</li>
 <li><strong><code>id</code> 到寄存器/bit 的换算在 provider 里。</strong> 这是 <code>of_xlate</code> 或 <code>.assert</code> 回调的职责边界——consumer 只知道「第 20 路」，不知道 20 落在哪个寄存器的哪一位。</li>
 </ol>
 <h3 id="reset-的计数语义" tabindex="-1">reset 的计数语义 <a class="header-anchor" href="#reset-的计数语义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>和 clock 的 <code>prepare_count</code> / <code>enable_count</code> 不同，<code>reset_control</code> <strong>不维护引用计数</strong>。<code>assert</code> 两次就是 assert 两次（幂等），<code>deassert</code> 两次也是（幂等）。所以：</p>
+<p>和 clock 的 <code>prepare_count</code> / <code>enable_count</code> 不完全一样，reset 的计数只在 <strong>shared</strong> 句柄上：<code>struct reset_control</code> 里有 <code>deassert_count</code>，<code>reset_control_deassert()</code> 第一次才真正调 provider 的 <code>.deassert</code>，<code>reset_control_assert()</code> 要等最后一个用户也 assert 才落地。exclusive 句柄不维护这层计数，每次 <code>assert</code>/<code>deassert</code> 都直接调 provider 回调，要求操作本身幂等（5.2.8 <code>drivers/reset/core.c</code>）。</p>
 <ul>
-<li>两个驱动同时对同一个 reset 说话时，没有「谁先谁后」的保护。</li>
+<li>两个驱动共用同一路 shared reset 时，一个 assert 只表示「我不用了」，不会把另一个还在用的模块复位；exclusive 句柄则没有这层保护，会互相踩。</li>
 <li><code>devm_reset_control_get</code> 只管句柄释放，不管状态回滚——驱动退出时不会自动把设备复位回默认状态。</li>
 </ul>
-<p>这个差异在移植时要留意：clock 有计数，忘了 disable 是资源泄漏；reset 没有计数，忘了 deassert 就是设备永远起不来。</p>
+<p>移植时要留意：clock 忘了 disable 是资源泄漏；reset 忘了 deassert 是设备永远起不来。</p>
 <h2 id="十八ccf-与-reset-的配套使用" tabindex="-1">十八、CCF 与 reset 的配套使用 <a class="header-anchor" href="#十八ccf-与-reset-的配套使用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两者在真实驱动里的标准用法：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_probe</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> platform_device *pdev)</span>
@@ -1855,8 +1885,7 @@ rcdev-&gt;of_reset_n_cells = <span class="hljs-number">1</span>;
 </tr>
 </tbody>
 </table></div><p>两条路都能出 48MHz，但<strong>必须和 UPLL 的实际配置匹配</strong>。位是 1 而 UPLL 配成了 48MHz，UCLK 就是 24MHz——差一半，USB 全部时序失效。</p>
-<p>这就是 <code>usb-bus-host</code> 这个名字的来历。在三星的别名表里：</p>
-<p>三星别名表里三条：<code>ALIAS(HCLK_USBH, NULL, &quot;usb-host&quot;)</code>、<code>ALIAS(UCLK, NULL, &quot;usb-bus-host&quot;)</code>、<code>ALIAS(UCLK, NULL, &quot;usb-bus-gadget&quot;)</code>。</p>
+<p>这就是 <code>usb-bus-host</code> 这个名字的来历。三星别名表里三条：<code>ALIAS(HCLK_USBH, NULL, &quot;usb-host&quot;)</code>、<code>ALIAS(UCLK, NULL, &quot;usb-bus-host&quot;)</code>、<code>ALIAS(UCLK, NULL, &quot;usb-bus-gadget&quot;)</code>。</p>
 <h2 id="二十devm_clk_get-的实现细节" tabindex="-1">二十、devm_clk_get 的实现细节 <a class="header-anchor" href="#二十devm_clk_get-的实现细节"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>grep &quot;devm_clk_get(struct &quot; * -nR</code> 只有三处命中：<code>drivers/clk/clk-devres.c:12</code> 实现、<code>include/linux/clk.h:381</code> 声明、<code>include/linux/clk.h:724</code>（<code>!CONFIG_HAVE_CLK</code> 时的空实现）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">struct</span> clk *<span class="hljs-title function_">devm_clk_get</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">const</span> <span class="hljs-type">char</span> *id)</span>
@@ -2009,7 +2038,7 @@ rcdev-&gt;of_reset_n_cells = <span class="hljs-number">1</span>;
 <td>最低，靠别名匹配</td>
 </tr>
 </tbody>
-</table></div><p><code>WARN_ON(best_found == 0 &amp;&amp; best_possible &gt; 0)</code> 是安全网：给了 <code>dev_id</code> 或 <code>con_id</code> 却一条都没匹配上，说明 lookup 表里根本没这个组合——典型原因是 <code>samsung_clk_register_alias</code> 没被调用，或别名表漏了一条。这张表由它来填，核心就三行：</p>
+</table></div><p><code>clk_find</code> 没匹配上时返回 <code>NULL</code>，<code>clk_find_hw</code> 随即返回 <code>ERR_PTR(-ENOENT)</code>。lookup 表里查不到这个组合，典型原因是 <code>samsung_clk_register_alias</code> 没被调用，或别名表漏了一条。</p>
 <p>这张表由 <code>samsung_clk_register_alias</code> 填，核心就三行：<code>clk_hw = ctx-&gt;clk_data.hws[list-&gt;id]</code>（<strong>按平台 ID 取，不是按 name</strong>）→ 判空 → <code>clk_hw_register_clkdev(clk_hw, list-&gt;alias, list-&gt;dev_name)</code>。
 <code>dev_name</code> 为 NULL 表示通配（任何设备用这个别名都能查），<code>alias</code> 就是 <code>devm_clk_get</code> 的第二个参数。落到链表只有一句 <code>list_add_tail(&amp;cl-&gt;node, &amp;clocks)</code>，在 <code>clocks_mutex</code> 保护下。</p>
 <h3 id="回到-usb" tabindex="-1">回到 USB <a class="header-anchor" href="#回到-usb"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2022,7 +2051,7 @@ rcdev-&gt;of_reset_n_cells = <span class="hljs-number">1</span>;
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clkdev.c */</span>
 <span class="hljs-type">static</span> <span class="hljs-title function_">LIST_HEAD</span><span class="hljs-params">(clocks)</span>;
 </code></pre></div></code></pre>
-<p>它由 <code>__clkdev_add</code> 往里追加，由 <code>clk_find</code> 遍历读取，全程由 <code>clocks_mutex</code> 保护。链表什么时候被填充？答案在水面之下——<code>s3c2410_common_clk_init</code> 是被 <code>machine_desc</code> 的 <code>init_time</code> 调进来的。</p>
+<p>它由 <code>__clkdev_add</code> 往里追加，由 <code>clk_find</code> 遍历读取，全程由 <code>clocks_mutex</code> 保护。链表在 <code>s3c2410_common_clk_init</code> 里被填充，而它是被 <code>machine_desc</code> 的 <code>init_time</code> 调进来的。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* arch/arm/mach-s3c24xx/mach-smdk2440.c，节选 */</span>
 MACHINE_START(S3C2440, <span class="hljs-string">&quot;SMDK2440&quot;</span>)
         .atag_offset    = <span class="hljs-number">0x100</span>,
@@ -2042,6 +2071,7 @@ MACHINE_END
         s3c2410_common_clk_init(<span class="hljs-literal">NULL</span>, xtal, <span class="hljs-number">1</span>, S3C24XX_VA_CLKPWR);
 }
 </code></pre></div></code></pre>
+<p>（主线 5.2.8 的 <code>mach-smdk2440.c</code> 这里传的是 <code>16934400</code>，对应 16.9344MHz 晶振；s3c24xx 不同板子的晶振不一样，素材作者的板子按 12MHz 写的，以自己板子的晶振为准。）</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>start_kernel → setup_arch → init_time (machine_desc 钩子，early)
   → smdk2440_init_time → s3c2440_init_clocks(12MHz)
       → s3c2410_common_clk_init
@@ -2053,8 +2083,7 @@ MACHINE_END
 </code></pre></div></code></pre>
 <p>关键结论：<strong><code>clocks</code> 链表在 <code>init_time</code> 阶段就已经填满了</strong>，远早于任何 <code>platform_driver</code> 的 probe。所以 <code>ohci_hcd_s3c2410_probe</code> 里的 <code>devm_clk_get</code> 能立刻查到 <code>usb-bus-host</code>，不需要 <code>-EPROBE_DEFER</code> 那一套。</p>
 <h3 id="dev_name-的传法与-5.2.8-的差异" tabindex="-1"><code>dev_name</code> 的传法与 5.2.8 的差异 <a class="header-anchor" href="#dev_name-的传法与-5.2.8-的差异"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>samsung_clk_register_alias</code> 把 <code>list-&gt;dev_name</code> 传给 <code>clk_hw_register_clkdev</code> 的第三参数。非空时 <code>do_clk_register_clkdev</code> 用 <code>&quot;%s&quot;</code> 格式化后调用 <code>__clk_register_clkdev</code>，空时直接传 NULL（表示通配）。<code>dev_id</code> 里如果含 <code>%</code>，格式化会出问题——不过平台设备名不会带，实践中没听说踩过。</p>
-<p>3.x 的 <code>devm_clk_get</code> 用专门的 <code>struct clk_devres { struct device *dev; struct clk *clk; }</code>，5.2.8 退化成 <code>struct clk **ptr</code>——<code>devm_clk_release</code> 只需要知道 <code>clk</code> 本身。记录从 16 字节降到 8 字节，功能等价。<strong>具体是哪个版本改的，未验证。</strong></p>
+<p><code>samsung_clk_register_alias</code> 把 <code>list-&gt;dev_name</code> 传给 <code>clk_hw_register_clkdev</code> 的第三参数。非空时 <code>do_clk_register_clkdev</code> 用 <code>&quot;%s&quot;</code> 格式化后调用 <code>__clk_register_clkdev</code>，空时直接传 NULL（表示通配）。名字里的 <code>%</code> 会原样写进 <code>dev_id</code>，不会被当成格式符。</p>
 <h2 id="二十二usb-设备识别超时的根因定位" tabindex="-1">二十二、USB 设备识别超时的根因定位 <a class="header-anchor" href="#二十二usb-设备识别超时的根因定位"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>回到问题本身。<code>usb-bus-host</code> 拿到了，<code>clk_prepare_enable</code> 也调了，那 UCLK 到底是不是 48MHz？</p>
 <h3 id="第一次尝试在-start_hc-里改-upll" tabindex="-1">第一次尝试：在 start_hc 里改 UPLL <a class="header-anchor" href="#第一次尝试在-start_hc-里改-upll"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2069,8 +2098,7 @@ MACHINE_END
         printk(<span class="hljs-string">&quot;--------------------------after %d&quot;</span>, rate);
 </code></pre></div></code></pre>
 <p>注意这段代码的两个动作：先 <code>clk_get_rate</code> 看当前值，然后直接写硬件寄存器 <code>S3C2410_UPLLCON</code>，再 <code>clk_get_rate</code> 看一次。</p>
-<p>实际跑出来是 <code>before 48000000</code> / <code>after 48000000</code>——<strong>一点变化都没有</strong>。而设备确实识别到了（后面能看到 <code>usbserial</code> / <code>ftdi_sio</code> / <code>pl2303</code> 的注册日志），但几分钟后掉线。
-<strong>前 48MHz，后 48MHz，一点变化都没有。</strong> 而设备确实识别到了（后面能看到 <code>usbserial</code> / <code>ftdi_sio</code> / <code>pl2303</code> 的注册日志），但几分钟后掉线。</p>
+<p>实际跑出来是 <code>before 48000000</code> / <code>after 48000000</code>——<strong>一点变化都没有</strong>。而设备确实识别到了（后面能看到 <code>usbserial</code> / <code>ftdi_sio</code> / <code>pl2303</code> 的注册日志），但几分钟后掉线。</p>
 <h3 id="为什么-clk_get_rate-两次都是-48mhz" tabindex="-1">为什么 <code>clk_get_rate</code> 两次都是 48MHz <a class="header-anchor" href="#为什么-clk_get_rate-两次都是-48mhz"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这是本章前面所有机制知识的直接应用。<code>clk_get_rate</code> 返回的是 <strong><code>clk-&gt;rate</code> 缓存值</strong>，只有置了 <code>CLK_GET_RATE_NOCACHE</code> 才重算：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/clk/clk.c，linux-3.10.29 */</span>
@@ -2112,10 +2140,10 @@ MACHINE_END
 </blockquote>
 <h3 id="那-48mhz-是哪来的" tabindex="-1">那 48MHz 是哪来的 <a class="header-anchor" href="#那-48mhz-是哪来的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>答案：<strong>uboot 阶段配的</strong>。S3C2440 的 SoC 手册明确写着，在系统初始化阶段设置 MPLL 和 UPLL 时，必须<strong>先设置 UPLL 再设置 MPLL</strong>。uboot 按这个顺序做，把 UPLL 配成了 48MHz，<code>CLKDIVN</code> bit[3] 配成 0。</p>
-<p>uboot 启动日志只打印三个频率：<code>CPUID: 32440001</code>、<code>FCLK: 400 MHz</code>、<code>HCLK: 100 MHz</code>、<code>PCLK: 50 MHz</code>。<strong>没有 UCLK</strong>——这是排查卡住的直接原因，你最关心的那个频率恰好在日志里没有。</p>
+<p>uboot 启动日志只打印了 <code>CPUID: 32440001</code> 和三个频率 <code>FCLK: 400 MHz</code>、<code>HCLK: 100 MHz</code>、<code>PCLK: 50 MHz</code>。<strong>没有 UCLK</strong>，这是排查卡住的直接原因。</p>
 <h3 id="根因" tabindex="-1">根因 <a class="header-anchor" href="#根因"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>把前面所有碎片拼起来：</p>
-<p><strong>根因一句话：UCLK 的频率由 bootloader 决定，内核这一侧不做任何确认。</strong> <code>clk_prepare_enable</code> 只保证「门开了」，不保证「门后面的频率对不对」。<code>mdelay(2)</code> 等的是门后信号稳定，不是 PLL 锁定。整条链路上没有任何一步重新配置 UPLL。</p>
+<p><strong>根因是：UCLK 的频率由 bootloader 决定，内核这一侧不做任何确认。</strong> <code>clk_prepare_enable</code> 只保证「门开了」，不保证「门后面的频率对不对」。<code>mdelay(2)</code> 等的是门后信号稳定，不是 PLL 锁定。整条链路上没有任何一步重新配置 UPLL。</p>
 <h3 id="三条对策与实际取舍" tabindex="-1">三条对策与实际取舍 <a class="header-anchor" href="#三条对策与实际取舍"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2130,7 +2158,7 @@ MACHINE_END
 <td>A. 内核里重配 UPLL</td>
 <td>在 <code>s3c2410_start_hc</code> 里写 <code>UPLLCON</code></td>
 <td>破坏 CCF 抽象；<code>clk_get_rate</code> 缓存失真；MPLL/UPLL 顺序要求还得手工保证</td>
-<td>网上流传最多，<strong>无效</strong>（那两个 printk 不证明任何事）</td>
+<td>网上流传最多，但<strong>无法用那两个 printk 判定</strong>（缓存值没变）</td>
 </tr>
 <tr>
 <td>B. bootloader 保证</td>
@@ -2145,7 +2173,7 @@ MACHINE_END
 <td>更规范，素材这套老代码没有采用</td>
 </tr>
 </tbody>
-</table></div><p>作者对「A 方案无效」的判断是可信的，理由就在 <code>clk_get_rate</code> 的缓存语义上——两次读到同一个数完全不能说明硬件没变。</p>
+</table></div><p>所以那两个 printk 既不能证明 A 方案有效，也不能证明它无效；A 方案被判无效更多来自后面的现象（设备能识别，几分钟后掉线，指向电源）。缓存语义能确定的只有一条：要验证硬件就得直读寄存器。</p>
 <h3 id="但问题没有完全解决" tabindex="-1">但问题没有完全解决 <a class="header-anchor" href="#但问题没有完全解决"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>原文明说：「控制输出的信息可以看到 usb 设备的确识别到了，不过过了几分钟，usb 设备又会自动断开，因此我怀疑是电源不稳定导致的 usb 断开。」</p>
 <p>所以最终状态是：</p>
@@ -2173,7 +2201,7 @@ MACHINE_END
 <td>供电不足或 VBUS 控制问题，未在原文中结论</td>
 </tr>
 </tbody>
-</table></div><p><strong>这个案例的价值不在于「解决了」，而在于「排除」。</strong> 时钟这条线被完整验证过了——读到 48MHz，两条路径（UPLL 48 + bit 0，或 UPLL 96 + bit 1）都推导过，剩下的变量被压缩到电源。原文诚实地停在「我怀疑是电源不稳定」，这比硬编一个「改成 XXX 就好了」的结论要靠得住。</p>
+</table></div><p>这个案例的价值在于缩小了范围，而不是给出了答案。时钟这条线只推到推导层面：两条合法路径（UPLL 48 + bit 0，或 UPLL 96 + bit 1）都算过，实际寄存器没有直读，剩下的怀疑落在电源上。原文停在「我怀疑是电源不稳定」，没有编造一个「改成 XXX 就好了」的结论。</p>
 <h2 id="二十三定位过程中的取舍与验证" tabindex="-1">二十三、定位过程中的取舍与验证 <a class="header-anchor" href="#二十三定位过程中的取舍与验证"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把这个案例里的方法抽出来，它是可以复用的：</p>
 <div class="table-wrap"><table><thead>
@@ -2290,8 +2318,6 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
 </tbody>
 </table></div><p>这四个组合里只有两个能用。<code>DIV()</code> 宏只有 1 bit 宽度，物理上就只支持两种分频比，所以「配错」就是把两个合法组合之一和两个非法组合之一搞混。</p>
 <h3 id="一条通用的排查顺序" tabindex="-1">一条通用的排查顺序 <a class="header-anchor" href="#一条通用的排查顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>从这次踩坑可以归纳出一个顺序，适用任何 CCF 相关的「外设不工作」问题：</p>
-<h3 id="一条通用的排查顺序-1" tabindex="-1">一条通用的排查顺序 <a class="header-anchor" href="#一条通用的排查顺序-1"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这次踩坑可以归纳成一个顺序，适用任何 CCF 相关的「外设不工作」：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2385,7 +2411,6 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
  osc24M                                    4            4    24000000
     pll                                    2            2   600000000
        uclk                                1            1    48000000
-          usb-bus-host                     1            1    48000000
        hclk                                3            3   100000000
           usb-host                         1            1   100000000
 </code></pre></div></code></pre>
@@ -2393,8 +2418,8 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
 <p><code>clk_set_rate</code> 的 tracepoint 在 <code>clk.c</code> 里有，抓下来能看到每一次请求的完整参数：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 开 tracepoint</span>
 <span class="hljs-built_in">echo</span> 1 &gt; /sys/kernel/debug/tracing/events/clk/clk_set_rate/enable
-<span class="hljs-built_in">echo</span> 1 &gt; /sys/kernel/debug/tracing/events/clk/enable/enable
-<span class="hljs-built_in">echo</span> 1 &gt; /sys/kernel/debug/tracing/events/clk/disable/enable
+<span class="hljs-built_in">echo</span> 1 &gt; /sys/kernel/debug/tracing/events/clk/clk_enable/enable
+<span class="hljs-built_in">echo</span> 1 &gt; /sys/kernel/debug/tracing/events/clk/clk_disable/enable
 <span class="hljs-comment"># 只抓当前 shell</span>
 <span class="hljs-built_in">echo</span> $$ &gt; /sys/kernel/debug/tracing/set_ftrace_pid
 <span class="hljs-comment"># 触发一下</span>
@@ -2429,8 +2454,8 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
 <tr>
 <td>1</td>
 <td><code>clk_set_rate</code> 返回 <code>-EINVAL</code></td>
-<td><code>clk_calc_new_rates</code> 返回 NULL：既没有 <code>.round_rate</code>，也没有 <code>CLK_SET_RATE_PARENT</code></td>
-<td>补 <code>.round_rate</code>，或补 flag</td>
+<td><code>clk_calc_new_rates</code> 返回 NULL：既没有 <code>.round_rate</code>，也没有 <code>CLK_SET_RATE_PARENT</code>；或置了 <code>CLK_SET_RATE_PARENT</code> 但 clock 没有 parent</td>
+<td>补 <code>.round_rate</code>，或补 flag，并检查父节点</td>
 </tr>
 <tr>
 <td>2</td>
@@ -2441,7 +2466,7 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
 <tr>
 <td>3</td>
 <td>变频返回 0，但 <code>clk_get_rate</code> 没变</td>
-<td><code>new_rate == 当前 rate</code> 被 <code>clk_calc_new_rates</code> 判为无变化</td>
+<td><code>.round_rate</code> 返回的就是当前值，<code>clk_change_rate</code> 落地后 rate 不变（notifier 也被跳过）</td>
 <td>用 <code>clk_round_rate</code> 先看实际能给多少</td>
 </tr>
 <tr>
@@ -2501,8 +2526,8 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
 <tr>
 <td>13</td>
 <td><code>clk_get</code> 返回 <code>-ENOENT</code></td>
-<td>名字在两条链表里都查不到</td>
-<td>看 <code>clk_orphan_summary</code>；检查 provider 有没有走 <code>of_clk_add_provider</code></td>
+<td>名字没注册，或 <code>clk_lookup</code> 别名表里没有这个组合（orphan clock 仍在 orphan 子树里，能按名字查到）</td>
+<td>查别名表（<code>clkdev</code>）和 provider 有没有走 <code>of_clk_add_provider</code></td>
 </tr>
 <tr>
 <td>14</td>
@@ -2645,7 +2670,7 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
                     
                     <a class="toc-item toc-lv3" href="#两个没变化的区分" data-toc-target="两个没变化的区分">两个「没变化」的区分</a>
                     
-                    <a class="toc-item toc-lv3" href="#支持链上的三类节点" data-toc-target="支持链上的三类节点">支持链上的三类节点</a>
+                    <a class="toc-item toc-lv3" href="#支持链上的几类节点" data-toc-target="支持链上的几类节点">支持链上的几类节点</a>
                     
                     <a class="toc-item toc-lv2" href="#五determine_rate-与-round_rate-的关系" data-toc-target="五determine_rate-与-round_rate-的关系">五、determine_rate 与 round_rate 的关系</a>
                     
@@ -2764,8 +2789,6 @@ printk(<span class="hljs-string">&quot;UPLLCON=0x%08x\n&quot;</span>, upllcon);
                     <a class="toc-item toc-lv3" href="#第-5-步为什么失败第-6-步怎么改进" data-toc-target="第-5-步为什么失败第-6-步怎么改进">第 5 步为什么失败，第 6 步怎么改进</a>
                     
                     <a class="toc-item toc-lv3" href="#一条通用的排查顺序" data-toc-target="一条通用的排查顺序">一条通用的排查顺序</a>
-                    
-                    <a class="toc-item toc-lv3" href="#一条通用的排查顺序-1" data-toc-target="一条通用的排查顺序-1">一条通用的排查顺序</a>
                     
                     <a class="toc-item toc-lv2" href="#二十四ccf-的调试手段clk_summary-与-ftrace" data-toc-target="二十四ccf-的调试手段clk_summary-与-ftrace">二十四、CCF 的调试手段：clk_summary 与 ftrace</a>
                     

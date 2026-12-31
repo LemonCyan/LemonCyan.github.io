@@ -318,7 +318,7 @@
 <p>内核启动后期，<code>kernel_init</code> 线程（最后退化成 init 进程）要打开控制台终端。但控制台终端的类型和名字五花八门：<code>/dev/ttyS0</code>、<code>/dev/ttyUSB0</code>、某个 VT，都算。内核核心代码怎么无视这些差异？答案就是 <code>/dev/console</code>，设备号固定 <code>(5, 1)</code>。init 线程打开它时，TTY core 会去问 system console core：哪一个终端适合当控制台？最终打开的是那个具体设备。<code>/dev/console</code> 本身只是个占位坑，是个转接头。控制台的选定规则：</p>
 <ol>
 <li>可以同时注册多个 console driver，有选择地用；</li>
-<li>启动时通过命令行（或 device tree）指定，例如 <code>console=/dev/ttyS0</code>、<code>console=/dev/ttyUSB0</code>；</li>
+<li>启动时通过命令行（或 device tree）指定，例如 <code>console=ttyS0</code>、<code>console=ttyUSB0</code>；</li>
 <li>内核日志可以在所有被选中的控制台终端上同时输出；</li>
 <li>能拿来做交互的控制台终端只有一个，也就是后指定的那个。</li>
 </ol>
@@ -364,7 +364,7 @@ $ <span class="hljs-built_in">sudo</span> -S <span class="hljs-built_in">whoami<
 </table></div><h2 id="四虚拟终端与伪终端" tabindex="-1">四、虚拟终端与伪终端 <a class="header-anchor" href="#四虚拟终端与伪终端"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1虚拟终端" tabindex="-1">1、虚拟终端 <a class="header-anchor" href="#1虚拟终端"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>虚拟终端是虚拟出来的终端，不对应具体设备。应用打开某一个虚拟终端和人交互，对它而言和物理终端没有任何区别——应用也分不出。对整个系统来说，键盘和屏幕只有一套，同一时刻只能和一个虚拟终端对接，各 VT 轮流占用物理资源。既然没有物理终端，VT 就碰不到硬件，它要操作 display 和 keyboard，必须走 framebuffer 驱动和 keyboard driver。</p>
-<p>Linux 内核支持 64 个虚拟终端，<code>tty1</code>～<code>tty63</code> 加上 <code>tty0</code>。发行版默认启动时开 6 个，<code>Alt+F1</code>～<code>Alt+F6</code> 切换，<code>Alt+F7</code> 进图形界面。进了桌面环境，用 <code>Ctrl+Alt+Fx</code> 切回字符界面的 VT。次设备号 0 的 <code>tty0</code> 特殊，代表当前的虚拟控制台。不开 GUI 时 <code>tty0</code> 默认指向 <code>tty1</code>，之后随用户动作切换。无论如何，<code>tty0</code> 永远指向当前那个 virtual terminal。内核支持 64 个，不代表你的系统真开了 64 个，得看配置。</p>
+<p>Linux 内核支持 63 个虚拟终端，也就是 <code>tty1</code>～<code>tty63</code>；<code>tty0</code> 不占名额，它是「当前虚拟控制台」的别名。发行版默认启动时开 6 个，<code>Alt+F1</code>～<code>Alt+F6</code> 切换，<code>Alt+F7</code> 进图形界面。进了桌面环境，用 <code>Ctrl+Alt+Fx</code> 切回字符界面的 VT。不开 GUI 时 <code>tty0</code> 默认指向 <code>tty1</code>，之后随用户动作切换。无论如何，<code>tty0</code> 永远指向当前那个 virtual terminal。内核支持 63 个，不代表你的系统真开了 63 个，得看配置。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ <span class="hljs-built_in">ls</span> /dev/tty[0-9]*                   <span class="hljs-comment"># 实际存在的 VT</span>
 $ <span class="hljs-built_in">cat</span> /sys/class/tty/console/active   <span class="hljs-comment"># 当前激活的控制台</span>
 </code></pre></div></code></pre>
@@ -407,7 +407,7 @@ $ <span class="hljs-built_in">cat</span> /sys/class/tty/console/active   <span c
 <p><code>controlling process</code> 这个概念的存在理由很具体：终端断开时（网络登录场景下网线被拔），终端驱动要把 hangup 信号送给对应 session 的控制进程。这一条是第九章的伏笔。控制终端怎么来的？两层机制：</p>
 <p><strong>隐式</strong>。创建 session 时往往没有控制终端。之后 session leader <code>open()</code> 了一个终端设备，只要没带 <code>O_NOCTTY</code>，这个终端就成为该 session 的控制终端。前提是这个终端不属于别的 session，否则一个终端对上两个 session，拓扑就烂了。一旦有了控制终端，session leader 的子进程全部继承它。</p>
 <p><strong>显式</strong>。程序可以用 <code>ioctl</code> 指定：<code>TIOCSCTTY</code> 设上，<code>TIOCNOTTY</code> 解除——解除之后该终端退回成普通终端。</p>
-<p>对于 login session，session leader 建立和终端的连接，并把标准输入、输出、错误都定向到该终端。所以后面用 shell 跑的普通程序不用直接访问控制终端，读写标准输入输出就够了。确实需要（标准输入输出被重定向了）才去打开 <code>/dev/tty</code>。后台应用想输入输出还有一层拦截：读写控制终端时，TTY core 会给后台应用发 <code>SIGTTIN</code>（读）或 <code>SIGTTOU</code>（写），这会终止该后台应用。不过 shell 会重设收到 <code>SIGTTOU</code> 时的行为，所以后台应用写出来的内容能通过控制终端显示出来。</p>
+<p>对于 login session，session leader 建立和终端的连接，并把标准输入、输出、错误都定向到该终端。所以后面用 shell 跑的普通程序不用直接访问控制终端，读写标准输入输出就够了。确实需要（标准输入输出被重定向了）才去打开 <code>/dev/tty</code>。后台应用想输入输出还有一层拦截：后台进程组读写控制终端时，TTY core 会给它发 <code>SIGTTIN</code>（读）或 <code>SIGTTOU</code>（写），默认动作是停住该后台应用，不是杀掉它。不过 shell 会重设收到 <code>SIGTTOU</code> 时的行为，所以后台应用写出来的内容能通过控制终端显示出来。</p>
 <h2 id="六会话与进程组" tabindex="-1">六、会话与进程组 <a class="header-anchor" href="#六会话与进程组"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1进程组" tabindex="-1">1、进程组 <a class="header-anchor" href="#1进程组"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>进程组是一组进程的集合。不会无缘无故把它们捆一起，捆起来是因为有共同点：同属一个 job，来自终端的信号要能送达这个组里的每一个成员。也可以用 <code>killpg</code> 向整个进程组发信号。任何进程都不是独立存在的，一定属于某个进程组。<code>fork()</code> 之后，子进程归入创建者所在的进程组；父进程可以在子进程 <code>exec()</code> 之前给子进程设定进程组。拿 shell 举例。shell 在进程组 A 里，用户敲了 <code>aaa</code>：</p>

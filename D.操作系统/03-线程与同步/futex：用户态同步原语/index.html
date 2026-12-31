@@ -495,7 +495,7 @@ futex 的做法：把上面两步并成一次系统调用，val 由内核复核
 </tr>
 <tr>
 <td><code>FUTEX_WAKE_OP</code></td>
-<td>原子改 uaddr2 的值并唤醒两边的 waiter，专为 glibc 的 <code>sem_post</code> 提速设计</td>
+<td>原子改 uaddr2 的值并唤醒两边的 waiter，为 glibc 的 <code>pthread_cond_signal</code> 提速而加（man 页列出的最典型用户）</td>
 </tr>
 </tbody>
 </table></div><p><code>FUTEX_WAKE</code> 里的 val 只有两种实际用法：1 表示只唤一个，<code>INT_MAX</code> 表示全唤。中间的数值没有特殊语义，只是上限。</p>
@@ -522,7 +522,7 @@ futex 的做法：把上面两步并成一次系统调用，val 由内核复核
 </tr>
 <tr>
 <td>timeout</td>
-<td>绝对超时时刻；NULL 表示无限等</td>
+<td>相对时长；NULL 表示无限等（要绝对时刻得换 <code>FUTEX_WAIT_BITSET</code>）</td>
 <td>未使用</td>
 </tr>
 <tr>
@@ -653,13 +653,11 @@ atomic_store(&amp;flag, <span class="hljs-number">1</span>);
 syscall(SYS_futex, &amp;flag, FUTEX_WAKE, <span class="hljs-number">1</span>, <span class="hljs-literal">NULL</span>, <span class="hljs-literal">NULL</span>, <span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
 <p><code>while</code> 那圈不能写成 <code>if</code>。被唤醒只代表「重新获得运行权」，不代表条件已成立：别人抢先改了回去、这是假唤醒、或者本来就超时了，三种情况都会让条件不成立。醒来重新验条件，是 futex 编程里关于正确性的底线。</p>
-<p>要超时就传绝对时刻：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timespec</span> <span class="hljs-title">ts</span>;</span>
-clock_gettime(CLOCK_MONOTONIC, &amp;ts);   <span class="hljs-comment">/* 默认基准是 monotonic */</span>
-ts.tv_sec += <span class="hljs-number">2</span>;
+<p>要超时就传相对时长——<code>FUTEX_WAIT</code> 的 timeout 语义是相对的，man 手册的 CAVEATS 一节写得明确，绝对时刻是 <code>FUTEX_WAIT_BITSET</code> 的语义：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timespec</span> <span class="hljs-title">ts</span> =</span> { .tv_sec = <span class="hljs-number">2</span>, .tv_nsec = <span class="hljs-number">0</span> };   <span class="hljs-comment">/* 睡 2 秒 */</span>
 syscall(SYS_futex, &amp;flag, FUTEX_WAIT, <span class="hljs-number">0</span>, &amp;ts, <span class="hljs-literal">NULL</span>, <span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
-<p>基准时钟跟着 <code>FUTEX_CLOCK_REALTIME</code> 走，不设置就吃 monotonic。写死 <code>CLOCK_REALTIME</code> 算超时却传不给内核，是这类代码常见的错误来源。</p>
+<p>超时基准跟着 <code>FUTEX_CLOCK_REALTIME</code> 走：不设置按 monotonic 算，置位按 realtime 算（注意 <code>FUTEX_CLOCK_REALTIME</code> 配 <code>FUTEX_WAIT</code> 是 4.5 起才支持的组合）。拿 <code>CLOCK_REALTIME</code> 算的时长喂给默认的 monotonic 路径，是这类代码常见的错误来源。</p>
 <h2 id="七竞争时的慢路径" tabindex="-1">七、竞争时的慢路径 <a class="header-anchor" href="#七竞争时的慢路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>慢路径只有一种进入方式：快路径 CAS 失败。失败之后发生什么，取决于持锁者是否还在跑。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>线程 A（持锁）                     线程 B（等锁）
@@ -880,7 +878,7 @@ syscall(SYS_futex, &amp;mutex, FUTEX_REQUEUE, <span class="hljs-number">0</span>
 <span class="hljs-keyword">if</span> (val &amp; SEM_NWAITERS_MASK)
     syscall(SYS_futex, &amp;sem-&gt;value, FUTEX_WAKE, <span class="hljs-number">1</span>, <span class="hljs-literal">NULL</span>, <span class="hljs-literal">NULL</span>, <span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
-<p><code>FUTEX_WAKE_OP</code> 是给这条路径再砍一刀的设计。它能在一次系统调用里原子地修改 uaddr2 指向的值并唤醒两个队列上的 waiter，避免 <code>sem_post</code> 里「改值 + 唤醒」拆成两次内核往返。</p>
+<p><code>FUTEX_WAKE_OP</code> 的真正主场在条件变量上：man 页列出的最典型用户就是 <code>pthread_cond_signal</code>。它能在一次系统调用里原子地修改 uaddr2 指向的值并唤醒两个队列上的 waiter，省掉「改值 + 唤醒」两次内核往返。</p>
 <p>三种原语放在一起对照：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1215,8 +1213,8 @@ C（低优先级）持锁
 </tr>
 <tr>
 <td>超时设了不生效，或提前超时</td>
-<td>超时传的是相对时长而非绝对时刻；基准时钟与 <code>FUTEX_CLOCK_REALTIME</code> 不一致</td>
-<td>用 <code>clock_gettime</code> 取当前时刻再加时长，保证基准一致</td>
+<td><code>FUTEX_WAIT</code> 要相对时长，<code>FUTEX_WAIT_BITSET</code> 才要绝对时刻；基准时钟还得跟 <code>FUTEX_CLOCK_REALTIME</code> 对上</td>
+<td>分清两个操作码，用同一种时钟算同一种超时</td>
 </tr>
 <tr>
 <td>系统调用次数远高于线程数</td>

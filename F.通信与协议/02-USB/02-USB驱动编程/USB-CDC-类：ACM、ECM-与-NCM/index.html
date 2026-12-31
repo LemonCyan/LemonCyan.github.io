@@ -304,7 +304,7 @@
 <p>这是第二个接口，纯数据。注意 <code>bInterfaceNumber</code> 是 1，<code>bInterfaceClass</code> 变成了 10。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Interface Descriptor:
   bLength                 9
-  bDescriptorType         5
+  bDescriptorType         4
   bInterfaceNumber        1
   bAlternateSetting       0
   bNumEndpoints           2
@@ -460,8 +460,8 @@
 </tr>
 <tr>
 <td>WDM</td>
-<td><code>0x09</code></td>
-<td>拨号终端设备</td>
+<td>非 CDC 子类，是独立的类驱动</td>
+<td>控制通道（挂在中断端点上）</td>
 <td><code>cdc-wdm</code></td>
 <td><code>/dev/cdc-wdm0</code>，给 4G 模块用</td>
 </tr>
@@ -473,7 +473,7 @@
 <td>少见的轻量设备</td>
 </tr>
 </tbody>
-</table></div><p>ACM 是最常见的一个。绝大多数单片机开发板、Arduino、ST-Link、J-Link、USB 转串口模块，插上来就是一个 <code>ttyACM</code> 设备。原因是实现简单：设备侧只要一对 Bulk 端点搬字节流，再加一个中断端点报线状态，就能用了。</p>
+</table></div><p>ACM 是最常见的一个。Arduino、STM32 的 VCP、ST-Link 带虚拟串口的型号，插上来就是一个 <code>ttyACM</code> 设备。注意别和 CH340、CP2102、FTDI 这类经典 USB 转串口芯片混了——它们走厂商私有类，出来的是 <code>ttyUSB0</code>，不属于 CDC。ACM 设备实现简单：一对 Bulk 端点搬字节流，再加一个中断端点报线状态，就能用了。</p>
 <p>ECM 是第二个。USB 转以太网芯片（RTL8152 那类）走的就是它。插上之后不需要额外驱动，多一块网卡，<code>ifconfig</code> 能看见。工程上管这叫「免驱网卡」。</p>
 <p>NCM 是 ECM 的进化版。它解决的问题是：ECM 一个 USB 传输只搬一个以太网帧，小包场景下 USB 开销大得离谱。NCM 把多个帧塞进一个 NTB 里一次搬完，传输次数降一个量级。4G/5G 模块、USB 3.0 网卡基本都用它。</p>
 <p>WDM 得单说一句，因为它和 4G 模块强绑定。<code>cdc-wdm</code> 不是网卡也不是串口，是一条「控制通道」，专门收发 QMI/MBIM 这类管理命令。数据还是走 NCM 或者 ECM，一块网卡一个 <code>/dev/cdc-wdm0</code>，两个配合用。</p>
@@ -499,7 +499,7 @@
 <p>一个典型场景是调试串口。板子上的 UART 通过 CDC-ACM 转到 USB，PC 上 <code>minicom -D /dev/ttyACM0</code> 直接用。速度快、不需要 USB 转串口芯片、还能顺便收 log。另一个场景是给没有串口的设备加一条带外通道：正常工作时跑业务，出错时通过同一根 USB 线上的 ACM 接口吐诊断信息，两个接口在同一个配置里，互不干扰。</p>
 <p><code>/dev/ttyACM0</code> 这个编号不是固定的。同时插两个 ACM 设备，谁先枚举谁拿 0。要稳定，用 <code>/dev/serial/by-id/</code> 下面的软链接，那里带序列号。</p>
 <h2 id="五acm-驱动的实现" tabindex="-1">五、ACM 驱动的实现 <a class="header-anchor" href="#五acm-驱动的实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>源码在 <code>drivers/usb/class/cdc-acm.c</code>。这个名字值得记，因为它是 CDC 里唯一一个不在 <code>drivers/net/usb/</code> 下的驱动——ACM 属于 TTY 子系统，跟网络没关系。</p>
+<p>源码在 <code>drivers/usb/class/cdc-acm.c</code>。这个名字值得记，因为它和 <code>cdc_ether</code>、<code>cdc_ncm</code> 住的 <code>drivers/net/usb/</code> 不是一层——ACM 属于 TTY 子系统，跟网络没关系。</p>
 <p>整体分两步走，这个顺序是理解 ACM 的钥匙。</p>
 <p><strong>第一步，<code>module_init</code> 注册 <code>tty_driver</code>。</strong> 此时驱动已经挂进 TTY 子系统，但对用户空间毫无意义。为什么？因为还没有对应的 <code>tty_device</code>。<code>tty_driver</code> 是「一类设备」的模板，<code>tty_device</code> 是「一个具体设备」的实例。没有实例，就不会创建设备节点。</p>
 <p><strong>第二步，<code>usb_driver</code> 的 probe 里注册 <code>tty_device</code>。</strong> 设备插上，USB 核心匹配到 <code>cdc_acm</code> 的 <code>usb_driver</code>，调 probe。probe 走完，才调：</p>
@@ -545,7 +545,7 @@
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tty_flip_buffer_push(&amp;acm-&gt;port);
 </code></pre></div></code></pre>
 <p>数据先进 flip buffer，<code>read()</code> 再从 flip buffer 取。中间这层缓冲是 TTY 子系统的常规做法，不是 ACM 特有。</p>
-<p>写路径短得多。<code>tty_write</code> 进来，<code>cdc_acm</code> 分配 URB、填数据、<code>usb_submit_urb</code>，完成回调里释放。没有队列，没有聚合，一次 <code>write</code> 对一次传输。</p>
+<p>写路径短得多。<code>tty_write</code> 进来，<code>cdc_acm</code> 把数据放进写缓冲（驱动里有固定数量的 wb），组 URB、<code>usb_submit_urb</code>，完成回调里释放缓冲。不做聚合，一次 <code>write</code> 对应一次传输。</p>
 <p>然后是一组 <code>tty_operations</code>，逐个说清它们各自对应哪条 CDC 类请求。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -783,7 +783,7 @@ datapayload
 <p><code>USB_CDC_NOTIFY_SPEED_CHANGE</code>：简单地打印一句 log 而已。规范里这个通知本来是上报上下行速率的，Linux 侧没拿它做实际的事。</p>
 <p><strong>最后注册 <code>net_device</code></strong>，走 <code>register_netdev</code> 和 <code>netif_device_attach</code>。到这一步，<code>ip link</code> 就能看到这块网卡了。</p>
 <p>几个辅助函数也顺手说一下。</p>
-<p><code>cdc_ncm_check_connect</code> 在 <code>ifconfig</code> 到 <code>net_device</code> 的 open 函数时被调用，判断 <code>ctx</code> 是否为空。为什么？因为设备 disconnect 的时候，<code>ctx</code> 会被设成 NULL。不检查就解引用，直接 oops。</p>
+<p><code>cdc_ncm_check_connect</code> 在 <code>net_device</code> 的 open 时被调用，检查设备当前是否处于连接状态，返回值交给 <code>usbnet</code> 处理。</p>
 <p><code>cdc_ncm_manage_power</code> 用来开/关 remote wakeup。链路空闲时让设备进低功耗，有包来的时候设备自己唤醒主机。</p>
 <p>接收流程是一条完整链路，从 <code>rx_submit</code> 到 <code>netif_rx</code>。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>rx_submit
@@ -822,8 +822,8 @@ rx_process
 <p><strong>起点是 <code>net_device</code> 的 <code>ndo_start_xmit</code>。</strong> 网络栈要发一个 skb，调它。</p>
 <p><strong>第一步，调 <code>cdc_ncm</code> 的 <code>tx_fixup</code>。</strong> <code>cdc_ncm_tx_fixup</code> 里调 <code>cdc_ncm_fill_tx_frame</code>，把上层传下来的 skb 转成 NTB。上层的 skb 只有一帧，这里要判断是攒着还是立刻发——攒的话把帧追加到已有的 NTB 后面，等条件满足一次发出去。这就是聚合发生的地方。</p>
 <p><strong>第二步，创建 URB，在 <code>skb-&gt;cb</code> 里创建 <code>skb_data</code>。</strong> <code>skb-&gt;cb</code> 是 skb 的私有控制区，<code>usbnet</code> 拿它挂自己的收发元数据。然后处理 ZLP——有些设备要求发送一个 zero packet 作为结束请求，特别当 NTB 长度正好是端点的整数倍时，必须补一个空包，否则设备不知道该结束了。</p>
-<p><strong>第三步，提交 URB。</strong> 成功返回后把对应的 skb 加到 <code>txq</code>。如果 <code>txq</code> 里的 skb 数量超过 <code>maxSegmentSize</code>，调 <code>netif_stop_queue</code> 告诉上层别再发了，快爆了。</p>
-<p><strong>恢复靠 <code>tx_complete</code>。</strong> URB 完成回调里最后调 <code>usbnet_bh</code>，<code>usbnet_bh</code> 判断出 <code>txq</code> 里的 skb 少于 <code>maxSegmentSize</code> 后，调 <code>netif_wake_queue</code> 恢复上层的数据传送。</p>
+<p><strong>第三步，提交 URB。</strong> 成功返回后把对应的 skb 加到 <code>txq</code>。如果 <code>txq</code> 里积压的 skb 数超过 <code>usbnet</code> 的队列上限，调 <code>netif_stop_queue</code> 告诉上层别再发了，快爆了。</p>
+<p><strong>恢复靠 <code>tx_complete</code>。</strong> URB 完成回调里最后调 <code>usbnet_bh</code>，<code>usbnet_bh</code> 判断出 <code>txq</code> 里积压的 skb 低于队列上限后，调 <code>netif_wake_queue</code> 恢复上层的数据传送。</p>
 <p>这一停一启就是 <code>usbnet</code> 的流控，跟 ACM 的 throttle/unthrottle 是同一个思路——底下处理不过来就踩刹车，缓过来就松开。区别在 ACM 踩在 TTY 的 flip buffer 上，网卡踩在 usbnet 的 txq 上。</p>
 <h2 id="九ncm-与-ecm-的差别" tabindex="-1">九、NCM 与 ECM 的差别 <a class="header-anchor" href="#九ncm-与-ecm-的差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个子类都是「USB 网卡」，表面上用起来一模一样：插上多一块网卡，<code>ifconfig</code> 能看见，能配 IP。底下差得远。</p>
@@ -1211,7 +1211,7 @@ ioctl(fd, TIOCMSET, &amp;status);
 </code></pre></div></code></pre>
 <p>ping 不通先看 ARP：<code>ip neigh show dev usb0</code>。没有 ARP 表项，说明链路层就没通。</p>
 <p><strong>现象：MAC 地址每次插都不一样。</strong></p>
-<p>设备的 <code>iMACAddress</code> 字符串没写或者写成了全零。内核检测到无效 MAC 会随机生成一个。修法有两个：设备侧把 MAC 烧进描述符；或者 udev 规则里固定。</p>
+<p>设备的 <code>iMACAddress</code> 字符串没写或者写成了全零。内核检测到无效 MAC 会随机生成一个。修法有两个：设备侧把 MAC 烧进描述符；或者按 USB 端口路径（<code>ID_PATH</code>）固定接口名。上面那种按 <code>ATTR{address}</code> 匹配的规则只对 MAC 稳定的设备有用，MAC 随机生成时匹配不到。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">#/etc/udev/rules.d/70-usbnet-mac.rules</span>
 ACTION==<span class="hljs-string">&quot;add&quot;</span>, SUBSYSTEM==<span class="hljs-string">&quot;net&quot;</span>, ATTRS{idVendor}==<span class="hljs-string">&quot;0bda&quot;</span>, ATTRS{idProduct}==<span class="hljs-string">&quot;8152&quot;</span>, \
   ATTR{address}==<span class="hljs-string">&quot;00:e0:4c:36:00:4f&quot;</span>

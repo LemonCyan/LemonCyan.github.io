@@ -275,7 +275,7 @@
 <td>无变化</td>
 </tr>
 </tbody>
-</table></div><p><code>probe</code> 的返回值语义必须清楚：返回 0 表示接管这个接口，返回负值表示放弃，内核不会再拿别的驱动来试。素材那个 <code>void usb_mouse_probe()</code> 把返回值丢了，导致 <code>-ENOENT</code> 的失败反而打印成 <code>probe of 1-1:1.0 failed with error 53</code>，这是第十七章要重点讲的坑。</p>
+</table></div><p><code>probe</code> 的返回值语义必须清楚：返回 0 表示接管这个接口，返回负值表示放弃，内核不会再拿别的驱动来试。素材那个 <code>void usb_mouse_probe()</code> 把返回值丢了，失败时打印成 <code>probe of 1-1:1.0 failed with error 53</code>（53 是 <code>EBADR</code>，<code>-ENOENT</code> 是 2），这是第十七章要重点讲的坑。</p>
 <p>四个驱动在 <code>probe</code> 里的动作，顺序几乎一致：</p>
 <ol>
 <li><code>interface_to_usbdev(intf)</code> 拿 <code>usb_device</code>，<code>intf-&gt;cur_altsetting</code> 拿当前激活的 altsetting；</li>
@@ -294,7 +294,7 @@
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> USB_INTERFACE_PROTOCOL_KEYBOARD 1</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> USB_INTERFACE_PROTOCOL_MOUSE    2</span>
 </code></pre></div></code></pre>
-<p>这三行在 <code>include/uapi/linux/hid.h</code>。<code>USB_INTERFACE_CLASS_HID</code> 的值是 <code>0x03</code>。</p>
+<p>这三行在 <code>include/linux/hid.h</code>。<code>USB_INTERFACE_CLASS_HID</code> 的值是 <code>0x03</code>。</p>
 <p>「Boot」是什么概念？HID 规范除了完整的报告描述符（可以描述任意布局），还给键盘和鼠标额外规定了固定布局，叫 Boot Protocol。BIOS、bootloader 没能力解析报告描述符，就走 Boot Protocol 按固定格式读。内核里 <code>drivers/hid/usbhid/usbmouse.c</code> 和 <code>usbkbd.c</code> 就是照 Boot Protocol 写的，本篇示例驱动也照这个来。</p>
 <p>三个 <code>id_table</code> 长一个样子，只有协议字段不同：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">usb_device_id</span> <span class="hljs-title">usb_mouse_id_table</span>[] =</span> {
@@ -359,7 +359,7 @@ MODULE_DEVICE_TABLE (usb, usb_mouse_id_table);
 <td><code>struct usb_kbd</code></td>
 </tr>
 </tbody>
-</table></div><p>鼠标缓冲区申请的是 8 字节（<code>usb_alloc_coherent(dev, 8, ...)</code>），解析只用前 4 字节。这是 <code>usbmouse.c</code> 的历史写法，真正决定每次收多少的是 <code>usb_fill_int_urb()</code> 的 <code>buffer_length</code>，传的是端点最大包长 <code>maxp</code>。</p>
+</table></div><p>鼠标缓冲区申请的是 8 字节（<code>usb_alloc_coherent(dev, 8, ...)</code>），解析只用前 4 字节。这是 <code>usbmouse.c</code> 的历史写法，真正决定每次收多少的是 <code>usb_fill_int_urb()</code> 的 <code>buffer_length</code>，5.2.8 的 <code>usbmouse.c</code> 里传的是 <code>(maxp &gt; 8 ? 8 : maxp)</code>，最多 8 字节。</p>
 <p>两个私有结构对照着看最省事：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -529,7 +529,7 @@ MODULE_DEVICE_TABLE (usb, usb_mouse_id_table);
 <tr>
 <td><code>buffer_length</code></td>
 <td>缓冲区长度</td>
-<td>鼠标驱动传端点最大包长 <code>maxp</code></td>
+<td>鼠标驱动传 <code>(maxp &gt; 8 ? 8 : maxp)</code></td>
 </tr>
 <tr>
 <td><code>complete_fn</code></td>
@@ -592,7 +592,7 @@ MODULE_DEVICE_TABLE (usb, usb_mouse_id_table);
 <p>私有结构和缓冲区：<code>kzalloc(sizeof(struct usb_mouse), GFP_KERNEL)</code> 拿私有结构，<code>input_allocate_device()</code> 拿 <code>input_dev</code>，<code>usb_alloc_coherent(dev, 8, GFP_ATOMIC, &amp;mouse-&gt;data_dma)</code> 拿 DMA 缓冲，<code>usb_alloc_urb(0, GFP_KERNEL)</code> 拿 URB，任一步失败就 <code>goto</code> 对应标签。</p>
 <p><code>usb_alloc_coherent()</code> 用 <code>GFP_ATOMIC</code> 是素材原样写法，理由是这块缓冲会被周期性写入，驱动不想在分配上睡眠。<code>probe</code> 上下文其实可以用 <code>GFP_KERNEL</code>。</p>
 <p>设备名三段拼接：先 <code>strlcpy</code> 抄 <code>manufacturer</code>，再 <code>strlcat</code> 补 <code>product</code>，两个都没有时 <code>snprintf</code> 兜底成 <code>USB HIDBP Mouse %04x:%04x</code>；<code>usb_make_path()</code> 生成 <code>phys</code> 后补 <code>&quot;/input0&quot;</code>。</p>
-<p>版本注意：<code>strlcpy</code>/<code>strlcat</code> 从 5.8 起被 <code>strscpy</code>/<code>strscpy_pad</code> 取代，6.x 树里已经删掉。素材内核 5.2.8 用着没问题，往新内核移植要一起换。</p>
+<p>版本注意：<code>strlcpy</code>/<code>strlcat</code> 在 6.8 中被内核删掉，新代码用 <code>strscpy</code>/<code>strscpy_pad</code>。素材内核 5.2.8 用着没问题，往新内核移植要一起换。</p>
 <p>往 <code>input_dev</code> 上挂属性：<code>name</code>/<code>phys</code> 指到私有结构的同名缓冲，<code>usb_to_input_id(dev, &amp;input_dev-&gt;id)</code> 填 <code>input_id</code>，<code>input_dev-&gt;dev.parent = &amp;intf-&gt;dev</code> 接上 sysfs 拓扑，再对 <code>BTN_LEFT</code>/<code>BTN_RIGHT</code>/<code>BTN_MIDDLE</code>/<code>BTN_SIDE</code>/<code>BTN_EXTRA</code> 和 <code>REL_X</code>/<code>REL_Y</code>/<code>REL_WHEEL</code> 逐个 <code>input_set_capability()</code>，最后 <code>input_set_drvdata()</code> 把私有结构挂回去、设 <code>open</code>/<code>close</code> 回调。</p>
 <p><code>input_set_capability()</code> 干两件事：把事件类型位记进 <code>evbit</code>，把事件码位记进对应的 <code>keybit</code>/<code>relbit</code>。素材里那两行 <code>set_bit(EV_KEY, ...)</code>、<code>set_bit(EV_REL, ...)</code> 是冗余的（<code>input_set_capability()</code> 自己会设），没坏处。</p>
 <p><code>open</code>/<code>close</code> 是 input 的电源开关语义：用户态一 <code>open(&quot;/dev/input/eventX&quot;)</code>，URB 才开始流动；最后一个 fd 关掉，URB 就停。设备空闲时不占总线带宽。</p>
@@ -676,9 +676,9 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <p>内存申请拆成一对函数 <code>usb_kbd_alloc_mem()</code> / <code>usb_kbd_free_mem()</code>，前者逐项申请 URB、<code>new</code> 缓冲、<code>cr</code>、<code>leds</code> 缓冲，后者按同样顺序释放。</p>
 <p><code>usb_kbd_alloc_mem()</code> 中途失败直接 <code>return -1</code>，前面申请到的 URB 和缓冲区就漏了。素材代码就这么写，我不改逻辑，第十七章列为待修泄漏点。正确做法是每个失败分支 <code>goto</code> 到对应回收标签。</p>
 <p><code>probe</code> 主体和鼠标一样，差异在事件类型和 <code>input_set_capability()</code>：先 <code>set_bit()</code> 打开 <code>EV_KEY</code>/<code>EV_LED</code>/<code>EV_REP</code>，再 <code>for (i = 0; i &lt; 255; i++) input_set_capability(input_dev, EV_KEY, usb_kbd_keycode[i])</code>，然后 <code>clear_bit(KEY_RESERVED, input_dev-&gt;keybit)</code>，最后给 <code>LED_NUML</code>/<code>LED_CAPSL</code>/<code>LED_SCROLLL</code>/<code>LED_COMPOSE</code>/<code>LED_KANA</code> 五个码设 <code>EV_LED</code>。</p>
-<p><code>EV_REP</code> 是自动重复（长按出字符），交给 input 子系统做，驱动不用管。<code>clear_bit(KEY_RESERVED, input_dev-&gt;keybit)</code> 是必要的：码表里大量项是 0，不清掉的话 <code>input_set_capability()</code> 会把 <code>KEY_RESERVED</code> 也标记成可上报，用户态会看到一个不存在的键。<code>for (i = 0; i &lt; 255; i++)</code> 边界少了 <code>[255]</code>，这一项在表里是 <code>140</code>（<code>KEY_MENU</code>），属于素材的 off-by-one，记在勘误里。</p>
+<p><code>EV_REP</code> 是自动重复（长按出字符），交给 input 子系统做，驱动不用管。<code>clear_bit(KEY_RESERVED, input_dev-&gt;keybit)</code> 是必要的：码表里大量项是 0，不清掉的话 <code>input_set_capability()</code> 会把 <code>KEY_RESERVED</code> 也标记成可上报，用户态会看到一个不存在的键。<code>for (i = 0; i &lt; 255; i++)</code> 只扫到下标 254。按 5.2.8 源码，<code>usb_kbd_keycode[255]</code> 是 0，<code>140</code> 在 <code>[251]</code>，是 <code>KEY_CALC</code>（<code>KEY_MENU</code> 是 139）；这处 off-by-one 实际没漏掉键。</p>
 <p><code>EV_LED</code> 的 5 个码要和发 LED 时的位运算顺序严格对上，对不上就会「按大写锁定，键盘灯乱闪」。</p>
-<p>中断 URB 填充与鼠标同构：<code>usb_fill_int_urb()</code> 传 <code>kbd-&gt;irq</code>、<code>kbd-&gt;usbdev</code>、<code>pipe</code>、<code>kbd-&gt;new</code>、<code>maxp</code>、<code>usb_kbd_irq</code>、<code>kbd</code>、<code>endpoint-&gt;bInterval</code>，再挂 <code>transfer_dma</code> 与 <code>URB_NO_TRANSFER_DMA_MAP</code>。</p>
+<p>中断 URB 填充与鼠标同构：<code>usb_fill_int_urb()</code> 传 <code>kbd-&gt;irq</code>、<code>kbd-&gt;usbdev</code>、<code>pipe</code>、<code>kbd-&gt;new</code>、<code>(maxp &gt; 8 ? 8 : maxp)</code>、<code>usb_kbd_irq</code>、<code>kbd</code>、<code>endpoint-&gt;bInterval</code>，再挂 <code>transfer_dma</code> 与 <code>URB_NO_TRANSFER_DMA_MAP</code>。</p>
 <p>解析函数是键盘最关键的一段，两个循环各管一摊：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">for</span>( i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">8</span>; i++)   <span class="hljs-comment">/* 处理特定功能键 */</span>
 {
@@ -928,7 +928,7 @@ kbd-&gt;led-&gt;transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>input_set_abs_params(input_dev, ABS_MT_POSITION_X, <span class="hljs-number">0</span>, <span class="hljs-number">4095</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);
 input_set_abs_params(input_dev, ABS_MT_POSITION_Y, <span class="hljs-number">0</span>, <span class="hljs-number">4095</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
-<p>五个参数：<code>dev</code>、事件码、最小值、最大值、<code>fuzz</code>（噪声容差，小于该差值的抖动被丢弃）、<code>flat</code>（平底容差，中心附近视为同一位置）。后两个参数鼠标、触摸屏一般填 0。<code>absmax</code> 必须和屏幕实际分辨率对应，填错了光标位置就差一个系数。</p>
+<p>六个参数：<code>dev</code>、事件码、最小值、最大值、<code>fuzz</code>（噪声容差，小于该差值的抖动被丢弃）、<code>flat</code>（平底容差，中心附近视为同一位置）。后两个参数鼠标、触摸屏一般填 0。<code>absmax</code> 必须和屏幕实际分辨率对应，填错了光标位置就差一个系数。</p>
 <p><code>input_set_capability()</code> 与直接 <code>set_bit()</code> 的区别：<code>input_set_capability(dev, EV_KEY, BTN_LEFT)</code> 等价于 <code>set_bit(EV_KEY, dev-&gt;evbit)</code> 加 <code>set_bit(BTN_LEFT, dev-&gt;keybit)</code>，但它内部还处理了 <code>EV_SW</code>、<code>EV_LED</code>、<code>EV_SND</code>、<code>EV_REP</code> 对应的 <code>swbit</code>/<code>ledbit</code>/<code>sndbit</code>/<code>rep</code>，比手写 <code>set_bit()</code> 安全。所以用 <code>input_set_capability()</code> 设能力，别手动往错误的位图上 <code>set_bit</code>。</p>
 <p><code>open</code>/<code>close</code> 的触发时机：用户态第一次 <code>open(&quot;/dev/input/eventN&quot;)</code> 调 <code>open</code>，最后一个 fd 关掉调 <code>close</code>。含义是：</p>
 <ul>
@@ -1117,7 +1117,7 @@ Makefile  uvc_debugfs.c  uvc_entity.c  uvc_metadata.c  uvc_status.c  uvc_video.c
 <td>防拷贝标记</td>
 </tr>
 </tbody>
-</table></div><p>格式描述符（Format Descriptor）按 <code>bDescriptorSubtype</code> 分几种：未压缩帧 <code>0x04</code>、帧基压缩 <code>0x06</code>、流基压缩 <code>0x07</code>。未压缩里最常见的 GUID：</p>
+</table></div><p>格式描述符（Format Descriptor）按 <code>bDescriptorSubtype</code> 分几种：未压缩 <code>0x04</code>、MJPEG <code>0x06</code>、帧基 <code>0x10</code>、流基 <code>0x12</code>。未压缩里最常见的 GUID：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>格式</th>
@@ -1147,7 +1147,7 @@ Makefile  uvc_debugfs.c  uvc_entity.c  uvc_metadata.c  uvc_status.c  uvc_video.c
 <td><code>V4L2_PIX_FMT_H264</code></td>
 </tr>
 </tbody>
-</table></div><p>GUID 在描述符里是「GUID 小端」，四个字符按 ASCII 顺序倒着排；上表已按描述符里的字节序写，别按字符串 YUY2 直接比对。</p>
+</table></div><p>GUID 在描述符里是 16 字节，前 4 个字节就是四字符码的 ASCII 字节，不是倒序；上表已按描述符里的字节序写（MJPEG 的四字符码实际是 <code>MJPG</code>）。</p>
 <p>帧描述符（Frame Descriptor）给的是每一档参数：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1344,6 +1344,7 @@ Makefile  uvc_debugfs.c  uvc_entity.c  uvc_metadata.c  uvc_status.c  uvc_video.c
 
         <span class="hljs-keyword">if</span> (uvc_scan_device(dev) &lt; <span class="hljs-number">0</span>)
                 <span class="hljs-keyword">goto</span> error;
+        <span class="hljs-keyword">if</span> (uvc_register_chains(dev) &lt; <span class="hljs-number">0</span>)
                 <span class="hljs-keyword">goto</span> error;
 
         usb_set_intfdata(intf, dev);
@@ -1368,7 +1369,7 @@ error:
 <li><code>usb_get_dev()</code> / <code>usb_get_intf()</code> 是加引用计数，不是裸赋值。<code>uvc_delete</code> 里会对应 <code>usb_put_dev()</code> / <code>usb_put_intf()</code>。漏了这一步，热插拔时 <code>usb_device</code> 就悬空。</li>
 <li>失败路径统一 <code>goto error</code>，落到 <code>uvc_unregister_video()</code> + <code>kref_put()</code>。<code>uvc_device</code> 内部有 <code>kref</code>，即使某个使用者还没放，<code>uvc_delete</code> 也是延迟执行，不会 UAF。</li>
 <li><code>uvc_parse_control()</code> 是最容易失败的调用。描述符树残缺、长度字段不对、<code>bNumFormats</code> 与实际不符，都在这里打回。调试先看 <code>Unable to parse UVC descriptors</code>。</li>
-<li><code>usb_enable_autosuspend()</code> 放在最后，因为描述符解析期间需要设备全功率响应控制请求，过早挂起会让 <code>GET_*</code> 请求超时。</li>
+<li><code>usb_enable_autosuspend()</code> 放在最后一步，因为描述符解析期间需要设备全功率响应控制请求，过早挂起会让 <code>GET_*</code> 请求超时。</li>
 <li><code>uvc_status_init()</code> 失败不算致命，只打一行日志继续。状态端点上报设备事件，没有它也能出图。</li>
 <li><code>#ifdef CONFIG_MEDIA_CONTROLLER</code> 包着的那段（<code>media_device_init()</code>、<code>dev-&gt;vdev.mdev = &amp;dev-&gt;mdev</code>、<code>media_device_register()</code>）只在打开 Media Controller 时存在。</li>
 </ul>
@@ -1767,7 +1768,7 @@ input_sync(dev);
 </tr>
 </tbody>
 </table></div><p>关键观察：这颗触摸屏<strong>没有专门的触摸驱动</strong>，是内核自带的 <code>hid-generic</code> 接管的。日志里 <code>hid-generic 0003:222A:0001.0001</code> 就说明是通用 HID 驱动在跑。触摸能正常工作，因为 HID 报告描述符里已经声明了 <code>ABS_MT_*</code> 这类多触点用法，<code>hid-multitouch</code> 或 <code>hid-generic</code> 直接按描述符解出来转给 input 子系统。</p>
-<p>日志开头还有一行值得注意：</p>
+<p>日志开头还有一行：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>[    2.377212] usbcore: registered new interface driver usbtouchscreen
 </code></pre></div></code></pre>
 <p><code>usbtouchscreen</code> 是给<strong>电阻式 USB 触摸屏</strong>用的驱动（依靠厂商私有协议），和这颗电容式 HID 触摸屏不是一回事。它注册了但没接管这颗设备——接管的是 <code>hid-generic</code>。</p>
@@ -2243,7 +2244,7 @@ host
 </tr>
 </tbody>
 </table></div><p>几条通用教训收尾：</p>
-<p><strong><code>probe</code> 的返回值一定要往回传。</strong> 第 1 条那个坑在素材的鼠标驱动里实打实发生了——<code>probe</code> 写成了 <code>void</code>，<code>probe</code> 里那些 <code>return -ENODEV</code> 全部变成「提前返回 0」，于是内核认为驱动接管成功，而实际上什么都没准备好。日志里那句 <code>probe of 1-1:1.0 failed with error 53</code> 是内核看到 <code>probe</code> 返回 <code>-ENOENT</code>（53）之后的抱怨，两件事对上了才知道问题在哪。</p>
+<p><strong><code>probe</code> 的返回值一定要往回传。</strong> 第 1 条那个坑在素材的鼠标驱动里实打实发生了——<code>probe</code> 写成了 <code>void</code>，<code>probe</code> 里那些 <code>return -ENODEV</code> 全部变成「提前返回 0」，于是内核认为驱动接管成功，而实际上什么都没准备好。日志里那句 <code>probe of 1-1:1.0 failed with error 53</code> 是内核看到 <code>probe</code> 返回错误码 53（<code>EBADR</code>）之后的抱怨，两件事对上了才知道问题在哪。</p>
 <p><strong><code>usb_kill_urb()</code> 和 <code>usb_unlink_urb()</code> 不是一回事。</strong> <code>unlink</code> 是异步的，发完立刻返回，完成函数还在跑；<code>kill</code> 是同步的，一直等到完成函数返回。<code>disconnect</code> 和 <code>close</code> 里必须用 <code>kill</code>。</p>
 <p><strong>缓冲区声明类型要跟着数据语义走。</strong> 有符号位移用 <code>s8</code>，无符号位图用 <code>u8</code>，别一律 <code>char</code>。ARM 上 <code>char</code> 默认无符号，x86 上有符号，同一个驱动在两种架构上行为不同。</p>
 <p><strong><code>input_sync()</code> 的次数要数清。</strong> 一帧一次。漏了用户态收不到；多了会拆成半截帧，鼠标一卡一卡。</p>

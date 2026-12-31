@@ -778,7 +778,7 @@ $ <span class="hljs-built_in">echo</span> $?
 ./crash_log(main+0x2a) [0x5612a1b2c24a]
 /lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0xf3) [0x7f4a2c1a40b3]
 </code></pre></div></code></pre>
-<p>三个关键点缺一不可：<code>-rdynamic</code> 必须加，否则只能打印 <code>(+0x1369)</code> 而没有 <code>main</code> 这样的名字；<code>SA_SIGINFO</code> 必须加，否则拿不到 <code>si-&gt;si_addr</code>，也就看不到那个 <code>0x160</code>；handler 里只能用异步信号安全的函数，<code>printf</code>、<code>malloc</code>、<code>free</code> 都不能碰，因为崩溃时它们内部正持有锁，<code>snprintf</code>、<code>write</code>、<code>backtrace_symbols_fd</code> 可以。</p>
+<p>三个关键点缺一不可：<code>-rdynamic</code> 必须加，否则只能打印 <code>(+0x1369)</code> 而没有 <code>main</code> 这样的名字；<code>SA_SIGINFO</code> 必须加，否则拿不到 <code>si-&gt;si_addr</code>，也就看不到那个 <code>0x160</code>；handler 里只能用异步信号安全的函数，<code>printf</code>、<code>malloc</code>、<code>free</code> 都不能碰，因为崩溃时它们内部正持有锁，<code>write</code>、<code>backtrace_symbols_fd</code> 可以。<code>snprintf</code> 严格说不在 POSIX 的异步信号安全清单里（glibc 下多半能用，但不保证），更保守的做法是手拼字符串再 <code>write</code>。</p>
 <p><code>si-&gt;si_addr</code> 就是内核写进 <code>CR2</code> 的地址，等于把 GDB 里 <code>p $_siginfo._sifields._sigfault.si_addr</code> 的结果提前拿到了。还有一件事必须记住：<strong>装了 handler 就不会有 core 文件</strong>，内核决定要不要转储时会检查信号处置是不是 <code>SIG_DFL</code>（第十章会看到这段判断）。所以 handler 的最后一步必须是 <code>signal(sig, SIG_DFL); raise(sig);</code>，把自己摘出去让内核接手。忘了这一步，日志有了，core 没了。</p>
 <h2 id="七core-dump-是什么" tabindex="-1">七、core dump 是什么 <a class="header-anchor" href="#七core-dump-是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>进程被致命信号打死的时候，内核可以把它此刻的整个地址空间抓一份下来存成文件，这就是 core dump。它不是文本日志，是 ELF 格式的二进制。</p>
@@ -802,8 +802,8 @@ core-segfault_demo-28564-1689587421: ELF 64-bit LSB core file, x86-64, version 1
 </tr>
 <tr>
 <td style="text-align:left">私有文件映射（<code>MAP_PRIVATE</code>）</td>
-<td style="text-align:left">在</td>
-<td style="text-align:left">已修改的页会写进去</td>
+<td style="text-align:left">默认不在（<code>coredump_filter</code> bit 2 未置）</td>
+<td style="text-align:left">内核只记映射关系，页从原文件回读；要抓就设 bit 2</td>
 </tr>
 <tr>
 <td style="text-align:left">共享文件映射（<code>MAP_SHARED</code>）</td>
@@ -837,7 +837,7 @@ core-segfault_demo-28564-1689587421: ELF 64-bit LSB core file, x86-64, version 1
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ <span class="hljs-built_in">cat</span> /proc/self/coredump_filter
 00000033
 </code></pre></div></code></pre>
-<p>这个位图每一位对应一类内存页，<code>0x33</code> 是默认值：抓匿名私有页、匿名共享页、ELF 头、私有文件映射。只要栈和堆可以改 <code>0x23</code>，跳过巨大的匿名映射还能再小一圈。把 core 从 GB 级压到 MB 级，这一招最省事。</p>
+<p>这个位图每一位对应一类内存页：bit0 匿名私有、bit1 匿名共享、bit2 文件私有、bit3 文件共享、bit4 ELF 头、bit5 私有 huge pages（再往后是共享 huge pages、DAX）。<code>0x33</code> = bit0+bit1+bit4+bit5 是默认值：抓匿名私有页、匿名共享页、ELF 头、私有 huge pages，<strong>文件私有映射（bit2）默认不抓</strong>。只要栈和堆就够诊断的话，去掉 ELF 头可改 <code>0x23</code>（bit0+bit1+bit5），把 core 从 GB 级压到 MB 级最省事。</p>
 <h2 id="八开启-core-dump" tabindex="-1">八、开启 core dump <a class="header-anchor" href="#八开启-core-dump"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>「为什么没有 core 文件」九成的答案都在这一章。内核写不写 core，先看进程的 <code>RLIMIT_CORE</code>——这个值是 0 的时候 <code>do_coredump</code> 直接返回，一个字节都不写。而主流发行版出于磁盘空间的考虑默认就设成 0。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ <span class="hljs-built_in">ulimit</span> -c

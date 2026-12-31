@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一suspend-要解决什么睡下去之后谁负责叫醒" tabindex="-1">一、Suspend 要解决什么：睡下去之后谁负责叫醒 <a class="header-anchor" href="#一suspend-要解决什么睡下去之后谁负责叫醒"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>Suspend 的语义是「把整台机器塞进一个能恢复的低功耗状态，等一个事件把它拽回来」。它和 idle 的区别只有一条：CPU 停了，上下文还在。所以它从来不是单一动作，而是一串有顺序的让步——进程先停、设备先睡、中断先关，最后才是 CPU 断电。任何一步乱了顺序，恢复时就是死机或者数据损坏。</p>
+<p>Suspend 的语义是「把整台机器塞进一个能恢复的低功耗状态，等一个事件把它拽回来」。它和 idle 的区别只有一条：CPU 停了，上下文还在。所以它是一串有顺序的让步：进程先停、设备先睡、中断先关，最后才是 CPU 断电。任何一步乱了顺序，恢复时就是死机或者数据损坏。</p>
 <p>睡下去之后谁负责叫醒，是第二个问题，也是整个电源管理里最难的部分。按键、充电器插入、RTC 闹钟、网络包，产生的时间点不受控。它们会落在你正在冻结进程的那一毫秒里，也会落在你刚写完 <code>wakeup_count</code> 还没关中断的那一毫秒里。</p>
 <p>幼稚的实现会在那种时刻直接睡过去，然后事件已经处理了一半、用户态还没跑完、系统却睡了。醒来后事件丢失，用户看到一个没反应的机器。</p>
 <p>wakeup events framework 就是来处理这件事的。它给每个能唤醒系统的设备挂一个 <code>wakeup_source</code>，用两个计数器（已登记事件数、处理中事件数）描述「现在有没有事情在做」，然后在 suspend 路径的关键节点上反复检查：还在处理中就中止挂起。<code>wakeup_count</code> 在此基础上再加一层，解决用户态与内核之间的竞态。</p>
@@ -292,7 +292,7 @@ power_attr(state);
 </code></pre></div></code></pre>
 <p>内核注释给 freeze 的定义最准：<code>PM_SUSPEND_FREEZE equals frozen processes + suspended devices + idle processors</code>。</p>
 <blockquote>
-<p>版本变化：4.x 起 <code>suspend.c</code> 重构，<code>PM_SUSPEND_FREEZE</code> 与 <code>freeze_enter()</code> 从这条路径上消失，freeze 退回 freezer 子系统的语义（写 <code>freeze</code> 仍可用，路径不同）。具体版本点未验证。</p>
+<p>版本变化：5.x 里 <code>PM_SUSPEND_FREEZE</code> 已改名 <code>PM_SUSPEND_TO_IDLE</code>（写 <code>freeze</code> 仍落到它），<code>freeze_enter()</code> 换成 <code>s2idle_loop()</code>/<code>s2idle_enter()</code>，实现走 cpuidle；<code>valid_state()</code> 不再给 freeze 特判，改由 <code>sleep_state_supported()</code> 放行。语义没变，仍是「冻结进程 + 设备 suspend + CPU 进 idle」。下文按 3.x 的代码讲。</p>
 </blockquote>
 <h2 id="三pm_suspend-的完整入口" tabindex="-1">三、pm_suspend 的完整入口 <a class="header-anchor" href="#三pm_suspend-的完整入口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>pm_suspend()</code> 在 <code>kernel/power/suspend.c</code>，薄得像包装：</p>
@@ -354,7 +354,7 @@ power_attr(state);
         <span class="hljs-keyword">return</span> error;
 }
 </code></pre></div></code></pre>
-<p>逐条：<code>valid_state()</code> 平台不认就 <code>-ENODEV</code>；<code>mutex_trylock(&amp;pm_mutex)</code> 是 <strong>trylock 不是 lock</strong>，第二个挂起请求立刻 <code>-EBUSY</code>，不排队——它一阻塞就带着活任务进冻结流程，局面更糟；<code>freeze_begin()</code> 只对 freeze 做；<code>sys_sync()</code> 刷脏页，用户态看到卡在 <code>PM: Syncing filesystems ...</code> 就是卡 IO；<code>suspend_prepare()</code> 失败去 <code>Unlock</code>，收尾由它自己负责；<code>suspend_test(TEST_FREEZER)</code> 是 <code>/sys/power/pm_test</code> 的调试钩子；<code>pm_restrict_gfp_mask()</code> 在挂起期间收紧到 <code>GFP_ATOMIC</code> 级，防止有人做需要回收的分配——回收会唤醒 flusher，而 flusher 正冻着；<code>suspend_devices_and_enter()</code> 是重头戏；<code>suspend_finish()</code> 解冻、发 <code>PM_POST_SUSPEND</code>、还原 console。</p>
+<p>逐条：<code>valid_state()</code> 平台不认就 <code>-ENODEV</code>；<code>mutex_trylock(&amp;pm_mutex)</code> 是 <strong>trylock 不是 lock</strong>，第二个挂起请求立刻 <code>-EBUSY</code>，不排队；它一阻塞就带着活任务进冻结流程，局面更糟；<code>freeze_begin()</code> 只对 freeze 做；<code>sys_sync()</code> 刷脏页，用户态看到卡在 <code>PM: Syncing filesystems ...</code> 就是卡 IO；<code>suspend_prepare()</code> 失败去 <code>Unlock</code>，收尾由它自己负责；<code>suspend_test(TEST_FREEZER)</code> 是 <code>/sys/power/pm_test</code> 的调试钩子；<code>pm_restrict_gfp_mask()</code> 在挂起期间收紧到 <code>GFP_ATOMIC</code> 级，防止有人做需要回收的分配：回收会唤醒 flusher，而 flusher 正冻着；<code>suspend_devices_and_enter()</code> 是重头戏；<code>suspend_finish()</code> 解冻、发 <code>PM_POST_SUSPEND</code>、还原 console。</p>
 <p><code>pm_mutex</code> 覆盖整段，<strong>整个挂起-恢复周期是全局串行的</strong>。</p>
 <h2 id="五第一阶段冻结进程" tabindex="-1">五、第一阶段：冻结进程 <a class="header-anchor" href="#五第一阶段冻结进程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>冻结在 <code>suspend_prepare()</code> 里，顺序是死的：<code>pm_prepare_console()</code> → <code>PM_SUSPEND_PREPARE</code> notifier → <code>suspend_freeze_processes()</code>，前两步失败都跳 <code>Finish</code> 回滚。</p>
@@ -384,7 +384,7 @@ power_attr(state);
 }
 </code></pre></div></code></pre>
 <p>console 那一步做 VT switch：前台切到 <code>SUSPEND_CONSOLE</code>，kmsg 一并重定向过去。理由是挂起过程中设备逐个下线，你正看的 VT 依赖的设备刚被 suspend，画面就花了。VT switch 很贵，全局开关 <code>pm_vt_switch()</code> 三种情况才开：有 console driver 调 <code>pm_vt_switch_required(true)</code>；系统禁了 suspend console（<code>console_suspend_enabled</code> 为假）；没有任何 driver 表过态。四步操作记住名字：<code>prepare</code> / <code>suspend</code>（hold 住 printk 的 console 互斥锁）/ <code>resume</code> / <code>restore</code>，<code>suspend_console()</code> 在 <code>kernel/printk.c</code>。</p>
-<p>PM notifier 是后门。按设备模型，设备 suspend 在冻结之后、resume 在解冻之前。必须在冻结<strong>之前</strong> suspend 的设备、resume 要等用户态数据的设备，都被这个顺序坑了——后者会把所有进程一起堵住。notifier 让它们绕过设备模型直接收 <code>PM_SUSPEND_PREPARE</code> / <code>PM_POST_SUSPEND</code>。素材点的实例是 <code>drivers/video/omap2/dss/core.c</code>（3.x 路径）。</p>
+<p>PM notifier 是后门。按设备模型，设备 suspend 在冻结之后、resume 在解冻之前。必须在冻结<strong>之前</strong> suspend 的设备、resume 要等用户态数据的设备，都被这个顺序坑了：后者会把所有进程一起堵住。notifier 让它们绕过设备模型直接收 <code>PM_SUSPEND_PREPARE</code> / <code>PM_POST_SUSPEND</code>。素材点的实例是 <code>drivers/video/omap2/dss/core.c</code>（3.x 路径）。</p>
 <p><code>suspend_freeze_processes()</code> 在 <code>kernel/power/process.c</code>，完整状态机在《中断唤醒与进程冻结》。这里只记三件事：失败记 <code>suspend_stats.failed_freeze++</code> 和 <code>dpm_save_failed_step(SUSPEND_FREEZE)</code> 后整条链中止；冻结后用户态不再被调度，这正是「事件已到内核、但没人处理」的来由；冻结期间需要用户态配合的分配会卡死，所以 <code>enter_state</code> 要收紧 gfp mask。</p>
 <h2 id="六第二阶段设备-suspenddpm_suspend" tabindex="-1">六、第二阶段：设备 suspend（dpm_suspend） <a class="header-anchor" href="#六第二阶段设备-suspenddpm_suspend"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>suspend_devices_and_enter()</code> 是设备阶段的总调度：</p>
@@ -437,7 +437,7 @@ power_attr(state);
         <span class="hljs-keyword">goto</span> Resume_devices;
 }
 </code></pre></div></code></pre>
-<p>按顺序：<code>suspend_ops-&gt;begin()</code> 通知平台「要开始了」，可失败，失败直接 <code>Close</code>；<code>suspend_console()</code> 握死 console 互斥锁，<code>printk</code> 从此只进 ring buffer；<code>ftrace_stop()</code> 停 ftrace，理由相同——后端要走设备；<code>dpm_suspend_start()</code> 跑设备第一半；失败走 <code>Recover_platform</code>；<code>suspend_enter()</code> 跑第二半；<code>do/while</code> 里的 <code>suspend_again()</code> 由平台决定要不要再来一轮，返回 true 就再进一次；退出后 <code>Resume_devices</code> 逆序恢复；最后 <code>Close</code> 收平台。</p>
+<p>按顺序：<code>suspend_ops-&gt;begin()</code> 通知平台「要开始了」，可失败，失败直接 <code>Close</code>；<code>suspend_console()</code> 握死 console 互斥锁，<code>printk</code> 从此只进 ring buffer；<code>ftrace_stop()</code> 停 ftrace，理由相同：后端要走设备；<code>dpm_suspend_start()</code> 跑设备第一半；失败走 <code>Recover_platform</code>；<code>suspend_enter()</code> 跑第二半；<code>do/while</code> 里的 <code>suspend_again()</code> 由平台决定要不要再来一轮，返回 true 就再进一次；退出后 <code>Resume_devices</code> 逆序恢复；最后 <code>Close</code> 收平台。</p>
 <p><code>dpm_suspend_start()</code> 展开（<code>drivers/base/power/main.c</code>）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">dpm_suspend_start</span><span class="hljs-params">(<span class="hljs-type">pm_message_t</span> state)</span>
 {
@@ -467,7 +467,7 @@ power_attr(state);
 </code></pre></div></code></pre>
 <p><code>late</code> 失败直接退，<code>noirq</code> 失败要把 <code>late</code> 退回来。位置越深，回滚越麻烦。</p>
 <h2 id="七设备-suspend-的顺序与依赖" tabindex="-1">七、设备 suspend 的顺序与依赖 <a class="header-anchor" href="#七设备-suspend-的顺序与依赖"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>dpm_list</code> 的顺序就是 suspend 顺序，resume 严格逆序，按注册顺序形成（先注册的排前面）。规律是<strong>先挂起子系统，后挂起底层控制器</strong>：USB 设备先于 USB 控制器，控制器先于电源域，电源域先于时钟控制器。<code>device_pm_move_to_tail()</code> 就是给「我不在 parent 后面就活不了」的驱动留的。</p>
+<p><strong><code>dpm_list</code> 按注册顺序排，先注册的在前；<code>dpm_prepare()</code> 从头到尾标记一遍，<code>dpm_suspend()</code> 从尾部取设备（<code>dpm_prepared_list.prev</code>），所以是后注册的先挂起，resume 再从另一头倒回来（<code>dpm_suspended_list.next</code>），先注册的先醒。<strong>规律是</strong>先挂起子系统，后挂起底层控制器</strong>：USB 设备先于 USB 控制器，控制器先于电源域，电源域先于时钟控制器。<code>device_pm_move_to_tail()</code> 用来把某个设备挪到 <code>dpm_list</code> 尾部（更早挂起、更晚恢复），给依赖顺序特殊的驱动用。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>轮次</th>
@@ -588,7 +588,7 @@ power_attr(state);
 <li><code>syscore_suspend()</code>，挂起 syscore 设备（时间、中断控制器、时钟事件、DMA 控制器这类「核心中的核心」）。syscore 是一层特殊的设备列表，跑在关中断之后，只能用不睡眠的操作。</li>
 <li><code>pm_wakeup_pending()</code>，<strong>睡前的最后一道闸</strong>。返回值塞进 <code>*wakeup</code>。</li>
 <li><code>suspend_ops-&gt;enter(state)</code>，真正进低功耗。这一句返回，就意味着系统已经被唤醒了。</li>
-<li><code>events_check_enabled = false</code>，醒来后清掉 wakeup count 的检查标志。只在真正 <code>enter</code> 过之后才清，中止路径不清，细节在第十八章。</li>
+<li><code>events_check_enabled = false</code>，醒来后清掉 wakeup count 的检查标志。3.x 里只在真正 <code>enter</code> 过之后才清，中止路径不清（5.x 的 <code>enter_state()</code> 在 <code>Finish:</code> 处无条件清一次）。细节在第十八章。</li>
 <li><code>syscore_resume()</code> → <code>arch_suspend_enable_irqs()</code> → <code>enable_nonboot_cpus()</code>，对称恢复。</li>
 <li><code>suspend_ops-&gt;wake()</code> → <code>dpm_resume_start(PMSG_RESUME)</code>，设备从 noirq 层往回收。</li>
 <li><code>suspend_ops-&gt;finish()</code>，平台收尾。</li>
@@ -630,7 +630,7 @@ power_attr(state);
 </tr>
 </tbody>
 </table></div><p><code>dpm_suspend_noirq</code> 的名字是「no IRQ」，不是「no 中断指令」。它的价值在于设备 IRQ 全禁后不会再有新中断打断这一轮遍历，驱动代码本身照常跑在进程或软中断上下文。</p>
-<p><code>arch_suspend_disable_irqs()</code> 之后，中断控制器还没关，只是 CPU 本地中断关闭。真正的「关」在 <code>suspend_ops-&gt;enter()</code> 里。这也是 <code>syscore_suspend()</code> 必须排在它<strong>之后</strong>的原因——syscore 要管的设备包含中断控制器本身，得先保证没有中断在飞。</p>
+<p><code>arch_suspend_disable_irqs()</code> 之后，中断控制器还没关，只是 CPU 本地中断关闭。真正的「关」在 <code>suspend_ops-&gt;enter()</code> 里。这也是 <code>syscore_suspend()</code> 必须排在它<strong>之后</strong>的原因：syscore 要管的设备包含中断控制器本身，得先保证没有中断在飞。</p>
 <p>从 wakeup 角度看，第 6 步之后系统不再产生任何 event，<code>combined_event_count</code> 冻在那一刻。所以 <code>pm_wakeup_pending()</code> 的严格含义是「到关中断为止，有没有未处理完的事件」。</p>
 <blockquote>
 <p>唤醒事件从 IRQ 到 <code>irq_wake</code> 的具体路径在《中断唤醒与进程冻结》，本篇不碰。</p>
@@ -722,7 +722,7 @@ power_attr(state);
 <h2 id="十一suspend-失败时的回滚" tabindex="-1">十一、Suspend 失败时的回滚 <a class="header-anchor" href="#十一suspend-失败时的回滚"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>失败分三类，回滚深度完全不同。</p>
 <p><strong>准备阶段失败</strong>：<code>enter_state</code> 直接 <code>goto Unlock</code>，不调 <code>suspend_devices_and_enter</code>，也不调 <code>suspend_finish</code>。清理责任在 <code>suspend_prepare</code> 自己的 <code>Finish</code> 标签：发 <code>PM_POST_SUSPEND</code>、<code>pm_restore_console()</code>。冻结失败还要记 <code>suspend_stats.failed_freeze++</code> 和 <code>dpm_save_failed_step(SUSPEND_FREEZE)</code>。</p>
-<p><strong>设备 suspend 失败</strong>：落点 <code>Recover_platform</code>，先平台 <code>-&gt;recover()</code> 再 <code>Resume_devices</code>。为什么先 recover——<code>suspend_ops-&gt;begin()</code> 会改平台状态，<code>-&gt;recover()</code> 就是给这种半成品擦屁股的。</p>
+<p><strong>设备 suspend 失败</strong>：落点 <code>Recover_platform</code>，先平台 <code>-&gt;recover()</code> 再 <code>Resume_devices</code>。为什么先 recover：<code>suspend_ops-&gt;begin()</code> 会改平台状态，<code>-&gt;recover()</code> 就是给这种半成品擦屁股的。</p>
 <p><strong><code>suspend_enter</code> 内部失败</strong>：最多三级嵌套，看 goto 落点。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>suspend_ops-&gt;prepare()        失败 -&gt; Platform_finish   （只有平台要收尾）
 dpm_suspend_end()             失败 -&gt; Platform_finish   （内部已自行 dpm_resume_early）
@@ -732,7 +732,7 @@ syscore_suspend()             失败 -&gt; arch_suspend_enable_irqs()
 pm_wakeup_pending() 为真      -&gt; syscore_resume + 开中断，原样返回
 suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
 </code></pre></div></code></pre>
-<p><code>pm_wakeup_pending()</code> 返回 true 不是「失败」，是「主动中止」。<code>*wakeup</code> 置真后跳过 <code>enter()</code>，也不清 <code>events_check_enabled</code>，然后把 <code>syscore_resume()</code> 跑完、中断打开、设备恢复。<strong>对外返回的 <code>error</code> 仍是 0。挂起被唤醒事件中止，<code>pm_suspend()</code> 的返回值是成功。</strong> 这就是为什么用户态写入返回 n、却发现自己没睡。</p>
+<p><code>pm_wakeup_pending()</code> 返回 true 不是「失败」，是「主动中止」。<code>*wakeup</code> 置真后跳过 <code>enter()</code>，也不清 <code>events_check_enabled</code>，然后把 <code>syscore_resume()</code> 跑完、中断打开、设备恢复。<strong>3.x 里这里不改 <code>error</code>，对外返回的 <code>error</code> 仍是 0，挂起被唤醒事件中止，<code>pm_suspend()</code> 的返回值是成功</strong>，这就是为什么用户态写入返回 n、却发现自己没睡。（5.x 的 <code>suspend_enter()</code> 在 <code>*wakeup</code> 为真时显式 <code>error = -EBUSY</code>，<code>pm_suspend()</code> 会返回 <code>-EBUSY</code>；下面这个现象以 3.x 为准。）</p>
 <p><code>dpm_save_failed_step()</code> / <code>dpm_save_failed_dev()</code> / <code>dpm_save_failed_errno()</code> 三个记录点串起来就是 <code>/sys/power/suspend_stats/last_failed_dev</code> 和 <code>last_failed_step</code>。现场第一站：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">cat</span> /sys/power/suspend_stats/success
 <span class="hljs-built_in">cat</span> /sys/power/suspend_stats/fail
@@ -743,7 +743,7 @@ suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
 <p><code>/sys/power/pm_test</code> 是另一件工具：写 <code>freezer</code>、<code>devices</code>、<code>platform</code>、<code>processors</code>、<code>core</code> 中任一个，内核会在对应阶段停下、返回，不真正进低功耗。二分定位失败点用它。</p>
 <h2 id="十二唤醒事件框架要解决什么" tabindex="-1">十二、唤醒事件框架要解决什么 <a class="header-anchor" href="#十二唤醒事件框架要解决什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>问题一句话：<strong>suspend 的过程中来了 wakeup event，怎么办。</strong> 答案是终止挂起。麻烦在挂起过程中进程被冻结、设备被挂起，事件不一定能被及时处理。</p>
-<p>内核空间同步：事件以中断到达驱动，驱动在处理，处理完前不能睡，计数器能解决。用户空间同步：驱动处理完交给用户态继续，分两种——该进程<strong>根本没机会被调度</strong>（已冻住），或者被调度了、正在处理且处理完还要决定要不要中止挂起。两个窗口里系统都不能睡。</p>
+<p>内核空间同步：事件以中断到达驱动，驱动在处理，处理完前不能睡，计数器能解决。用户空间同步：驱动处理完交给用户态继续，分两种：该进程<strong>根本没机会被调度</strong>（已冻住），或者被调度了、正在处理且处理完还要决定要不要中止挂起。两个窗口里系统都不能睡。</p>
 <p>于是框架拆成四块：内核空间同步用 <code>wakeup_source</code> + in-progress 计数 + <code>pm_wakeup_pending()</code>（<code>drivers/base/power/wakeup.c</code>）；用户空间同步的情境 1 用 <code>wakeup_count</code>；情境 2 用 wakelock（<code>kernel/power/wakelock.c</code>）；「谁来触发挂起」交给 autosleep（<code>kernel/power/autosleep.c</code>）。</p>
 <p>裂缝始终存在：kernel 认为电源是核心资源、不该由用户态决定，Android 认为必须由用户态决定。产物就是两个可选配置。从 <code>kernel/power/main.c</code> 的属性数组能看出亲疏：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">attribute</span> * <span class="hljs-title">g</span>[] =</span> {
@@ -777,7 +777,7 @@ suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
 </code></pre></div></code></pre>
 <p><code>state</code> 无条件在，<code>wakeup_count</code> 只要 <code>CONFIG_PM_SLEEP</code> 就在，<code>autosleep</code> 和 <code>wake_lock</code>/<code>wake_unlock</code> 各自被一个额外宏包着。</p>
 <h2 id="十三wakeup_source一个唤醒源的抽象" tabindex="-1">十三、wakeup_source：一个唤醒源的抽象 <a class="header-anchor" href="#十三wakeup_source一个唤醒源的抽象"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>能唤醒系统的只有设备，但不是每个设备都能。有唤能力的设备称作 wakeup source，它在设备模型里的落脚点是 <code>struct device</code> 的 <code>power</code> 字段：</p>
+<p>能唤醒系统的只有设备，但不是每个设备都能。有唤醒能力的设备称作 wakeup source，它在设备模型里的落脚点是 <code>struct device</code> 的 <code>power</code> 字段：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> {</span>
         ...
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">dev_pm_info</span>      <span class="hljs-title">power</span>;</span>
@@ -797,7 +797,7 @@ suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 };
 </code></pre></div></code></pre>
-<p><code>can_wakeup</code> 说明这台设备硬件上能唤醒。只有它为真，sysfs 里才有 <code>power/</code> 目录，里面才有 <code>wakeup</code>、<code>wakeup_count</code> 等属性。真正承载信息的是 <code>struct wakeup_source</code>（<code>include/linux/pm_wakeup.h</code>，3.x 形态）：</p>
+<p><code>can_wakeup</code> 说明这台设备硬件上能唤醒。每个设备的 sysfs 下都有 <code>power/</code> 目录，但只有 <code>can_wakeup</code> 为真的设备，里面才有 <code>wakeup</code>、<code>wakeup_count</code> 等唤醒属性。真正承载信息的是 <code>struct wakeup_source</code>（<code>include/linux/pm_wakeup.h</code>，3.x 形态）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">wakeup_source</span> {</span>
         <span class="hljs-type">const</span> <span class="hljs-type">char</span>              *name;
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span>        <span class="hljs-title">entry</span>;</span>
@@ -818,7 +818,7 @@ suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
         <span class="hljs-type">bool</span>                    autosleep_enabled:<span class="hljs-number">1</span>;
 };
 </code></pre></div></code></pre>
-<p>字段逐个过，这张表是本篇最该记住的一张：</p>
+<p>字段逐个过：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
@@ -873,7 +873,7 @@ suspend_ops-&gt;enter() 返回     -&gt; 正常退出，见第十章
 <tr>
 <td><code>last_time</code></td>
 <td><code>ktime_t</code></td>
-<td>最近一次 active 开始时间</td>
+<td>最近一次 activate 或 deactivate 的时间</td>
 <td>wakelock GC 拿它算 idle</td>
 </tr>
 <tr>
@@ -939,14 +939,13 @@ wakeup_source_prepare(ws, name)  在调用者提供的结构上初始化
 wakeup_source_add(ws)            挂进全局 wakeup_sources 链表
 wakeup_source_remove(ws)         从链表摘掉
 </code></pre></div></code></pre>
-<p><code>prepare</code> 与 <code>create</code> 的分工要记住：前者给<strong>内嵌的</strong>结构用（<code>struct wakelock</code> 内嵌一个 <code>ws</code>，走 <code>prepare</code> + <code>add</code>），后者自己分配内存。一个设备从零到有唤醒源：</p>
+<p><code>prepare</code> 与 <code>create</code> 的分工要记住：前者给<strong>内嵌的</strong>结构用（<code>struct wakelock</code> 内嵌一个 <code>ws</code>，走 <code>prepare</code> + <code>add</code>），后者自己分配内存。一个设备从零到有唤醒源，常规写法就是一句：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 驱动 probe 里 */</span>
-device_init_wakeup(dev, <span class="hljs-literal">true</span>);   <span class="hljs-comment">/* 设 can_wakeup：有能力唤醒 */</span>
-device_wakeup_enable(dev);       <span class="hljs-comment">/* 真正建 wakeup_source */</span>
+device_init_wakeup(dev, <span class="hljs-literal">true</span>);
 </code></pre></div></code></pre>
-<p>两步不能合并。前者只声明能力，后者才在 <code>/sys/.../power/wakeup</code> 上给出 <code>enabled</code>。</p>
+<p><code>device_init_wakeup(dev, true)</code> 里先 <code>device_set_wakeup_capable(dev, true)</code> 再调 <code>device_wakeup_enable(dev)</code>：前者声明 <code>can_wakeup</code> 并加 sysfs 唤醒属性，后者 <code>wakeup_source_register()</code> + attach 出真正的唤醒源，一次完成两件事。只需要能力、暂时不要唤醒源的场合才单独调 <code>device_set_wakeup_capable()</code>；已有唤醒源时再用 <code>device_set_wakeup_enable(dev, enable)</code> 开关。</p>
 <blockquote>
-<p>4.x 变化：<code>struct wakeup_source</code> 大改过。timer 相关字段在较新的内核里被迁移出去（<code>timer</code>/<code>timer_expires</code> 的存废随版本波动），<code>autosleep_enabled</code> 位在 4.x 后期被移除，<code>expire_count</code> 与 <code>wakeup_count</code> 的命名和归属也调整过。具体小版本未逐一验证，以目标内核的 <code>include/linux/pm_wakeup.h</code> 为准。</p>
+<p>4.x 变化：<code>struct wakeup_source</code> 大改过，较新的内核里 <code>wakeup_source_register()</code> 多带一个 <code>struct device *dev</code> 参数（<code>wakeup_source_register(dev, name)</code>），结构里也多了 <code>id</code>、<code>dev</code> 等字段。timer 相关字段的存废随版本波动；具体小版本未逐一验证，以目标内核的 <code>include/linux/pm_wakeup.h</code> 为准。</p>
 </blockquote>
 <h2 id="十四wakeup_source-的引用计数" tabindex="-1">十四、wakeup_source 的引用计数 <a class="header-anchor" href="#十四wakeup_source-的引用计数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>pm_stay_awake()</code> 和 <code>pm_relax()</code> 必须成对调用。多个中断源共享同一个唤醒源时，「成对」就变成了计数问题。</p>
@@ -1023,7 +1022,7 @@ device_wakeup_enable(dev);       <span class="hljs-comment">/* 真正建 wakeup_
                 wake_up(&amp;wakeup_count_wait_queue);
 }
 </code></pre></div></code></pre>
-<p><code>relax_count != active_count</code> 这个判据值得停一下。内核注释讲的是：定时器路径和直接调用会撞车。定时器到期想 relax，直接调用的 <code>__pm_relax()</code> 也来了，期间又来了一次 <code>__pm_stay_awake()</code>。这时候无脑清 <code>active</code>，就把新事件的状态抹掉了。所以不等就退出：本次 relax 是多余的，撤掉自己加的 <code>relax_count</code>，什么都不做。</p>
+<p><code>relax_count != active_count</code> 这个判据单独说一下。内核注释讲的是：定时器路径和直接调用会撞车。定时器到期想 relax，直接调用的 <code>__pm_relax()</code> 也来了，期间又来了一次 <code>__pm_stay_awake()</code>。这时候无脑清 <code>active</code>，就把新事件的状态抹掉了。所以不等就退出：本次 relax 是多余的，撤掉自己加的 <code>relax_count</code>，什么都不做。</p>
 <p>三个计数器的实用价值：</p>
 <ul>
 <li><code>active_count &gt; relax_count</code>：有事件在处理，或者有驱动漏了 <code>pm_relax</code>。差值不归零，系统再也睡不着。</li>
@@ -1099,7 +1098,7 @@ device_wakeup_enable(dev);       <span class="hljs-comment">/* 真正建 wakeup_
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cec = atomic_inc_return(&amp;combined_event_count);                   <span class="hljs-comment">/* in-progress +1 */</span>
 cec = atomic_add_return(MAX_IN_PROGRESS, &amp;combined_event_count);  <span class="hljs-comment">/* in-progress -1，registered +1 */</span>
 </code></pre></div></code></pre>
-<p>第二句是这套设计里最值得看的一行。<code>MAX_IN_PROGRESS</code> 是 <code>0xFFFF</code>，往低 16 位加它等价于减 1，同时进位溢出到高 16 位，正好是 registered 加 1。一次 <code>atomic_add_return</code> 完成「一个事件处理完了」，不需要锁，也不需要两次原子操作之间的窗口。分成两个变量的话，<code>inpr--</code> 和 <code>cnt++</code> 之间就有窗口，另一个 CPU 读到「in-progress 已 0、registered 还没加」，<code>pm_wakeup_pending()</code> 就误判成「没有新事件」，把系统放睡。</p>
+<p>第二句是这套设计里最关键的一行。<code>MAX_IN_PROGRESS</code> 是 <code>0xFFFF</code>，往低 16 位加它等价于减 1，同时进位溢出到高 16 位，正好是 registered 加 1。一次 <code>atomic_add_return</code> 完成「一个事件处理完了」，不需要锁，也不需要两次原子操作之间的窗口。分成两个变量的话，<code>inpr--</code> 和 <code>cnt++</code> 之间就有窗口，另一个 CPU 读到「in-progress 已 0、registered 还没加」，<code>pm_wakeup_pending()</code> 就误判成「没有新事件」，把系统放睡。</p>
 <p>驱动侧的上报接口分两层：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 直接操作 wakeup_source，驱动里一般不用 */</span>
 <span class="hljs-keyword">extern</span> <span class="hljs-type">void</span> __pm_stay_awake(<span class="hljs-keyword">struct</span> wakeup_source *ws);
@@ -1156,7 +1155,7 @@ cec = atomic_add_return(MAX_IN_PROGRESS, &amp;combined_event_count);  <span clas
                 wakeup_source_activate(ws);
 }
 </code></pre></div></code></pre>
-<p><code>__pm_stay_awake()</code> 把 timer 删掉，因为它要求调用者<strong>手动</strong> relax，自动超时不该兜底。<code>__pm_wakeup_event()</code> 相反：上报后挂 timer，到期由定时器回调替你 relax，<code>expire_count</code> 加一。<code>wakeup_source_report_event()</code> 里那行注释诚实得可爱——<code>This is racy, but the counter is approximate anyway.</code> <code>ws-&gt;wakeup_count</code> 的加一和 <code>events_check_enabled</code> 的判断之间有竞态，但这个计数只用来指认嫌疑人，允许近似。</p>
+<p><code>__pm_stay_awake()</code> 把 timer 删掉，因为它要求调用者<strong>手动</strong> relax，自动超时不该兜底。<code>__pm_wakeup_event()</code> 相反：上报后挂 timer，到期由定时器回调替你 relax，<code>expire_count</code> 加一。<code>wakeup_source_report_event()</code> 里那行注释说得很直白：<code>This is racy, but the counter is approximate anyway.</code> <code>ws-&gt;wakeup_count</code> 的加一和 <code>events_check_enabled</code> 的判断之间有竞态，但这个计数只用来指认嫌疑人，允许近似。</p>
 <p><code>__pm_relax()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> __pm_relax(<span class="hljs-keyword">struct</span> wakeup_source *ws)
 {
@@ -1286,7 +1285,7 @@ cec = atomic_add_return(MAX_IN_PROGRESS, &amp;combined_event_count);  <span clas
 </code></pre></div></code></pre>
 <p>那两个 <code>!!</code> 是把参数压成 0/1 再比较，避免「传 2 当成 true 但和已有的 1 不相等」。返回值是 <code>void</code>，<code>wakeup_sysfs_add</code> 失败直接 <code>return</code>，<code>can_wakeup</code> 保持原值——静默失败的口子，驱动只能事后读 <code>device_can_wakeup()</code> 确认。</p>
 <h2 id="十七wakeup_count防止挂起过程中的竞态" tabindex="-1">十七、wakeup_count：防止挂起过程中的竞态 <a class="header-anchor" href="#十七wakeup_count防止挂起过程中的竞态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>先把竞态说清楚，这是整篇最值得逐字读的部分。</p>
+<p>先把竞态说清楚，这是整篇最关键的一段。</p>
 <p>用户态想挂起，流程是「读 count → 写 state」。天真实现如下：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>t0  用户态: 读 /sys/power/wakeup_count 得到 N
 t1  用户态: 做自己的准备（关屏、保存状态、通知 app）
@@ -1296,7 +1295,7 @@ t3  内核:   驱动处理完，__pm_relax，in-progress-1，registered+1
 t4  用户态: 写 /sys/power/state = &quot;mem&quot;
 </code></pre></div></code></pre>
 <p><code>t2</code> 到 <code>t3</code> 之间，事件产生并且处理完了。等到 <code>t4</code> 真正开始挂起，in-progress 已经回到 0，registered 是 N+1。只检查 in-progress 的实现会看到 0，放行，系统睡过去。</p>
-<p>问题不在「事件丢了」——它在 <code>t3</code> 已经处理完。问题在<strong>用户态还没机会处理这个事件的结果</strong>：按键要给输入系统，输入系统冻着；电源键服务要知道「有人按了键、这次别睡」，它冻着。用户按下键、看到黑屏，再等两秒机器才醒。</p>
+<p>问题不在「事件丢了」，它在 <code>t3</code> 已经处理完。问题在<strong>用户态还没机会处理这个事件的结果</strong>：按键要给输入系统，输入系统冻着；电源键服务要知道「有人按了键、这次别睡」，它冻着。用户按下键、看到黑屏，再等两秒机器才醒。</p>
 <p>正确做法是给「读 count」和「写 state」之间建立原子关联。<code>wakeup_count</code> 的写操作就是这道关卡：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>t0  用户态: 读 /sys/power/wakeup_count 得到 N
 t1  用户态: 做自己的准备
@@ -1331,7 +1330,7 @@ write(<span class="hljs-string">&quot;mem&quot;</span>, <span class="hljs-string
 <span class="hljs-keyword">done</span>
 <span class="hljs-built_in">echo</span> mem &gt; /sys/power/state
 </code></pre></div></code></pre>
-<p>还有一点常被忽略：<strong>不碰 wakeup_count，<code>pm_wakeup_pending()</code> 完全不干活</strong>。它第一句就是 <code>if (events_check_enabled)</code>，没开直接 <code>ret = false</code>。只写 <code>/sys/power/state</code> 的话，框架退化到只剩 in-progress 检查，而它在「事件已处理完」这个场景下是瞎的。</p>
+<p>还有一点常被忽略：<strong>不碰 wakeup_count，<code>pm_wakeup_pending()</code> 完全不干活</strong>。它第一句就是 <code>if (events_check_enabled)</code>，没开直接 <code>ret = false</code>，连 in-progress 都不查。只写 <code>/sys/power/state</code> 的话，wakelock/唤醒事件挡不住挂起；要启用这道闸，得先写一次 <code>wakeup_count</code>。</p>
 <h2 id="十八wakeup_count-的读写语义" tabindex="-1">十八、wakeup_count 的读写语义 <a class="header-anchor" href="#十八wakeup_count-的读写语义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个 sysfs 接口都在 <code>kernel/power/main.c</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">ssize_t</span> <span class="hljs-title function_">wakeup_count_show</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> kobject *kobj,
@@ -1455,7 +1454,7 @@ write(<span class="hljs-string">&quot;mem&quot;</span>, <span class="hljs-string
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>留意 <code>events_check_enabled = !ret</code> 这行。返回 <code>true</code>（要中止）时把它清掉，返回 <code>false</code>（可以睡）时保持置位。所以 <code>pm_wakeup_pending()</code> 被连续调用多次时，只有第一次判定作数，之后 <code>saved_count</code> 已作废。</p>
+<p>留意 <code>events_check_enabled = !ret</code> 这行。返回 <code>true</code>（要中止）时把它清掉，返回 <code>false</code>（可以睡）时保持置位。所以只有第一次判定为「中止」之后，后续调用才不再检查；第一次返回 false 时，<code>saved_count</code> 仍然有效，后面的调用照常比较。</p>
 <p>另外 <code>suspend_enter()</code> 里 <code>suspend_ops-&gt;enter(state)</code> 成功返回之后还有一句 <code>events_check_enabled = false</code>，那是「真睡过一次了，这次会话结束」的收尾。</p>
 <p>三者的语义，一张表：</p>
 <div class="table-wrap"><table><thead>
@@ -1483,7 +1482,7 @@ write(<span class="hljs-string">&quot;mem&quot;</span>, <span class="hljs-string
 <td>写 <code>/sys/power/state</code> = mem</td>
 <td><code>pm_suspend(PM_SUSPEND_MEM)</code></td>
 <td>走到 <code>suspend_enter</code> 深处调 <code>pm_wakeup_pending()</code></td>
-<td>成功给 n（包括被 wakeup 中止），失败给错误码</td>
+<td>3.x 成功给 n（包括被 wakeup 中止）；5.x 被 wakeup 中止时返回 <code>-EBUSY</code></td>
 </tr>
 </tbody>
 </table></div><p>把这三次写操作的时序和 <code>events_check_enabled</code> 的状态串起来：</p>
@@ -1508,13 +1507,13 @@ write(<span class="hljs-string">&quot;mem&quot;</span>, <span class="hljs-string
   → suspend_ops-&gt;enter() 正常返回后 events_check_enabled = false
 </code></pre></div></code></pre>
 <p>情况二和情况三是两道闸，缺一个都不行。只有情况二，事件落在写完之后就漏了；只有情况三，事件落在读完到写之间就漏了。<code>wakeup_count</code> + <code>pm_wakeup_pending()</code> 是<strong>一对</strong>，不是两个独立功能。
-注意中间「冻结进程」那一段没有 <code>pm_wakeup_pending()</code> 调用。<code>suspend_prepare</code> 里只有 <code>suspend_test(TEST_FREEZER)</code>，不是 wakeup 检查。冻结期间产生的事件要等到 <code>suspend_enter</code> 深处的检查点才被发现——这正是它必须存在的原因。</p>
+冻结进程那一段也有 <code>pm_wakeup_pending()</code>：<code>kernel/power/process.c</code> 的 <code>try_to_freeze_tasks()</code> 每轮循环都查一次，返回真就置 <code>wakeup=true</code> 并让冻结返回 <code>-EBUSY</code>，<code>suspend_prepare()</code> 走 <code>Finish</code> 回滚。这里中止会被算作 <code>suspend_stats.failed_freeze++</code>；<code>suspend_enter()</code> 深处那道是关中断前的最后一道闸，两者不是同一处。</p>
 <blockquote>
 <p>版本变化：<code>wakeup_count</code> 在 3.x 就已经是这个形态。4.x 之后 <code>pm_save_wakeup_count</code> 的接口签名和 <code>events_check_enabled</code> 的清理路径有过调整，<code>pm_get_wakeup_count</code> 的阻塞逻辑也改过（后期版本里加入了 <code>wakeup_count_wait_queue</code> 之外的额外检查）。具体改动点本篇未逐一验证。</p>
 </blockquote>
 <h2 id="十九autosleep没人用时自动挂起" tabindex="-1">十九、autosleep：没人用时自动挂起 <a class="header-anchor" href="#十九autosleep没人用时自动挂起"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>autosleep 从 Android wakelocks 补丁集演化而来，用来取代 wakelocks 自带的自动休眠。它基于 wakeup source 实现，代码很短，但背后那个问题一直没答案：<strong>挂起应该由谁在什么时候触发。</strong></p>
-<p>PC 时代答案很直接，用户不想用了就合盖。移动设备不行，用户随手就拿起来。Android 的答案是 Opportunistic suspend——逮到机会就睡。检测到系统没事情做，就把整机挂起。判断依据只有一个：有没有正在处理或新产生的 wakeup event。</p>
+<p>PC 时代答案很直接，用户不想用了就合盖。移动设备不行，用户随手就拿起来。Android 的答案是 Opportunistic suspend：逮到机会就睡。检测到系统没事情做，就把整机挂起。判断依据只有一个：有没有正在处理或新产生的 wakeup event。</p>
 <p>这套思路的代价也直白：判断不准，会在 <code>suspend→resume→suspend</code> 之间空转，一个设备在干活、其它设备陪着耗电。「没事情做」这个前提本身就模糊。</p>
 <p>实现位于 <code>kernel/power/autosleep.c</code>，用户态入口 <code>/sys/power/autosleep</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">ssize_t</span> <span class="hljs-title function_">autosleep_show</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> kobject *kobj,
@@ -1600,7 +1599,7 @@ power_attr(autosleep);
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>注意 <code>__pm_stay_awake</code> / <code>__pm_relax</code> 夹着 <code>mutex_lock</code>。这两个口子把 <code>autosleep_ws</code> 当一个 lock 用——此刻它的语义不是「有事件」，而是「我在改状态，别睡」。Android wakelocks 的影子在这里很清楚。</p>
+<p>注意 <code>__pm_stay_awake</code> / <code>__pm_relax</code> 夹着 <code>mutex_lock</code>。这两个口子把 <code>autosleep_ws</code> 当一个 lock 用：此刻它的语义不是「有事件」，而是「我在改状态，别睡」。Android wakelocks 的影子在这里很清楚。</p>
 <p><code>pm_wakep_autosleep_enabled()</code> 遍历所有 wakeup source 改 <code>autosleep_enabled</code> 标志：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">pm_wakep_autosleep_enabled</span><span class="hljs-params">(<span class="hljs-type">bool</span> <span class="hljs-built_in">set</span>)</span>
 {
@@ -1669,7 +1668,7 @@ power_attr(autosleep);
 }
 </code></pre></div></code></pre>
 <p>阻塞式读 count → 拿锁 → 校验写入 → 挂起 → 非阻塞读一次 <code>final_count</code> → 重新排队。三个细节：<code>autosleep_state == PM_SUSPEND_ON</code>（用户在等锁期间关掉了 autosleep）时直接 <code>return</code>，<strong>不走 <code>out</code></strong>，不重新排队；<code>system_state != SYSTEM_RUNNING</code> 也退出，关机流程中不该再挂起；<code>final_count == initial_count</code> 说明「没产生任何事件却醒了」，硬等 <code>HZ / 2</code> 防止 <code>sleep→wakeup→sleep</code> 空转把电耗光。</p>
-<p>最后那句 <code>queue_up_suspend_work()</code> 和有序 workqueue 的配合最省事。<code>pm_autosleep_set_state</code> 不做状态去重，用户连写三次 <code>mem</code> 就往队列里扔三个 work。多核上普通 workqueue 会让它们并行，同时发起三次挂起——<code>pm_mutex</code> 的 trylock 挡掉后两个，它们各自重排，形成空转。有序 workqueue 保证同一时刻只有一个 work 在跑。内核用队列语义兜底，不在 <code>set_state</code> 里做判断。</p>
+<p>最后那句 <code>queue_up_suspend_work()</code> 和有序 workqueue 的配合最省事。<code>pm_autosleep_set_state</code> 不做状态去重，用户连写三次 <code>mem</code> 就往队列里扔三个 work。多核上普通 workqueue 会让它们并行，同时发起三次挂起，<code>pm_mutex</code> 的 trylock 挡掉后两个，它们各自重排，形成空转。有序 workqueue 保证同一时刻只有一个 work 在跑。内核用队列语义兜底，不在 <code>set_state</code> 里做判断。</p>
 <p>和手动挂起的关系，回看第三章 <code>state_store</code> 开头那两行 <code>pm_autosleep_lock()</code> + <code>pm_autosleep_state() &gt; PM_SUSPEND_ON</code> 的 <code>-EBUSY</code>。<code>wakeup_count_store</code> 里也是同样两行。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1775,7 +1774,7 @@ power_attr(wake_unlock);
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 };
 </code></pre></div></code></pre>
-<p>四样：名字、红黑树节点、一个<strong>内嵌的</strong> <code>wakeup_source</code>、GC 用的链表节点。内嵌是关键——<code>ws</code> 是 <code>struct wakelock</code> 的一部分，初始化走 <code>wakeup_source_prepare()</code> + <code>wakeup_source_add()</code>，不走 <code>wakeup_source_register()</code>。</p>
+<p>四样：名字、红黑树节点、一个<strong>内嵌的</strong> <code>wakeup_source</code>、GC 用的链表节点。内嵌是关键：<code>ws</code> 是 <code>struct wakelock</code> 的一部分，初始化走 <code>wakeup_source_prepare()</code> + <code>wakeup_source_add()</code>，不走 <code>wakeup_source_register()</code>。</p>
 <p><code>pm_wake_lock()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">pm_wake_lock</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">char</span> *buf)</span>
 {
@@ -1875,7 +1874,7 @@ power_attr(wake_unlock);
         <span class="hljs-keyword">return</span> wl;
 }
 </code></pre></div></code></pre>
-<p><code>wl-&gt;name[len]</code> 那个判断处理前缀：用户写 <code>my_wake</code>，树里有 <code>my_wakeup</code>，<code>strncmp(name, wl-&gt;name, len)</code> 返回 0，得靠 <code>wl-&gt;name[len]</code> 非零判成「不等」。红黑树都用上了，说明 wakelocks 当年被用得有多频繁。</p>
+<p><code>wl-&gt;name[len]</code> 那个判断处理前缀：用户写 <code>my_wake</code>，树里有 <code>my_wakeup</code>，<code>strncmp(name, wl-&gt;name, len)</code> 返回 0，得靠 <code>wl-&gt;name[len]</code> 非零判成「不等」。红黑树用来按名字查 wakelock，避免每次 <code>wake_lock</code> 都线性扫一遍。</p>
 <p><code>pm_wake_unlock()</code> 走同一条查表路径，<code>add_if_not_found</code> 为 <code>false</code>：找不到就 <code>-EINVAL</code>，不会创建空 wakelock 再 relax。<code>pm_show_wakelocks()</code> 中序遍历红黑树，按 <code>wl-&gt;ws.active == show_active</code> 过滤，拼成空格分隔的名字串。</p>
 <p>GC 是一笔折中账。<code>wakelock</code> 理论上只该活在 active 期间，deactive 就该销毁；但销毁后同名再写又要重建，来回切就亏了。全留下来又占内存。方案是留一部分，超时再收：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">wakelocks_gc</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
@@ -1964,9 +1963,9 @@ cat /sys/power/wake_lock                           # 谁在阻止睡眠
 <ul>
 <li><strong>需要 <code>CONFIG_PM_WAKELOCKS</code></strong>。没这个宏两个文件都不存在，<code>echo</code> 报 <code>No such file or directory</code>。</li>
 <li><strong>需要 <code>CAP_BLOCK_SUSPEND</code></strong>。普通用户写不进去，返回 <code>-EPERM</code>。</li>
-<li><strong>和 <code>state</code> 不冲突</strong>。wakelock 不阻止你写 <code>state</code>，它阻止系统真的睡下去——<code>pm_wakeup_pending()</code> 在 <code>suspend_enter()</code> 深处看到 in-progress 不为零就中止。现象是挂起「返回成功但立刻醒了」。</li>
+<li><strong>和 <code>state</code> 不冲突</strong>。wakelock 不阻止你写 <code>state</code>，它阻止系统真的睡下去：<code>pm_wakeup_pending()</code> 在 <code>suspend_enter()</code> 深处看到 in-progress 不为零就中止。现象是挂起「返回成功但立刻醒了」。</li>
 <li><strong>autosleep 才是主场景</strong>。手动挂起时 wakelock 也生效，但没有 autosleep，系统本来就要等你敲命令才睡。</li>
-<li><strong>名字敏感，持有者不敏感。</strong> 没有「持有者」概念，一个进程创建的 wakelock，另一个进程写同一个名字就能解掉。这是这套机制最脆弱的地方——Android 在框架层用引用计数绕开了这个坑，<code>kernel/power/wakelock.c</code> 没做。</li>
+<li><strong>名字敏感，持有者不敏感。</strong> 没有「持有者」概念，一个进程创建的 wakelock，另一个进程写同一个名字就能解掉。这是这套机制最脆弱的地方：Android 在框架层用引用计数绕开了这个坑，<code>kernel/power/wakelock.c</code> 没做。</li>
 </ul>
 <blockquote>
 <p>版本变化：<code>/sys/power/wake_lock</code> 与 <code>/sys/power/wake_unlock</code> 在 4.x 中期被移除过一段时间（Android 迁移到 wakeup_sources 框架后没有使用者），后来以 <code>CONFIG_PM_WAKELOCKS</code> + 新实现的形式回来，路径和写入格式有变化，比如是否还支持读 <code>wake_unlock</code>。具体版本节点未验证，用之前先确认目标内核里这两个文件在不在。</p>
@@ -2005,8 +2004,8 @@ cat /sys/power/wake_lock                           # 谁在阻止睡眠
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>读 count → 写 count → 写 state → 冻结 → dpm_suspend → 关中断 → enter
    ↑W1 校验     ↑W2 校验                        ↑W3
 </code></pre></div></code></pre>
-<p>W1 拦不住时，用户态拿到写失败，回读 count 重来。W2 拦不住时，<code>*wakeup</code> 置真，<code>suspend_ops-&gt;enter()</code> 被跳过，可 <code>pm_suspend()</code> 照样返回 0。两个窗口在用户态看来完全不同：一个是 <code>write()</code> 返回 <code>-EINVAL</code>，一个是 <code>write()</code> 返回 n 却没睡。</p>
-<p>这也是为什么现场看到「写 state 成功但机器没睡」时，别急着翻设备驱动——先确认 W1 那道闸有没有真打开，也就是 <code>events_check_enabled</code> 是不是曾经被置位过。</p>
+<p>W1 拦不住时，用户态拿到写失败，回读 count 重来。W2 拦不住时，<code>*wakeup</code> 置真，<code>suspend_ops-&gt;enter()</code> 被跳过；3.x 的 <code>pm_suspend()</code> 照样返回 0，用户态看到 <code>write()</code> 返回 n 却没睡；5.x 会返回 <code>-EBUSY</code>，用户态看到的是写失败，别和 W1 的 <code>-EINVAL</code> 混。</p>
+<p>这也是为什么现场看到「写 state 成功但机器没睡」时，别急着翻设备驱动，先确认 W1 那道闸有没有真打开，也就是 <code>events_check_enabled</code> 是不是曾经被置位过。</p>
 <h2 id="二十五易错点速查" tabindex="-1">二十五、易错点速查 <a class="header-anchor" href="#二十五易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按现象归类，每条对应上面某一章。</p>
 <div class="table-wrap"><table><thead>
@@ -2020,7 +2019,7 @@ cat /sys/power/wake_lock                           # 谁在阻止睡眠
 <tr>
 <td><code>echo mem</code> 后立刻返回，机器没睡</td>
 <td><code>cat /sys/power/suspend_stats/last_failed_step</code>；<code>/sys/kernel/debug/wakeup_sources</code> 里 <code>active</code> 为真的项</td>
-<td>T19 被 <code>pm_wakeup_pending</code> 拦下，有人漏了 <code>pm_relax</code></td>
+<td>被 <code>pm_wakeup_pending</code> 拦下，有人漏了 <code>pm_relax</code></td>
 </tr>
 <tr>
 <td><code>echo mem</code> 返回 <code>Device or resource busy</code></td>
@@ -2065,7 +2064,7 @@ cat /sys/power/wake_lock                           # 谁在阻止睡眠
 <tr>
 <td>挂起卡在 <code>PM: Syncing filesystems</code></td>
 <td>文件系统、存储驱动</td>
-<td>T5 的 <code>sys_sync()</code> 卡住</td>
+<td><code>sys_sync()</code> 卡住</td>
 </tr>
 <tr>
 <td>挂起卡在 console 切换</td>
@@ -2086,7 +2085,7 @@ cat /sys/power/wake_lock                           # 谁在阻止睡眠
 </table></div><p>再补几条不在表里的：</p>
 <p><strong><code>trylock</code> 不是 lock。</strong> <code>enter_state</code> 用 <code>mutex_trylock(&amp;pm_mutex)</code>，第二个挂起请求立刻 <code>-EBUSY</code>，不排队。看到「偶发 <code>-EBUSY</code>」不是 bug，是两个进程抢着挂起。</p>
 <p><strong><code>wakeup</code> 指针和返回值是两条通道。</strong> <code>suspend_enter()</code> 用返回值报错、用 <code>*wakeup</code> 报「被事件中止」，<code>suspend_devices_and_enter()</code> 的 <code>do/while</code> 用 <code>!error &amp;&amp; !wakeup</code> 决定 <code>suspend_again()</code>。所以「被唤醒打断」在错误码上不可见。</p>
-<p><strong><code>events_check_enabled</code> 是全局开关。</strong> 它关着，<code>pm_wakeup_pending()</code> 完全不干活，整个 wakeup_count 同步机制退化成只检查 in-progress。不读 <code>wakeup_count</code> 直接写 <code>state</code>，就是这个状态。</p>
+<p><strong><code>events_check_enabled</code> 是全局开关。</strong> 它关着，<code>pm_wakeup_pending()</code> 直接返回 false（in-progress 也不查），wakeup_count 同步机制等于没打开。不读 <code>wakeup_count</code> 直接写 <code>state</code>，就是这个状态。</p>
 <p><strong><code>device/.../power/wakeup_count</code> 和 <code>/sys/power/wakeup_count</code> 不是一个东西。</strong> 前者是单设备的 <code>event_count</code>，后者是全局 registered events。名字撞了，别读错。</p>
 <p><strong><code>active_count</code> 和 <code>relax_count</code> 不等就说明有驱动写错了。</strong> 前者大于后者是漏了 relax（系统会睡不着），后者大于前者是多调了 relax（被 <code>relax_count != active_count</code> 判据挡掉）。</p>
 

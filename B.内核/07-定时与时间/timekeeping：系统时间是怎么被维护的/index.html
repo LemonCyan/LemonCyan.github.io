@@ -233,9 +233,9 @@ include/linux/timekeeper_internal.h
                                struct timekeeper 的定义（3.10 起从 timekeeping.c 里搬出来）
 kernel/time/ntp.c              NTP 相位锁定，给 timekeeping 提供 time_offset / time_freq
 kernel/time/clocksource.c      提供 clock-&gt;mult / shift / mask，以及换源通知
-kernel/time/tick-common.c      周期 tick 里调 update_wall_time()
+kernel/time/tick-common.c      周期 tick 里触发 do_timer() / update_wall_time()
 </code></pre></div></code></pre>
-<p>素材是 3.10 时代的写法，<code>struct timekeeper</code> 还是扁平的，全局变量还是 <code>timekeeper</code> + <code>timekeeper_seq</code>。5.10 起这两样都换了壳，但换算公式一寸没动。理解公式比记住变量名值钱。</p>
+<p>素材是 3.10 时代的写法，<code>struct timekeeper</code> 还是扁平的，全局变量还是 <code>timekeeper</code> + <code>timekeeper_seq</code>。到 5.10 这两样都换了壳，但换算公式一寸没动。理解公式比记住变量名值钱。</p>
 <hr>
 <h2 id="二它要维护的不止一条时间轴" tabindex="-1">二、它要维护的不止一条时间轴 <a class="header-anchor" href="#二它要维护的不止一条时间轴"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>同一个硬件计数器，要同时喂给好几条语义不同的时间轴。它们在 Posix 里有编号，在内核里有各自的 <code>clockid_t</code>：</p>
@@ -282,7 +282,7 @@ kernel/time/tick-common.c      周期 tick 里调 update_wall_time()
 <td>国际原子时</td>
 <td>不会（只能由 NTP 设偏移）</td>
 <td>含</td>
-<td>不受闰秒影响</td>
+<td>含 NTP 频率校正，不受闰秒跳变影响</td>
 </tr>
 <tr>
 <td><code>CLOCK_REALTIME_COARSE</code></td>
@@ -343,7 +343,7 @@ CLOCK_MONOTONIC_RAW   = tkr_raw.base + 自上次更新以来的增量
 };
 </code></pre></div></code></pre>
 <p>逐组解释：</p>
-<p><strong>换算三件套：<code>mult</code>、<code>shift</code>、<code>clock</code>。</strong> <code>clock</code> 指向当前参与计时的 clocksource，它一定是系统里评级最高的那个。有更好的注册进来，clocksource 模块会通知 timekeeping 换源，换源流程见第五节之外的第（五）条注释。<code>mult</code> / <code>shift</code> 本来和 <code>clock-&gt;mult</code> / <code>clock-&gt;shift</code> 一样，但 <code>tk-&gt;mult</code> 会被 NTP 微调，<code>clock-&gt;mult</code> 不会。这个区别很重要，记住。</p>
+<p><strong>换算三件套：<code>mult</code>、<code>shift</code>、<code>clock</code>。</strong> <code>clock</code> 指向当前参与计时的 clocksource，它一定是系统里评级最高的那个。有更好的注册进来，clocksource 模块会通知 timekeeping 换源。<code>mult</code> / <code>shift</code> 本来和 <code>clock-&gt;mult</code> / <code>clock-&gt;shift</code> 一样，但 <code>tk-&gt;mult</code> 会被 NTP 微调，<code>clock-&gt;mult</code> 不会。这个区别很重要，记住。</p>
 <p><strong>累计量：<code>xtime_sec</code> + <code>xtime_nsec</code>。</strong> 这两个合起来才是 <code>CLOCK_REALTIME</code>。<code>xtime_sec</code> 是整秒部分；<code>xtime_nsec</code> 是秒内的纳秒部分，但它<strong>不是真的纳秒</strong>，而是纳秒左移了 <code>shift</code> 位。</p>
 <p>素材这里容易读错。它写「当前时间点的值应该是 <code>xtime_sec + (xtime_nsec &lt;&lt; shift)</code>」，方向反了。正确方向是右移：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.10 的 tk_xtime() */</span>
@@ -367,9 +367,9 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
     tk-&gt;offs_tai = ktime_sub(tk-&gt;offs_real, ktime_set(tk-&gt;tai_offset, <span class="hljs-number">0</span>));
 }
 </code></pre></div></code></pre>
-<p><code>offs_tai = offs_real - tai_offset</code>，所以 <code>CLOCK_TAI = CLOCK_REALTIME + tai_offset</code> 成立。这个减法方向很容易记反：TAI 比 UTC 快，<code>tai_offset</code> 是正数，所以从 monotonic 到 TAI 的偏移比到 REALTIME 的偏移要小。</p>
+<p>3.10 的代码写的是 <code>offs_tai = offs_real - tai_offset</code>，但同版本的 <code>timekeeping_clocktai()</code> 直接算的是 <code>xtime_sec + tai_offset</code>，两边符号并不一致；4.4 起统一成 <code>offs_tai = offs_real + tai_offset</code>。TAI 比 UTC 快，所以这个方向应该是加号。</p>
 <p><strong>NTP 相关：<code>ntp_error</code>、<code>ntp_error_shift</code>。</strong> <code>ntp_error</code> 是「timekeeper 已经累加的时间」和「NTP 认为应该累加的时间」的差，单位是「纳秒左移了 <code>NTP_SCALE_SHIFT</code> 位」。<code>ntp_error_shift = NTP_SCALE_SHIFT - clock-&gt;shift</code>，就是两种定标之间的转换量。第十一节展开。</p>
-<p><strong><code>cycle_interval</code>。</strong> 这是「一个 NTP 间隔」的周期数，不是「一个 tick」的周期数。NTP 每隔 <code>NTP_INTERVAL_LENGTH</code> 纳秒做一次校正，而 <code>update_wall_time()</code> 调进来的频率是 tick 频率。素材在第六节把它说成「周期性 tick 的 cycle interval」，这是错的。源码里判定跳过用的是 <code>offset &lt; real_tk-&gt;cycle_interval</code>，而 <code>offset</code> 是自上次更新以来读到的周期增量，跟 tick 一点关系都没有。NO_HZ 下可以一次跨几十万个 tick 才更新一次，<code>cycle_interval</code> 仍然是同一个常量。</p>
+<p><strong><code>cycle_interval</code>。</strong> 这是「一个 NTP 间隔」的周期数。<code>update_wall_time()</code> 每次被 tick 调进来，都会用 <code>offset &lt; real_tk-&gt;cycle_interval</code> 判断本次增量够不够一个间隔；<code>offset</code> 是自上次更新以来读到的真实周期增量，NO_HZ 下可以一次跨几十万个 tick，而 <code>cycle_interval</code> 保持不变。注意 3.10 和 5.10 的 <code>NTP_INTERVAL_LENGTH</code> 都是 <code>NSEC_PER_SEC / HZ</code>，所以它恰好等于一个 tick 周期（HZ=250 时 4ms），不是半个。</p>
 <h3 id="各版本字段对照" tabindex="-1">各版本字段对照 <a class="header-anchor" href="#各版本字段对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这块必须逐处标版本，不然你照 3.10 的字段名去 5.10 的源码里找，一个都找不到。</p>
 <div class="table-wrap"><table><thead>
@@ -413,15 +413,15 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 </tr>
 <tr>
 <td>—</td>
-<td>—</td>
 <td><code>ktime_t tkr_mono.base</code></td>
-<td><strong>5.x 新增</strong>，预备好的单调时间基准</td>
+<td><code>tkr_mono.base</code></td>
+<td>4.4 的 <code>tk_read_base</code> 里已有，预先算好的单调时间基准</td>
 </tr>
 <tr>
 <td>—</td>
 <td>—</td>
 <td><code>u64 tkr_mono.base_real</code></td>
-<td><strong>5.x 新增</strong>，预备好的墙上时间基准</td>
+<td>4.4 没有，5.10 里有，预先算好的墙上时间基准</td>
 </tr>
 <tr>
 <td><code>struct timespec raw_time</code></td>
@@ -437,9 +437,9 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 </tr>
 <tr>
 <td><code>struct timespec total_sleep_time</code></td>
-<td>同 3.10</td>
+<td>已删除（只余 <code>offs_boot</code>）</td>
 <td><code>ktime_t offs_boot</code> + <code>timespec64 monotonic_to_boot</code></td>
-<td><strong>5.x 去掉了 <code>total_sleep_time</code></strong>，改为直接维护 <code>offs_boot</code></td>
+<td>4.4 的 <code>struct timekeeper</code> 里已经没有 <code>total_sleep_time</code>；5.10 另外用 <code>monotonic_to_boot</code> 缓存 timespec 形式</td>
 </tr>
 <tr>
 <td><code>u64 xtime_sec</code></td>
@@ -449,9 +449,9 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 </tr>
 <tr>
 <td>—</td>
-<td>（4.4 也有，此处省略该列）</td>
 <td><code>unsigned long ktime_sec</code></td>
-<td>3.10 起就有；素材的字段清单漏了它</td>
+<td><code>unsigned long ktime_sec</code></td>
+<td>3.10 没有，4.4 起才有；上面代码块列的 19 个字段就是 3.10 的全部</td>
 </tr>
 <tr>
 <td><code>u32 raw_interval</code></td>
@@ -475,7 +475,7 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 <td>—</td>
 <td>—</td>
 <td><code>u32 skip_second_overflow</code></td>
-<td>5.x 新增，避免同一秒被 NTP 统计两次</td>
+<td>4.4 没有，5.10 已有，避免同一秒被 NTP 统计两次</td>
 </tr>
 <tr>
 <td><code>s32 tai_offset</code></td>
@@ -493,7 +493,7 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 <td>—</td>
 <td>—</td>
 <td><code>u8 cs_was_changed_seq</code></td>
-<td>5.x 新增</td>
+<td>4.4 没有，5.10 已有</td>
 </tr>
 <tr>
 <td>—</td>
@@ -502,7 +502,7 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 <td>4.4 起新增，闰秒的单调时间触发点</td>
 </tr>
 </tbody>
-</table></div><p>素材给的字段清单不全。按 3.10 源码逐个核，<code>struct timekeeper</code> 实际有 20 个字段：<code>clock</code>、<code>mult</code>、<code>shift</code>、<code>cycle_interval</code>、<code>cycle_last</code>、<code>xtime_interval</code>、<code>xtime_remainder</code>、<code>raw_interval</code>、<code>ntp_error</code>、<code>ntp_error_shift</code>、<code>xtime_sec</code>、<code>xtime_nsec</code>、<code>wall_to_monotonic</code>、<code>offs_real</code>、<code>total_sleep_time</code>、<code>offs_boot</code>、<code>raw_time</code>、<code>tai_offset</code>、<code>offs_tai</code>、<code>ktime_sec</code>。素材漏了 <code>ktime_sec</code> 一个，另外把 <code>cycle_interval</code> 的语义讲错了（第六节原文说它是「周期性 tick 的 cycle interval」）。<code>clock_was_set_seq</code>、<code>ntp_tick</code>、<code>ntp_err_mult</code> 这几个是 4.4 才加的，3.10 里确实没有，别去找。</p>
+</table></div><p>按 3.10 的 <code>timekeeper_internal.h</code> 逐个核，<code>struct timekeeper</code> 就是 19 个字段，上面代码块里的 19 个没有漏项；<code>ktime_sec</code> 是 4.4 才加进来的。<code>clock_was_set_seq</code>、<code>ntp_tick</code>、<code>ntp_err_mult</code> 这几个也是 4.4 才有，3.10 里别去找。</p>
 <h3 id="全局变量与保护机制" tabindex="-1">全局变量与保护机制 <a class="header-anchor" href="#全局变量与保护机制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>3.10：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timekeeper</span> <span class="hljs-title">timekeeper</span>;</span>
@@ -523,11 +523,11 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 <p>两件事变了：</p>
 <ol>
 <li><strong><code>timekeeper</code> 和它的 seqcount 被塞进同一个结构体，加上 <code>____cacheline_aligned</code>。</strong> 读路径要同时摸 <code>seq</code> 和数据，如果两者跨 cache line，每次读都是一个额外的 cache miss。塞一起就是一次。这条注释在 5.10 源码里写得很清楚：<code>The most important data for readout fits into a single 64 byte cache line</code>。</li>
-<li><strong><code>seqcount_t</code> 变成 <code>seqcount_raw_spinlock_t</code>。</strong> 后者把「序列号 + 关联的自旋锁」绑成一个对象，<code>write_seqcount_begin()</code> 里会顺带断言锁被持有了（<code>seqcount_assert()</code>），调试配置下能抓出「改了数据却没拿锁」的 bug。语义没变，还是写者独占、读者乐观重试。</li>
+<li><strong><code>seqcount_t</code> 变成 <code>seqcount_raw_spinlock_t</code>。</strong> 后者把「序列号 + 关联的自旋锁」绑成一个对象，<code>write_seqcount_begin()</code> 里会顺带断言锁被持有了（<code>lockdep_assert_held()</code>），调试配置下能抓出「改了数据却没拿锁」的 bug。语义没变，还是写者独占、读者乐观重试。</li>
 </ol>
 <p><code>shadow_timekeeper</code> 在 5.10 里依然存在，位置从「和 <code>timekeeper</code> 并列」变成了 <code>tk_core</code> 之外的独立静态变量：<code>static struct timekeeper shadow_timekeeper;</code>。</p>
 <p>shadow 的用途是缩短临界区。<code>update_wall_time()</code> 里所有繁琐的累加都在 shadow 上做，做完再一次 <code>memcpy</code> 回真的 <code>timekeeper</code>，<code>memcpy</code> 放在 <code>write_seqcount_end()</code> 之前。这样读者被卡的窗口就只有这一次内存拷贝，而不是几十轮 <code>logarithmic_accumulation()</code>。</p>
-<p>代价是：别的路径改了 <code>timekeeper</code>（比如 <code>settimeofday</code>），必须同步 shadow，否则下一次 <code>update_wall_time()</code> 会把旧数据覆盖回去。这就是 <code>timekeeping_update(tk, ..., mirror=true)</code> 里那个 <code>mirror</code> 参数的作用。5.10 把它换成了 <code>TK_MIRROR</code> 位。</p>
+<p>代价是：别的路径改了 <code>timekeeper</code>（比如 <code>settimeofday</code>），必须同步 shadow，否则下一次 <code>update_wall_time()</code> 会把旧数据覆盖回去。这就是 <code>timekeeping_update(tk, ..., mirror=true)</code> 里那个 <code>mirror</code> 参数的作用。4.4 起改用动作位掩码，5.10 里镜像对应 <code>TK_MIRROR</code>。</p>
 <hr>
 <h2 id="四base-与-offsets两条时间轴的换算基础" tabindex="-1">四、base 与 offsets：两条时间轴的换算基础 <a class="header-anchor" href="#四base-与-offsets两条时间轴的换算基础"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这一节把两套表示法摊开，因为后面的读、更新、NTP 全建立在它上面。</p>
@@ -551,7 +551,7 @@ ts.tv_nsec = (<span class="hljs-type">long</span>)(tk-&gt;xtime_nsec &gt;&gt; tk
 }
 </code></pre></div></code></pre>
 <p><code>secs</code> 是两项之和，<code>nsecs</code> 也是两项之和。<code>timekeeping_get_ns()</code> 给出「墙钟从上次更新到现在的纳秒偏移」，再加上负的 <code>wall_to_monotonic.tv_nsec</code>。</p>
-<p>注意这里 <code>nsecs</code> 允许是负数。<code>ktime_add_ns(ktime_set(secs, 0), nsecs)</code> 能处理负的纳秒增量，<code>ktime_set()</code> 建出来的基准加一个负偏移，结果自然归一化。这也是为什么 <code>wall_to_monotonic</code> 的 <code>tv_nsec</code> 那一半被要求「永远保持正的」（见 5.10 头文件注释：<code>we will ALWAYS keep the tv_nsec part positive so we can use the usual normalization</code>），负号全部由 <code>tv_sec</code> 那部分承担。</p>
+<p>注意这里 <code>nsecs</code> 不是负数：<code>timekeeping_get_ns()</code> 非负，而 <code>wall_to_monotonic.tv_nsec</code> 被要求「永远保持正的」（见 5.10 头文件注释：<code>we will ALWAYS keep the tv_nsec part positive so we can use the usual normalization</code>），负号全部由 <code>tv_sec</code> 那部分承担。所以 <code>ktime_add_ns(ktime_set(secs, 0), nsecs)</code> 收到的始终是非负的纳秒增量。</p>
 <h3 id="5.x-的表示法base--增量" tabindex="-1">5.x 的表示法：<code>base</code> + 增量 <a class="header-anchor" href="#5.x-的表示法base--增量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>5.10 把上式的两个「常数部分」提前算好：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 5.10, tk_update_ktime_data() 的核心 */</span>
@@ -571,7 +571,7 @@ ktime 口径的单调读法是：
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 5.10 简化形式，实际代码走 timekeeping_get_ns(&amp;tk-&gt;tkr_mono) */</span>
 now = ktime_to_ns(tkr-&gt;base) + timekeeping_delta_to_ns(tkr, delta);
 </code></pre></div></code></pre>
-<p>一次加法代替两次加法加一次归一化。收益不只在读路径上，更在 VDSO 上：用户态直接读 <code>base</code> 和 <code>mult</code>/<code>shift</code> 自己算，省掉一次系统调用。所以 5.x 愿意付「每次更新时多算一次 <code>base</code>」的代价。</p>
+<p>一次加法代替两次加法加一次归一化。VDSO 也受益：用户态直接读 <code>base</code> 和 <code>mult</code>/<code>shift</code> 自己算，省掉一次系统调用。所以 5.x 愿意付「每次更新时多算一次 <code>base</code>」的代价。</p>
 <h3 id="各-clock-的-base--offset-组合" tabindex="-1">各 clock 的 base / offset 组合 <a class="header-anchor" href="#各-clock-的-base--offset-组合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这张表是全篇最该记住的一张。左列是你要的 clock，右列是怎么从硬件增量拼出来。</p>
 <div class="table-wrap"><table><thead>
@@ -605,7 +605,7 @@ now = ktime_to_ns(tkr-&gt;base) + timekeeping_delta_to_ns(tkr, delta);
 <td><code>CLOCK_BOOTTIME</code></td>
 <td><code>MONOTONIC + total_sleep_time</code></td>
 <td><code>MONOTONIC + offs_boot</code></td>
-<td>唯一随睡眠调整的 clock</td>
+<td>在单调轴基础上额外加睡眠时间</td>
 </tr>
 <tr>
 <td><code>CLOCK_TAI</code></td>
@@ -644,7 +644,7 @@ now = ktime_to_ns(tkr-&gt;base) + timekeeping_delta_to_ns(tkr, delta);
 <p>没有 <code>timekeeping_get_ns()</code>。也就是<strong>完全没有碰硬件</strong>，直接返回上次 <code>update_wall_time()</code> 留下的值。所以它的误差上限是一整个更新间隔（HZ=250 时约 4ms），好处是快，快到你愿意在一个热循环里反复调。</p>
 <p>5.10 的对应函数叫 <code>ktime_get_coarse_real_ts64()</code> / <code>ktime_get_coarse_ts64()</code>，逻辑一样，只是返回 <code>timespec64</code>。函数名变了，<code>current_kernel_time()</code> 在 5.x 已被删除，这是移植代码时最常见的编译错误之一。</p>
 <h3 id="warn_ontimekeeping_suspended-的来历" tabindex="-1"><code>WARN_ON(timekeeping_suspended)</code> 的来历 <a class="header-anchor" href="#warn_ontimekeeping_suspended-的来历"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>ktime_get()</code> 开头有一句 <code>WARN_ON(timekeeping_suspended)</code>。suspend 流程里 timekeeping 会把自己标成 <code>suspended = 1</code>（第十五节），这期间 clocksource 或被断电，<code>read()</code> 出来的值毫无意义。这个断言就是在抓「有人在 suspend 中间去读时间」。</p>
+<p><code>ktime_get()</code> 开头有一句 <code>WARN_ON(timekeeping_suspended)</code>。suspend 流程里 timekeeping 会把自己标成 <code>suspended = 1</code>（第十五节），这期间 clocksource 可能被断电，<code>read()</code> 出来的值毫无意义。这个断言就是在抓「有人在 suspend 中间去读时间」。</p>
 <p><code>__getnstimeofday()</code> 的处理更克制：读完了、算完了，最后才判断，返回 <code>-EAGAIN</code>。源码注释写得很直白：<code>Do not bail out early, in case there were callers still using the value, even in the face of the WARN_ON.</code> 该给的错误码给，但别把半截数据丢给人家。</p>
 <hr>
 <h2 id="五read-路径为什么读时间不需要锁" tabindex="-1">五、read 路径：为什么读时间不需要锁 <a class="header-anchor" href="#五read-路径为什么读时间不需要锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -689,8 +689,8 @@ now = ktime_to_ns(tkr-&gt;base) + timekeeping_delta_to_ns(tkr, delta);
     <span class="hljs-keyword">return</span> clock-&gt;read(clock);
 }
 </code></pre></div></code></pre>
-<p>为什么要 <code>READ_ONCE</code>？注释解释得清楚：seqcount 保证你不会读到<strong>不一致的值</strong>，但不保证<strong>不崩</strong>。极端情况下 <code>tkr-&gt;clock</code> 会在「读到指针」和「拿指针去调 <code>read()</code>」之间被换源改掉，那么一个 clocksource 的 <code>read()</code> 函数就被喂了另一个 clocksource 的指针。轻则算错，重则空指针。<code>READ_ONCE</code> 让编译器只读一次，配合换源时的 <code>stop_machine()</code>（第十节的换源流程），把窗口压死。</p>
-<p>第二处是 <code>timekeeping_get_delta()</code>，5.10 里它<strong>嵌套了第二次 seqcount</strong>：</p>
+<p>为什么要 <code>READ_ONCE</code>？注释解释得清楚：seqcount 保证你不会读到<strong>不一致的值</strong>，但不保证<strong>不崩</strong>。极端情况下 <code>tkr-&gt;clock</code> 会在「读到指针」和「拿指针去调 <code>read()</code>」之间被换源改掉，那么一个 clocksource 的 <code>read()</code> 函数就被喂了另一个 clocksource 的指针。轻则算错，重则空指针。<code>READ_ONCE</code> 让编译器只读一次，配合换源时的 <code>stop_machine()</code>，把窗口压死。</p>
+<p>第二处是 <code>timekeeping_get_delta()</code>。开了 <code>CONFIG_DEBUG_TIMEKEEPING</code> 时，5.10 在这里<strong>嵌套了第二次 seqcount</strong>（默认配置走的是不嵌套的那个版本）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">do</span> {
     seq = read_seqcount_begin(&amp;tk_core.seq);
     now  = tk_clock_read(tkr);
@@ -774,7 +774,7 @@ raw_spin_unlock_irqrestore(&amp;timekeeper_lock, flags);
 <td>两次读序列号 + 选下标</td>
 <td>好</td>
 <td><strong>能</strong></td>
-<td>是（fast timer）</td>
+<td>是（fast timekeeper）</td>
 </tr>
 </tbody>
 </table></div><p>选 <code>seqcount</code> 的理由：写者频率是 tick 级别（HZ=250 就是每秒 250 次），读频率是百万级每秒。让稀有的写者去承担「推进序列号 + 让读者重试」的成本，比让海量的读者去抢锁划算得多。</p>
@@ -819,7 +819,7 @@ raw_spin_unlock_irqrestore(&amp;timekeeper_lock, flags);
 <li><strong>改 <code>wall_to_monotonic</code> 和 <code>xtime_sec</code> 是同一个临界区里的</strong>。中间任何时刻读者都不能进来，否则会看到「新墙上时间 + 旧偏移」的组合，<code>CLOCK_MONOTONIC</code> 就跳了。</li>
 <li><strong><code>clock_was_set()</code> 在临界区外面调</strong>。它要通知 hrtimer 重算，要唤起点东西，放在 seqcount 里面等于让读者陪着等。</li>
 </ol>
-<p>5.10 里 <code>do_settimeofday()</code> 改成了 <code>do_settimeofday64()</code>，收 <code>timespec64</code>，<code>timekeeping_update()</code> 的 <code>bool</code> 参数换成了 <code>TK_CLEAR_NTP | TK_MIRROR | TK_CLOCK_WAS_SET</code> 位掩码。结构没变。</p>
+<p>4.4 起 <code>do_settimeofday()</code> 就改成了 <code>do_settimeofday64()</code>，收 <code>timespec64</code>；<code>timekeeping_update()</code> 也从 <code>timekeeping_update(tk, true, true)</code> 换成了位掩码 <code>TK_CLEAR_NTP | TK_MIRROR | TK_CLOCK_WAS_SET</code>。5.10 结构没变。</p>
 <h3 id="序列号还会被用作版本号" tabindex="-1">序列号还会被用作版本号 <a class="header-anchor" href="#序列号还会被用作版本号"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>clock_was_set_seq</code>（4.4 起）和 <code>cs_was_changed_seq</code>（5.x）是独立的计数器，不参与 seqcount 的奇偶判定，而是当「事件序号」用。hrtimer 在中断里缓存一份偏移量，下次进来先比 <code>cwsseq</code> 有没有变，变了才重新读 <code>offs_real</code> / <code>offs_boot</code> / <code>offs_tai</code>。这样改时间的处理器不会被 hrtimer 中断反复拖进去重读。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 5.10, ktime_get_update_offsets_now() 节选 */</span>
@@ -906,7 +906,7 @@ raw_spin_unlock_irqrestore(&amp;timekeeper_lock, flags);
  */</span>
 <span class="hljs-keyword">return</span> ktime_add_ns(ktime_set(secs, <span class="hljs-number">0</span>), nsecs);
 </code></pre></div></code></pre>
-<p>源码里这句注释就是答案。<code>ktime_set(secs, 0)</code> 先把秒部建好，<code>ktime_add_ns()</code> 再把纳秒增量加进去，两段域各自归一化。如果图省事直接算 <code>secs * NSEC_PER_SEC + nsecs</code>，在 32 位机上是 <code>s64</code> 乘法，<code>secs</code> 是 2026 年那种量级时，<code>2026 年 × 1e9</code> 不会溢出（才 1.8e18，<code>s64</code> 顶得住），但再过两百年就顶不住了。内核选了从一开始就不给自己埋雷。</p>
+<p>源码里这句注释就是答案。<code>ktime_set(secs, 0)</code> 先把秒部建好，<code>ktime_add_ns()</code> 再把纳秒增量加进去，两段域各自归一化。如果图省事直接算 <code>secs * NSEC_PER_SEC + nsecs</code>，在 32 位机上是 <code>s64</code> 乘法，<code>secs</code> 是 2026 年的时间戳、约 1.8e9 秒，乘 1e9 约 1.8e18，<code>s64</code> 现在顶得住，但再过两百年就顶不住了。内核选了从一开始就不给自己埋雷。</p>
 <p><code>timespec_valid_strict()</code> 校验的就是这两条边界：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tv_sec  ∈ [0, KTIME_SEC_MAX)
 tv_nsec ∈ [0, NSEC_PER_SEC)
@@ -940,11 +940,12 @@ tv_nsec ∈ [0, NSEC_PER_SEC)
 <p>一次 64 位乘法和一次移位，代替了一次 64 位除法。这是整个时间子系统里最值钱的一个技巧。</p>
 <p>「32.32 定点数」这个说法要拆开看。<code>mult</code> 本身只有 32 位，所以它不能同时容纳 32 位整数和 32 位小数。真正的表示范围是「<code>shift</code> 位小数 + <code>(32 - shift)</code> 位整数」。之所以叫 32.32，指的是<strong>运算过程中</strong>：<code>cycles * mult</code> 这一步，如果 <code>cycles</code> 是 32 位、<code>mult</code> 是 32 位，乘积就是 64 位，正好是一份「32 位整数部分 + 32 位小数部分」的 32.32 数，右移 <code>shift</code> 位就得到纳秒。所以 32.32 描述的是乘积的形态，不是 <code>mult</code> 的形态。</p>
 <h3 id="具体数值" tabindex="-1">具体数值 <a class="header-anchor" href="#具体数值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>以 <code>init_tsc_clocksource()</code> 这一类初始化逻辑为例，clocksource 注册时会调：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 各版本一致的核心表达式，v3.10 ~ v6.x */</span>
-clocksource_calc_mult_shift(&amp;cs-&gt;mult, &amp;cs-&gt;shift, freq, maxsec);
+<p>clocksource 注册时，时钟源核心会调（3.10 和 5.10 同名、参数顺序也相同）：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* clocksource.c 里的调用，v3.10 ~ v5.10 一致；scale 是注册比例，多数驱动为 1 */</span>
+clocks_calc_mult_shift(&amp;cs-&gt;mult, &amp;cs-&gt;shift, freq,
+                       NSEC_PER_SEC / scale, sec * scale);
 </code></pre></div></code></pre>
-<p><code>clocksource_calc_mult_shift()</code> 按「<code>mult</code> 不溢出、相对误差最小」两个约束挑参数，挑出来的 <code>shift</code> 大致落在 20 到 30 之间。以 24MHz 为例，每周期 41.666...纳秒，<code>mult/2^shift</code> 要逼近这个值。取 <code>shift = 26</code>，那么 <code>mult ≈ 41.6667 × 2^26 ≈ 2.796e9</code>，塞得进 <code>u32</code>（上限 4.29e9）。取 <code>shift = 28</code> 就溢出了。函数自己会算这个边界，你不用手推。</p>
+<p><code>clocks_calc_mult_shift()</code> 按「<code>mult</code> 不溢出、相对误差最小」两个约束挑参数，对常见的 MHz 级以上时钟源，挑出来的 <code>shift</code> 大致落在 20 到 30 之间。以 24MHz 为例，每周期 41.666...纳秒，<code>mult/2^shift</code> 要逼近这个值。取 <code>shift = 26</code>，那么 <code>mult ≈ 41.6667 × 2^26 ≈ 2.796e9</code>，塞得进 <code>u32</code>（上限 4.29e9）。取 <code>shift = 28</code> 就溢出了。函数自己会算这个边界，你不用手推。</p>
 <p>这个函数的具体选值算法我没逐行核对，标「未验证」。但 <code>shift</code> 的典型取值区间和「乘积 64 位、右移还原纳秒」这个结构是确定的。</p>
 <h3 id="clocksource_cyc2ns" tabindex="-1"><code>clocksource_cyc2ns()</code> <a class="header-anchor" href="#clocksource_cyc2ns"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>include/linux/clocksource.h</code> 里的内联函数，3.10 到 6.x 一直是这个形状：</p>
@@ -966,7 +967,7 @@ clocksource_calc_mult_shift(&amp;cs-&gt;mult, &amp;cs-&gt;shift, freq, maxsec);
 <ol>
 <li><strong><code>(u64) cycles</code> 的强转是必需的。</strong> 如果 <code>cycles</code> 是 32 位而 <code>mult</code> 也是 32 位，不转成 64 位就直接乘，乘积截断成 32 位，结果完全错。</li>
 <li><strong><code>&gt;&gt; shift</code> 是逻辑右移</strong>，作用在 <code>u64</code> 上。</li>
-<li><strong>函数返回 <code>s64</code></strong>，但中间全是无符号运算。<code>cycles * mult</code> 的最大值：<code>cycles</code> 最大约 2^32，<code>mult</code> 最大约 2^32，乘积能顶到 2^64。右移之后落在 <code>u64</code> 能表示的范围内，再当 <code>s64</code> 用。</li>
+<li><strong>函数返回 <code>s64</code></strong>，但中间全是无符号运算。<code>cycle_t</code> 在 64 位平台上是 <code>u64</code>，正常调用传入的是距上次更新的增量，不会大到让乘积溢出；右移后的结果落在 <code>s64</code> 范围内。</li>
 </ol>
 <h3 id="和-ntp-结合后的版本" tabindex="-1">和 NTP 结合后的版本 <a class="header-anchor" href="#和-ntp-结合后的版本"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>timekeeping_get_ns()</code> 用的不是纯 <code>clocksource_cyc2ns()</code>，而是把「累计的小数部分」也加进去了：</p>
@@ -987,7 +988,7 @@ timekeeping_get_ns(tk)
 </ul>
 <p>这个式子也解释了 RAW 轴和 MONO 轴的本质差别。5.10 里 <code>tkr_raw</code> 的 <code>xtime_nsec</code> 同样是左移存储的，<code>timekeeping_delta_to_ns()</code> 对两条轴一视同仁。区别在分子上那个 <code>mult</code>：RAW 轴用的是 <code>tkr_raw.mult</code>，NTP 从不碰它。所以 RAW 轴累出来的就是硬件计数器的真实速率，误差只剩定点截断那一项，没有 NTP 的干预痕迹。</p>
 <h3 id="常见频率的-multshift-对照" tabindex="-1">常见频率的 mult/shift 对照 <a class="header-anchor" href="#常见频率的-multshift-对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>shift</code> 和 <code>mult</code> 是运行时算出来的。下表按「<code>mult</code> 落进 <code>u32</code> 且相对误差最小」那一档估算，<strong>只是示意</strong>，实际值以 <code>clocksource_calc_mult_shift()</code> 的输出为准（未验证）：</p>
+<p><code>shift</code> 和 <code>mult</code> 是运行时算出来的。下表按「<code>mult</code> 落进 <code>u32</code>」那一档估算，<strong>只是示意</strong>，实际值以 <code>clocks_calc_mult_shift()</code> 的输出为准：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>频率</th>
@@ -1004,7 +1005,7 @@ timekeeping_get_ns(tk)
 <td>10,000,000</td>
 <td>8</td>
 <td>2,560,000,000</td>
-<td>约 0.4 ppm</td>
+<td>约 0.4 ppb</td>
 <td>jiffies 模拟时钟源（<code>clocksource_default_clock()</code>）</td>
 </tr>
 <tr>
@@ -1012,7 +1013,7 @@ timekeeping_get_ns(tk)
 <td>41.6667</td>
 <td>26</td>
 <td>约 2,796,202,667</td>
-<td>约 0.36 ppm</td>
+<td>约 0.36 ppb</td>
 <td>ARM Generic Timer 常见频率</td>
 </tr>
 <tr>
@@ -1020,7 +1021,7 @@ timekeeping_get_ns(tk)
 <td>20</td>
 <td>27</td>
 <td>2,684,354,560</td>
-<td>约 0.37 ppm</td>
+<td>约 0.37 ppb</td>
 <td>部分 ARM / RISC-V SoC</td>
 </tr>
 <tr>
@@ -1028,7 +1029,7 @@ timekeeping_get_ns(tk)
 <td>1</td>
 <td>30</td>
 <td>1,073,741,824</td>
-<td>约 0.93 ppm</td>
+<td>约 0.93 ppb</td>
 <td>高频 TSC</td>
 </tr>
 <tr>
@@ -1036,27 +1037,27 @@ timekeeping_get_ns(tk)
 <td>0.2857</td>
 <td>30</td>
 <td>约 306,783,378</td>
-<td>约 3.3 ppm</td>
+<td>约 3.3 ppb</td>
 <td>x86 TSC（invariant）</td>
 </tr>
 </tbody>
-</table></div><p>25MHz 那一档要单独说：每周期 40ns，<code>shift = 27</code> 时 <code>mult = 40 × 2^27 = 5,368,709,120</code>，已经越过 <code>u32</code> 上限 <code>4,294,967,295</code>，只能退到 <code>shift = 26</code>，<code>mult = 2,684,354,560</code>。<strong>这一档是「shift 选小了精度掉、选大了溢出」最典型的例子。</strong></p>
-<p>最后一行那种情况最值得看：<code>shift = 30</code> 时 <code>mult ≈ 3.07e8</code>，只有 <code>u32</code> 上限的 7%。这说明定点数的小数位还剩很多余量，<code>cycles * mult</code> 的乘积离 64 位上限还远。反过来，24MHz 那一行 <code>mult</code> 已经快到 2.8e9，<code>shift</code> 只要多一位就溢出。<strong>频率越低，要用的小数位越多，<code>u32</code> 的余量越紧。</strong> 这就是 <code>shift</code> 落在 20~30 这个区间的原因。</p>
+</table></div><p>再比如 25MHz：每周期 40ns，<code>shift = 27</code> 时 <code>mult = 40 × 2^27 = 5,368,709,120</code>，已经越过 <code>u32</code> 上限 <code>4,294,967,295</code>，只能退到 <code>shift = 26</code>，<code>mult = 2,684,354,560</code>。<strong>这一档是「shift 选小了精度掉、选大了溢出」最典型的例子。</strong></p>
+<p>最后一行那种情况最值得看：<code>shift = 30</code> 时 <code>mult ≈ 3.07e8</code>，只有 <code>u32</code> 上限的 7%。这说明定点数的小数位还剩很多余量，<code>cycles * mult</code> 的乘积离 64 位上限还远。反过来，24MHz 那一行 <code>mult</code> 已经快到 2.8e9，<code>shift</code> 只要多一位就溢出。<strong>频率越低，要用的小数位越多，<code>u32</code> 的余量越紧。</strong> 常用高频 clocksource 的 <code>shift</code> 就落在 20~30 这个区间。</p>
 <hr>
 <h2 id="九精度损失从哪来" tabindex="-1">九、精度损失从哪来 <a class="header-anchor" href="#九精度损失从哪来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>定点换算一定有误差。关键是算清误差有多大、会不会累积、能不能修。</p>
 <h3 id="第一处mult-本身是近似值" tabindex="-1">第一处：<code>mult</code> 本身是近似值 <a class="header-anchor" href="#第一处mult-本身是近似值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>mult / 2^shift</code> 只能逼近 <code>1e9 / freq</code>，无法精确相等（除非 <code>freq</code> 恰好是 2 的幂且能整除 <code>1e9</code>）。截断到 <code>u32</code> 之后，相对误差的量级是：</p>
+<p><code>mult / 2^shift</code> 只能逼近 <code>1e9 / freq</code>，无法保证精确相等（除非 <code>1e9 / freq × 2^shift</code> 恰好是整数且塞得进 <code>u32</code>）。截断到 <code>u32</code> 之后，相对误差的量级是：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>相对误差 ≈ 1 / mult
 </code></pre></div></code></pre>
-<p><code>mult ≈ 2.8e9</code> 时，相对误差约 <code>3.6e-10</code>，也就是约 0.36 ppm。一秒对应 1e9 纳秒，误差约 0.36 纳秒/秒。一天累积不到 31 微秒。这个量级完全可接受，而且这不是「漂移」，是恒定比例的速度偏差，NTP 一看就能测出来（第十一节）。</p>
-<p><code>mult</code> 越小，相对误差越大。3.5GHz TSC 那一行 <code>mult ≈ 3.07e8</code>，相对误差约 <code>3.3e-9</code>，也就是 3.3 ppm。但这个 3.3ppm 是相对<strong>纳秒</strong>的，不是相对<strong>秒</strong>的。<code>cycles = 3.5e9</code> 时，<code>cycles * mult</code> 的量级是 <code>1.07e18</code>，离 <code>2^63</code> 还有 8 倍余量，右移 30 位之后结果的相对误差依然是 <code>1/mult</code> 那一档。</p>
+<p><code>mult ≈ 2.8e9</code> 时，相对误差约 <code>3.6e-10</code>，也就是约 0.36 ppb（十亿分之一）。一秒对应 1e9 纳秒，误差约 0.36 纳秒/秒。一天累积不到 31 微秒。这个量级完全可接受，而且这不是「漂移」，是恒定比例的速度偏差，NTP 一看就能测出来（第十一节）。</p>
+<p><code>mult</code> 越小，相对误差越大。3.5GHz TSC 那一行 <code>mult ≈ 3.07e8</code>，相对误差约 <code>3.3e-9</code>，也就是 3.3 ppb。<code>cycles = 3.5e9</code> 时，<code>cycles * mult</code> 的量级是 <code>1.07e18</code>，离 <code>2^63</code> 还有约 8 倍余量，右移 30 位之后结果的相对误差依然是 <code>1/mult</code> 那一档。</p>
 <h3 id="第二处右移截断每次读都丢" tabindex="-1">第二处：右移截断，每次读都丢 <a class="header-anchor" href="#第二处右移截断每次读都丢"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>nsec = (delta * mult + xtime_nsec) &gt;&gt; shift;
 </code></pre></div></code></pre>
 <p><code>&gt;&gt;</code> 是截断，不是四舍五入。丢掉的是 <code>shift</code> 位以下的小数，最多 <code>2^-shift</code> 个纳秒。</p>
 <p>但注意：<code>xtime_nsec</code> 是<strong>持久化</strong>的，它保留着上次更新时留下的零头。所以这次读丢掉的截断量，下一次计算时还在 <code>xtime_nsec</code> 里参与运算，不会凭空消失。也就是说，<strong>读路径上的截断是可恢复的</strong>，累加路径才决定长期精度。</p>
-<p>真正会累积的是 <code>update_wall_time()</code> 那一侧。3.10 的完整循环：</p>
+<p>真正会累积的是 <code>update_wall_time()</code> 那一侧。下面是累加逻辑的简化示意（3.10 实际走后面的 <code>logarithmic_accumulation()</code>，一次处理 2 的幂倍 interval）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>while (offset &gt;= cycle_interval) {
     offset -= cycle_interval;
     xtime_nsec += xtime_interval;     /* 一个 interval 的「左移纳秒」 */
@@ -1085,14 +1086,14 @@ interval = (<span class="hljs-type">cycle_t</span>) tmp;
 <p><code>NTP_INTERVAL_LENGTH &lt;&lt; shift</code> 除以 <code>mult</code>，得到「这么多纳秒对应多少个周期」。<code>tmp += clock-&gt;mult / 2</code> 是<strong>四舍五入</strong>（加半个除数）。<code>if (tmp == 0) tmp = 1;</code> 是个保护：极慢的 clocksource 会算出来 0 个周期，那就至少算 1 个，不然 <code>cycle_interval</code> 为 0 会让后面的 <code>while (offset &gt;= cycle_interval)</code> 变成死循环。</p>
 <p>取整之后，<code>interval * mult</code> 和原来的 <code>ntpinterval</code> 之间又差了一点，这就是上面那个 <code>xtime_remainder</code>。</p>
 <h3 id="第四处ntp_interval_length-与-tick-的差异" tabindex="-1">第四处：<code>NTP_INTERVAL_LENGTH</code> 与 tick 的差异 <a class="header-anchor" href="#第四处ntp_interval_length-与-tick-的差异"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>NTP 的校正周期不是 tick 周期。tick 是 4ms（HZ=250），而 <code>NTP_INTERVAL_LENGTH</code> 是另一回事。两者不相等，意味着<strong>每次 tick 只是「能凑够一个 interval」才推进</strong>，凑不够就跳过：</p>
+<p><code>NTP_INTERVAL_FREQ</code> 就是 <code>HZ</code>（3.10 和 5.10 相同），所以 <code>NTP_INTERVAL_LENGTH = NSEC_PER_SEC / HZ</code>，正好是一个 tick 周期（HZ=250 时 4ms）。但 tick 只是发起更新的时机，<strong>真正推进多少由这次读到的 <code>offset</code> 决定</strong>，够一个 interval 才推进，不够就跳过：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>offset = (clock-&gt;read(clock) - clock-&gt;cycle_last) &amp; clock-&gt;mask;
 
 <span class="hljs-comment">/* Check if there&#x27;s really nothing to do */</span>
 <span class="hljs-keyword">if</span> (offset &lt; real_tk-&gt;cycle_interval)
     <span class="hljs-keyword">goto</span> out;
 </code></pre></div></code></pre>
-<p>这就是为什么 <code>cycle_interval</code> 不能理解成「tick 的周期数」。tick 频率变了（<code>CONFIG_HZ</code> 不同），<code>cycle_interval</code> 不变。</p>
+<p>所以 <code>cycle_interval</code> 是按 <code>NTP_INTERVAL_LENGTH</code> 算出的固定周期数，HZ 变了它会变，但同一次更新里 tick 事件是否迟到不影响它。</p>
 <h3 id="误差能不能消" tabindex="-1">误差能不能消 <a class="header-anchor" href="#误差能不能消"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>能，而且是 NTP 在消。第十一节。</p>
 <h3 id="小结损失的量级" tabindex="-1">小结：损失的量级 <a class="header-anchor" href="#小结损失的量级"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1107,7 +1108,7 @@ interval = (<span class="hljs-type">cycle_t</span>) tmp;
 <tbody>
 <tr>
 <td><code>mult</code> 截断</td>
-<td>约 0.4~3 ppm</td>
+<td>约 0.4~3 ppb</td>
 <td>会，但恒定</td>
 <td>NTP 的 freq 校正</td>
 </tr>
@@ -1139,7 +1140,7 @@ interval = (<span class="hljs-type">cycle_t</span>) tmp;
 </table></div><p>最后一行才是多数系统的真瓶颈。24MHz 的 counter，一个周期就是 41.7ns，<code>clock_gettime</code> 的最低位再怎么算也不会比这更准。想再准，只能换硬件或者干脆用 <code>CLOCK_MONOTONIC_RAW</code> 绕开 NTP 自己算。</p>
 <hr>
 <h2 id="十更新路径tk_update_ktime_data" tabindex="-1">十、更新路径：tk_update_ktime_data <a class="header-anchor" href="#十更新路径tk_update_ktime_data"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这一节拆 <code>update_wall_time()</code> 的全流程。3.10 和 5.10 的结构基本一样，后者多了一个 <code>tk_update_ktime_data()</code> 函数把预计算单独抽出来。</p>
+<p>这一节拆 <code>update_wall_time()</code> 的全流程。3.10 和 5.10 的结构基本一样，5.10 用 <code>tk_update_ktime_data()</code> 把 base 的预计算单独抽了出来（4.4 已有这个函数）。</p>
 <h3 id="3.10-的完整流程" tabindex="-1">3.10 的完整流程 <a class="header-anchor" href="#3.10-的完整流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">update_wall_time</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -1201,7 +1202,7 @@ out:
 <p><strong>(2) 读硬件算 <code>offset</code>。</strong> <code>&amp; clock-&gt;mask</code> 处理回绕。<code>CONFIG_ARCH_USES_GETTIMEOFFSET</code> 那条分支是给那些「没法直接读 counter」的老架构留的后路，直接把 <code>offset</code> 设成一个 interval。</p>
 <p><strong>(3) 不够一个 interval 就跳过。</strong> 这是「timekeeping 按自己的节奏更新」的实现位置。tick 来了但时间不够，就什么也不做。</p>
 <p><strong>(4) <code>ilog2</code> 定步长。</strong> 这是 NO_HZ 的关键优化。假设系统刚从深度空闲里醒过来，<code>offset</code> 是 100 万个 interval。如果一个个吃，<code>while</code> 循环要转 100 万次，全程握着 <code>timekeeper_lock</code>。用「2 的幂倍」的策略：第一次吃 <code>2^k</code> 个 interval，第二次吃 <code>2^(k-1)</code> 个，……，总共只要大约 <code>k</code> 轮。<code>logarithmic_accumulation</code> 就是这么得名的。</p>
-<p><code>maxshift</code> 那一行是个防溢出保护：保证 <code>xtime_interval &lt;&lt; shift</code> 不会超过 <code>s64</code>。</p>
+<p><code>maxshift</code> 那一行是防溢出保护：保证 <code>ntp_tick_length() &lt;&lt; shift</code> 不会超过 <code>s64</code>（源码注释：Bound shift to one less than what overflows tick_length）。</p>
 <p><strong>(5) <code>logarithmic_accumulation()</code>。</strong> 一次吃掉 <code>shift</code> 级的量：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">cycle_t</span> <span class="hljs-title function_">logarithmic_accumulation</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk, <span class="hljs-type">cycle_t</span> offset,
                                         u32 shift)</span>
@@ -1241,7 +1242,7 @@ out:
 <p>注意 <code>raw_time</code> 在 3.10 里是 <code>timespec</code>，所以这段有 <code>do_div</code> 的秒进位。5.10 把 RAW 轴改成了 <code>tkr_raw.xtime_nsec</code>（左移纳秒），进位逻辑就变成和 <code>mono</code> 轴一样的右移比较了，<code>do_div</code> 消失。</p>
 <p><strong>(6) <code>timekeeping_adjust(tk, offset)</code>。</strong> NTP 校正最后一轮，第十一节。<code>offset</code> 是吃完所有整 interval 之后剩下的零头周期。</p>
 <p><strong>(7) <code>accumulate_nsecs_to_secs(tk)</code>。</strong> 最后把 <code>xtime_nsec</code> 里攒够的整秒挤到 <code>xtime_sec</code> 里，顺带处理闰秒。</p>
-<p><strong>(8) 提交。</strong> 进 seqcount，把 shadow 拷回真的 <code>timekeeper</code>，再调 <code>timekeeping_update()</code>。注释说得很明确：<code>The memcpy must come last. Do not put anything here!</code>（5.10）——<code>memcpy</code> 之后不能再碰任何东西，否则读者会看到一个半新半旧的 <code>timekeeper</code>。</p>
+<p><strong>(8) 提交。</strong> 进 seqcount，3.10 先把 shadow 拷回真的 <code>timekeeper</code>，再调 <code>timekeeping_update()</code>。5.10 把顺序反了过来：先 <code>timekeeping_update()</code>，最后才 <code>memcpy</code>；对应的注释是 <code>The memcpy must come last. Do not put anything here!</code>。</p>
 <h3 id="5.10-的-tk_update_ktime_data" tabindex="-1">5.10 的 <code>tk_update_ktime_data()</code> <a class="header-anchor" href="#5.10-的-tk_update_ktime_data"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>5.10 把「算 <code>base</code>」这一步单独抽出来，叫 <code>tk_update_ktime_data()</code>。这是全篇最该逐行读的函数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/*
@@ -1278,7 +1279,7 @@ out:
 </code></pre></div></code></pre>
 <p>三个要点：</p>
 <p><strong>第一，<code>base</code> 只是「常数部分」的重排，不引入新信息。</strong> 推导里那行 <code>nsec = base_mono + now()</code> 中的 <code>now()</code> 就是硬件增量换算后的纳秒。把它挪到读路径上，每次读少一次加法和一次归一化。</p>
-<p><strong>第二，<code>ktime_sec</code> 的进位。</strong> <code>wall_to_monotonic.tv_nsec</code> 和 <code>xtime_nsec &gt;&gt; shift</code> 各自都小于 <code>NSEC_PER_SEC</code>，加起来会到 <code>2e9 - 2</code>。所以要判一次 <code>&gt;= NSEC_PER_SEC</code>，进位到 <code>seconds</code>。不做这一步，<code>ktime_sec</code> 会少一秒。这是 5.x 引入 <code>base</code> 时新加的坑，3.10 没有这个问题（3.10 的 <code>ktime_sec</code> 在哪个函数里维护，未验证）。</p>
+<p><strong>第二，<code>ktime_sec</code> 的进位。</strong> <code>wall_to_monotonic.tv_nsec</code> 和 <code>xtime_nsec &gt;&gt; shift</code> 各自都小于 <code>NSEC_PER_SEC</code>，加起来会到 <code>2e9 - 2</code>。所以要判一次 <code>&gt;= NSEC_PER_SEC</code>，进位到 <code>seconds</code>。不做这一步，<code>ktime_sec</code> 会少一秒。3.10 没有 <code>ktime_sec</code> 这个字段，这个进位是 <code>tk_update_ktime_data()</code> 里要处理的事。</p>
 <p><strong>第三，<code>raw</code> 轴的 <code>base</code> 只取 <code>raw_sec</code>。</strong> <code>tkr_raw.base = ns_to_ktime(tk-&gt;raw_sec * NSEC_PER_SEC)</code>，不带任何偏移。因为 <code>CLOCK_MONOTONIC_RAW</code> 就是从 0 起算的纯硬件时间，没有偏移可言。</p>
 <p><code>tk_update_ktime_data()</code> 在哪儿被调？</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 5.10, timekeeping_update() */</span>
@@ -1318,11 +1319,11 @@ out:
 <li><code>TK_MIRROR</code> 的 <code>memcpy</code> <strong>放在最后</strong>。注释写得很直白：<code>The mirroring of the data to the shadow-timekeeper needs to happen last here to ensure we don't over-write the timekeeper structure on the next update with stale data.</code> 如果提前镜像，中间几步的修改就没进 shadow，下一轮 <code>update_wall_time()</code> 会用旧的 shadow 覆盖回去。</li>
 </ol>
 <h3 id="ntp_interval_length" tabindex="-1"><code>NTP_INTERVAL_LENGTH</code> <a class="header-anchor" href="#ntp_interval_length"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>这个宏决定「多久校正一次」。素材没给值，我查到的定义（3.8 起引入 <code>NTP_INTERVAL_LENGTH</code> 宏，之前是 <code>NTP_INTERVAL_FREQ</code>）在 <code>include/linux/timex.h</code> 或 <code>ntp_internal.h</code>：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> NTP_INTERVAL_FREQ  (HZ &lt;&lt; 1)</span>
+<p>这个宏决定「多久更新一次」。我在 3.10 和 5.10 的 <code>include/linux/timex.h</code> 里查到的定义相同：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> NTP_INTERVAL_FREQ  (HZ)</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> NTP_INTERVAL_LENGTH (NSEC_PER_SEC/NTP_INTERVAL_FREQ)</span>
 </code></pre></div></code></pre>
-<p><code>HZ&lt;&lt;1</code> 就是 tick 频率的两倍，所以 <code>NTP_INTERVAL_LENGTH</code> 是半个 tick 周期。HZ=250 时约 2ms；HZ=1000 时约 0.5ms。这个「取什么值」我标「未验证」，因为不同版本或做过微调，但<strong>它和 tick 频率挂钩、不是 tick 周期本身</strong>这一点是确定的。</p>
+<p><code>NTP_INTERVAL_LENGTH</code> 就是一个 tick 周期：HZ=250 时 4ms，HZ=1000 时 1ms。上一版写的 <code>HZ &lt;&lt; 1</code>（半个 tick）是错的，3.10 和 5.10 都不是那个样子。</p>
 <hr>
 <h2 id="十一ntp-校正offset-与-freq" tabindex="-1">十一、NTP 校正：offset 与 freq <a class="header-anchor" href="#十一ntp-校正offset-与-freq"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>timekeeping 不懂 NTP 协议，只管收两个数。</p>
@@ -1358,7 +1359,7 @@ out:
         (<span class="hljs-type">long</span>)tk-&gt;clock-&gt;mult + tk-&gt;clock-&gt;maxadj);
 }
 </code></pre></div></code></pre>
-<p><code>maxadj</code> 是 clocksource 能接受的最大调整幅度，注释说 11%。<strong>NTP 最多只能把 <code>mult</code> 推偏 11%</strong>，再多就报警并且不再加重校正。这是防核弹的保险：如果 PLL 因为某种原因（拿到垃圾时间样本、或者对端在骗它）持续往一个方向推，<code>mult</code> 被推到 2.8e9 以上会溢出，时间会突然疯掉。有个 11% 的硬上限，至少能保证时间还在「快一点/慢一点」的量级，而不是「一年后见」。</p>
+<p><code>maxadj</code> 是 clocksource 按 11% 估算出的最大调整幅度。超过它时 <code>timekeeping_adjust()</code> 只打印一次 <code>printk_once</code> 警告，并没有在这一步夹住 <code>mult</code>；clocksource 注册阶段会用 <code>maxadj</code> 预留余量，避免调整后溢出。所以这里更像一条告警线，不是硬上限。</p>
 <h3 id="ntp_error-的记账" tabindex="-1"><code>ntp_error</code> 的记账 <a class="header-anchor" href="#ntp_error-的记账"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>每推进一个 interval，<code>logarithmic_accumulation()</code> 做两件事：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tk-&gt;ntp_error += ntp_tick_length() &lt;&lt; shift;                 <span class="hljs-comment">/* NTP 认为该走这么多 */</span>
@@ -1368,7 +1369,7 @@ tk-&gt;ntp_error -= (tk-&gt;xtime_interval + tk-&gt;xtime_remainder) &lt;&lt; (t
 <p>两边单位不同，靠 <code>ntp_error_shift</code> 对齐。<code>ntp_error_shift = NTP_SCALE_SHIFT - clock-&gt;shift</code>，把 <code>clock-&gt;shift</code> 定标换算到 <code>NTP_SCALE_SHIFT</code> 定标。</p>
 <p><code>ntp_error &gt; 0</code> 表示「实际走得比 NTP 要求的多」，也就是时间跑快了，要减速。<code>ntp_error &lt; 0</code> 表示跑慢了，要加速。</p>
 <h3 id="timekeeping_adjust" tabindex="-1"><code>timekeeping_adjust()</code> <a class="header-anchor" href="#timekeeping_adjust"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>3.10 的完整实现（省略 <code>maxadj</code> 断言和末尾的下溢处理，前面贴过）：</p>
+<p>3.10 的实现（省略开头的 <code>maxadj</code> 警告；末尾的下溢处理保留）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">timekeeping_adjust</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk, s64 offset)</span>
 {
     s64 error, interval = tk-&gt;cycle_interval;
@@ -1580,7 +1581,7 @@ error:
     <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>和 <code>do_settimeofday()</code> 的差别在于：它接受<strong>负</strong>的偏移，而且 <code>ts_delta</code> 就是用户给的那个值，不需要先算差。语义上它是「相对调整」，<code>settimeofday</code> 是「绝对设定」。</p>
+<p>和 <code>do_settimeofday()</code> 的差别在于：它接受<strong>负</strong>的偏移，而且偏移量就是用户给的 <code>*ts</code>，不需要先算差。语义上它是「相对调整」，<code>settimeofday</code> 是「绝对设定」。</p>
 <p><code>error</code> 标签的位置很值得学：校验失败也要 <code>timekeeping_update()</code>，因为前面已经 <code>timekeeping_forward_now()</code> 了，<code>tk</code> 的状态已经改了，得刷出去，不然 <code>vsyscall</code> 页和 shadow 都是旧的。</p>
 <h3 id="slew-的实现" tabindex="-1">slew 的实现 <a class="header-anchor" href="#slew-的实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>slew 根本没有专门的函数。它就是第十一节那套「改 <code>tk-&gt;mult</code>」。区别在于：</p>
@@ -1596,8 +1597,8 @@ error:
 <h2 id="十三闰秒在-timekeeping-里怎么落地" tabindex="-1">十三、闰秒在 timekeeping 里怎么落地 <a class="header-anchor" href="#十三闰秒在-timekeeping-里怎么落地"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>闰秒是个尴尬的东西：它是 UTC 对 TAI 的一次「手动修正」，你没法用晶振周期提前算出来，只能等通知。</p>
 <h3 id="时间从哪来" tabindex="-1">时间从哪来 <a class="header-anchor" href="#时间从哪来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>UTC 通过 NTP 传下来。IERS 提前半年公告「某月某日 23:59:60 出现」，你的 NTP daemon 调 <code>adjtimex(ADJ_STATUS)</code>，设置 <code>STA_INS</code>（插入）或 <code>STA_DEL</code>（删除），并告诉内核闰秒发生在哪个 UTC 秒。</p>
-<p>内核里落成 <code>ntp.c</code> 的 <code>time_status</code> 标志和 <code>time_next_leap_sec</code> 这类变量（字段名按 3.10 语义整理的说明，未逐一核对 <code>ntp.c</code> 内部实现），timekeeping 侧只认 <code>second_overflow()</code> 的返回值。</p>
+<p>UTC 通过 NTP 传下来。IERS 会提前公告闰秒，你的 NTP daemon 调 <code>adjtimex()</code> 设置 <code>time_status</code> 的 <code>STA_INS</code>（插入）或 <code>STA_DEL</code>（删除）位，内核在当天 UTC 结束时应用。</p>
+<p>内核里对应 <code>ntp.c</code> 的 <code>time_status</code> / <code>time_state</code> 状态；5.10 还有 <code>ntp_next_leap_sec</code> 记录下一个闰秒的秒数，timekeeping 侧只认 <code>second_overflow()</code> 的返回值。</p>
 <h3 id="timekeeping-侧的落地点" tabindex="-1">timekeeping 侧的落地点 <a class="header-anchor" href="#timekeeping-侧的落地点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>只有一个地方，<code>accumulate_nsecs_to_secs()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">accumulate_nsecs_to_secs</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk)</span>
@@ -1631,16 +1632,16 @@ error:
 </code></pre></div></code></pre>
 <p>逐行：</p>
 <ol>
-<li><code>leap = second_overflow(tk-&gt;xtime_sec)</code>。告诉 NTP「我又前进了一秒（<code>xtime_sec</code> 是刚进过位的值），顺便问一下这一秒要不要插/删闰秒」。返回值是 <code>+1</code>（插入）、<code>-1</code>（删除）或 <code>0</code>。</li>
-<li><code>tk-&gt;xtime_sec += leap</code>。插入时再多加一秒，<code>23:59:59</code> 之后是 <code>23:59:60</code>，形式上是「一秒出现了两次」。删除时减一秒。</li>
-<li><code>tk_set_wall_to_mono(tk, timespec_sub(tk-&gt;wall_to_monotonic, ts))</code>。把这一秒从 <code>wall_to_monotonic</code> 里扣掉，于是 <code>CLOCK_MONOTONIC = xtime + wall_to_monotonic</code> 不变。<strong>闰秒不污染单调时钟。</strong></li>
-<li><code>__timekeeping_set_tai_offset(tk, tk-&gt;tai_offset - leap)</code>。插入一秒，UTC 和 TAI 的差就多一秒，所以 <code>tai_offset</code> 加 1。源码写的是 <code>- leap</code>，因为 <code>leap</code> 是 <code>+1</code>，减一下就是把 <code>tai_offset</code> 减 1。方向要看 <code>tai_offset</code> 的定义：<code>offs_tai = offs_real - tai_offset</code>，<code>tai_offset</code> 增加意味着 TAI 相对 REALTIME 更超前。源码这里实现的符号约定我没完全推透，因为 <code>__timekeeping_set_tai_offset</code> 只在 <code>ntp.c</code> 和 <code>timekeeping.c</code> 两个文件里出现，得连起来读才确定。<strong>这块标「未验证」</strong>，但你只要记住一点：闰秒会同步调整 <code>tai_offset</code>，让 <code>CLOCK_TAI</code> 不受闰秒影响。</li>
+<li><code>leap = second_overflow(tk-&gt;xtime_sec)</code>。告诉 NTP「我又前进了一秒（<code>xtime_sec</code> 是刚进过位的值），顺便问一下这一秒要不要插/删闰秒」。<code>ntp.c</code> 里的返回值是 <code>-1</code>（插入）、<code>+1</code>（删除）或 <code>0</code>。</li>
+<li><code>tk-&gt;xtime_sec += leap</code>。插入闰秒时 <code>leap = -1</code>，墙上时间回拨一秒（23:59:59 再走一遍）；删除时 <code>leap = +1</code>，跳过一秒。</li>
+<li><code>tk_set_wall_to_mono(tk, timespec_sub(tk-&gt;wall_to_monotonic, ts))</code>。<code>ts.tv_sec = leap</code>，反向补偿后 <code>CLOCK_MONOTONIC = xtime + wall_to_monotonic</code> 不变。<strong>闰秒不污染单调时钟。</strong></li>
+<li><code>__timekeeping_set_tai_offset(tk, tk-&gt;tai_offset - leap)</code>。插入时 <code>leap = -1</code>，<code>tai_offset</code> 加 1；删除时减 1。4.4 起 <code>offs_tai = offs_real + tai_offset</code>（3.10 的 <code>offs_tai</code> 是减号，和同版本 <code>timekeeping_clocktai()</code> 的算法不一致），所以 <code>CLOCK_TAI</code> 保持连续、不受闰秒影响。</li>
 <li><code>clock_was_set_delayed()</code>。延迟版，因为在 <code>update_wall_time()</code> 的上下文里（中断），直接调会死锁。</li>
 </ol>
 <h3 id="为什么用-clock_was_set_delayed" tabindex="-1">为什么用 <code>clock_was_set_delayed()</code> <a class="header-anchor" href="#为什么用-clock_was_set_delayed"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>accumulate_nsecs_to_secs()</code> 是从 <code>update_wall_time()</code> 调进来的，而 <code>update_wall_time()</code> 运行在 tick 中断里，此时已经持有 <code>timekeeper_lock</code>。<code>clock_was_set()</code> 会去唤醒 <code>hrtimer</code> 的处理，需要别的锁。所以用 <code>_delayed</code> 版本，把工作丢到 <code>irq_work</code> 里稍后做。</p>
 <h3 id="5.x-的-next_leap_ktime" tabindex="-1">5.x 的 <code>next_leap_ktime</code> <a class="header-anchor" href="#5.x-的-next_leap_ktime"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>5.10 多了个 <code>next_leap_ktime</code> 字段，语义是「下一个闰秒触发的单调时间点」：</p>
+<p>4.4 起就有 <code>next_leap_ktime</code> 字段，语义是「下一个闰秒触发的单调时间点」（3.10 没有）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">tk_update_leap_state</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk)</span>
 {
     tk-&gt;next_leap_ktime = ntp_get_next_leap();
@@ -1746,10 +1747,10 @@ print(&#x27;TAI     &#x27;, time.clock_gettime(time.CLOCK_TAI))
 <p><strong><code>CLOCK_MONOTONIC</code> 不计睡眠时间、<code>CLOCK_BOOTTIME</code> 计</strong>，就是这么实现的：两者共用同一个 <code>xtime</code>，差别只在 <code>total_sleep_time</code> 加不加。</p>
 <h3 id="唯一的例外" tabindex="-1">唯一的例外 <a class="header-anchor" href="#唯一的例外"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>CLOCK_MONOTONIC</code> 有一条确实会变：<strong>NTP 的 slew 校正</strong>。它不改 <code>wall_to_monotonic</code>，改的是 <code>tk-&gt;mult</code>，所以 <code>CLOCK_MONOTONIC</code> 的速率会变（快一点点或慢一点点），但<strong>值不会跳</strong>。</p>
-<p>这符合 POSIX 的定义，<code>CLOCK_MONOTONIC</code> 只保证「不回退」，不保证「速率精确等于 SI 秒」。要速率精确，用 <code>CLOCK_MONOTONIC_RAW</code>。</p>
+<p>这符合 POSIX 的定义，<code>CLOCK_MONOTONIC</code> 只保证「不回退」，不保证「速率精确等于 SI 秒」。要避开 NTP 调整、看硬件原始速率，用 <code>CLOCK_MONOTONIC_RAW</code>；要长期速率贴近 SI 秒，恰恰是 <code>CLOCK_MONOTONIC</code>。</p>
 <p>另外 <code>CLOCK_MONOTONIC</code> 在 <code>timekeeping_suspended</code> 期间会「冻结」，resume 之后继续，不补睡眠期间的时间。这不是跳变，是停表。</p>
 <h3 id="一个反直觉的结论" tabindex="-1">一个反直觉的结论 <a class="header-anchor" href="#一个反直觉的结论"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>CLOCK_MONOTONIC</code> 的精度其实<strong>比 <code>CLOCK_MONOTONIC_RAW</code> 高</strong>。因为 <code>CLOCK_MONOTONIC</code> 被 NTP 校正过，它的长期速率贴近真实秒；<code>CLOCK_MONOTONIC_RAW</code> 是硬件原样，晶振偏 50ppm 它就偏 50ppm，只是它不会有任何&quot;人为干预&quot;。</p>
+<p><code>CLOCK_MONOTONIC</code> 的精度其实<strong>比 <code>CLOCK_MONOTONIC_RAW</code> 高</strong>。因为 <code>CLOCK_MONOTONIC</code> 被 NTP 校正过，它的长期速率贴近真实秒；<code>CLOCK_MONOTONIC_RAW</code> 是硬件原样，晶振偏 50ppm 它就偏 50ppm，只是它不会有任何「人为干预」。</p>
 <p>要「不受干扰的物理时间」，用 RAW；要「准确的流逝时长」，用 MONOTONIC。这两个目标在现实硬件上是矛盾的，内核给了你两个 clock 让你自己选。</p>
 <hr>
 <h2 id="十五clock_boottime-与挂起时间" tabindex="-1">十五、CLOCK_BOOTTIME 与挂起时间 <a class="header-anchor" href="#十五clock_boottime-与挂起时间"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1965,7 +1966,7 @@ nsec = clocksource_stop_suspend_timing(clock, cycle_now);
 }
 </code></pre></div></code></pre>
 <p>和 <code>tk_set_wall_to_mono()</code> 一样的套路：两个字段必须同步，用一个 <code>WARN_ON_ONCE</code> 盯着。<code>offs_boot</code> 就是 <code>total_sleep_time</code> 的 <code>ktime_t</code> 形式，给 hrtimer 用。</p>
-<p>5.10 把 <code>total_sleep_time</code> 整个删了，只留 <code>offs_boot</code>，改成增量式累加：</p>
+<p><code>total_sleep_time</code> 到 4.4 就已经没有了，只留 <code>offs_boot</code>。5.10 用增量式累加，并同步一份 <code>monotonic_to_boot</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">tk_update_sleep_time</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk, <span class="hljs-type">ktime_t</span> delta)</span>
 {
     tk-&gt;offs_boot = ktime_add(tk-&gt;offs_boot, delta);
@@ -2028,13 +2029,16 @@ nsec = clocksource_stop_suspend_timing(clock, cycle_now);
   → clock_event_device-&gt;event_handler
     → tick_handle_periodic()              kernel/time/tick-common.c
       → tick_periodic(cpu)                kernel/time/tick-common.c
-        → do_timer(ticks)                 → xtime_update()
-          → jiffies_64 += ticks
-          → update_wall_time()            ← timekeeping 在这里被推进
-          → calc_global_load()
-        → update_process_times(user_tick)
+        → write_seqlock(&amp;jiffies_lock)    （3.10）
+          → do_timer(1)
+            → jiffies_64 += 1
+            → update_wall_time()          ← timekeeping 在这里被推进
+            → calc_global_load(1)
+          → write_sequnlock(&amp;jiffies_lock)
+        → update_process_times(user_mode(...))
         → profile_tick(CPU_PROFILING)
 </code></pre></div></code></pre>
+<p>5.10 里 <code>tick_periodic()</code> 先拿 <code>jiffies_lock</code> 调 <code>do_timer(1)</code>，解锁后再调 <code>update_wall_time()</code>；<code>xtime_update()</code> 也是这个顺序，锁内 <code>do_timer()</code>，锁外 <code>update_wall_time()</code>。</p>
 <p>3.10 里 <code>do_timer()</code> 是 <code>timekeeping.c</code> 的函数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/*
  * Must hold jiffies_lock
@@ -2046,7 +2050,7 @@ nsec = clocksource_stop_suspend_timing(clock, cycle_now);
     calc_global_load(ticks);
 }
 </code></pre></div></code></pre>
-<p>5.10 把 <code>update_wall_time()</code> 从 <code>do_timer()</code> 里拿出来了：</p>
+<p>4.4 起就把 <code>update_wall_time()</code> 从 <code>do_timer()</code> 里拿出来了，5.10 仍是如此：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Must hold jiffies_lock */</span>
 <span class="hljs-type">void</span> <span class="hljs-title function_">do_timer</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> ticks)</span>
 {
@@ -2064,20 +2068,20 @@ nsec = clocksource_stop_suspend_timing(clock, cycle_now);
     update_wall_time();
 }
 </code></pre></div></code></pre>
-<p>差别在锁的粒度：5.10 里 <code>update_wall_time()</code> 在 <code>jiffies_lock</code> 外面，因为它自己有 <code>timekeeper_lock</code>，两个锁不该嵌套。3.10 里 <code>update_wall_time()</code> 是 <code>do_timer()</code> 的一部分，而 <code>do_timer()</code> 的调用者已经持有 <code>jiffies_lock</code>（<code>write_seqlock(&amp;jiffies_lock)</code>）。这在我看过的 3.10 源码里是成立的，但锁序容易看错，5.10 的重排就是把这个坑填了。</p>
-<p><code>jiffies_seq</code> 这个 seqcount 是 5.10 才有的，3.10 里 <code>jiffies_lock</code> 是裸的 <code>seqlock_t</code>（<code>write_seqlock</code> / <code>write_sequnlock</code>）。5.10 拆成了「一个 <code>raw_spinlock</code> + 一个 <code>seqcount</code>」，和 timekeeping 的做法对齐了。</p>
+<p>差别在锁的粒度：4.4 起 <code>update_wall_time()</code> 就挪到了 <code>jiffies_lock</code> 外面，因为它自己有 <code>timekeeper_lock</code>，两个锁不该嵌套。3.10 里 <code>update_wall_time()</code> 是 <code>do_timer()</code> 的一部分，而 <code>do_timer()</code> 的调用者已经持有 <code>jiffies_lock</code>（<code>write_seqlock(&amp;jiffies_lock)</code>）。这在我看过的 3.10 源码里是成立的，但锁序容易看错，后面版本的重排就是把这个坑填了。</p>
+<p><code>jiffies_seq</code> 这个 seqcount 在 5.10 里才有；3.10 里 <code>jiffies_lock</code> 是裸的 <code>seqlock_t</code>（<code>write_seqlock</code> / <code>write_sequnlock</code>）。5.10 拆成了「一个 <code>raw_spinlock</code> + 一个 <code>seqcount</code>」，和 timekeeping 的做法对齐了。</p>
 <h3 id="为什么-timekeeping-要按自己的节奏" tabindex="-1">为什么 timekeeping 要「按自己的节奏」 <a class="header-anchor" href="#为什么-timekeeping-要按自己的节奏"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>tick_periodic()</code> 每个 tick 都调 <code>update_wall_time()</code>，但 <code>update_wall_time()</code> 会自己判断要不要真干活：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>offset = (clock-&gt;read(clock) - clock-&gt;cycle_last) &amp; clock-&gt;mask;
 <span class="hljs-keyword">if</span> (offset &lt; real_tk-&gt;cycle_interval)
     <span class="hljs-keyword">goto</span> out;
 </code></pre></div></code></pre>
-<p>两个好处：</p>
+<p>这一层判断的作用：</p>
 <ol>
-<li><strong>tick 频率高于 NTP 校正需要的频率时，不浪费。</strong> HZ=1000 的系统，每秒 1000 个 tick，但 NTP 只需要每 <code>NTP_INTERVAL_LENGTH</code> 校正一次。不判断的话，<code>xtime_nsec</code> 每次只加一点点，还要走一遍 <code>timekeeping_adjust()</code>，纯浪费。</li>
-<li><strong>HZ 不影响时间的长期精度。</strong> <code>cycle_interval</code> 是 <code>NTP_INTERVAL_LENGTH</code> 定的，跟 tick 频率无关，所以 HZ=100 和 HZ=1000 的系统，长期时间精度是一致的。tick 只影响「多久更新一次」和「<code>CLOCK_REALTIME_COARSE</code> 的精度」。</li>
+<li><strong>避免在增量还不够一个 NTP interval 时做无用功。</strong> 比如一次 tick 事件因为定时器提前到期而来早了一点，<code>offset &lt; cycle_interval</code>，这次就不累加、不校正。</li>
+<li><strong><code>cycle_interval</code> 随 HZ 变化，但一次更新实际处理多少看 <code>offset</code>。</strong> <code>NTP_INTERVAL_LENGTH = NSEC_PER_SEC / HZ</code>，<code>cycle_interval</code> 的量级由 HZ 和 clocksource 频率共同决定；NO_HZ 下停 tick 再恢复，一次更新可以补很多个 interval。HZ 只影响更新粒度和 <code>CLOCK_REALTIME_COARSE</code> / <code>CLOCK_MONOTONIC_COARSE</code> 的精度。</li>
 </ol>
-<p>第 2 点值得强调：很多人以为 HZ 高时间就更准。不对。HZ 高只是让 <code>CLOCK_*_COARSE</code> 更准、让调度器响应更快。精确时间的精度靠 clocksource 的分辨率和 NTP 的校正，跟 tick 频率无关。</p>
+<p>精确时间（非 COARSE 的 <code>clock_gettime</code>）的精度靠 clocksource 的分辨率和 NTP 校正，不是靠提高 HZ 来的。</p>
 <h3 id="dynamic-tick--no_hz" tabindex="-1">dynamic tick / NO_HZ <a class="header-anchor" href="#dynamic-tick--no_hz"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>CONFIG_NO_HZ_IDLE</code> 或 <code>CONFIG_NO_HZ_FULL</code> 下，空闲时 tick 会停。那么这段时间的时间推进怎么办？</p>
 <p>答案在 <code>update_wall_time()</code> 的 <code>ilog2</code> 那段：</p>
@@ -2092,7 +2096,7 @@ shift = min(shift, maxshift);
 }
 </code></pre></div></code></pre>
 <p><code>offset</code> 是「上次更新到现在一共过了多少周期」。NO_HZ 下这个值会是一整个空闲时长的周期数。循环用「2 的幂倍」的步长，用 O(log N) 轮吃完。</p>
-<p>这里有个东西必须讲清楚：<strong><code>clock-&gt;cycle_last</code> 只有在 <code>logarithmic_accumulation()</code> 里才被推进</strong>，而它推进的量是 <code>cycle_interval &lt;&lt; shift</code>，不是 <code>offset</code>。所以循环结束之后 <code>cycle_last</code> 和实际读到的 <code>cycle_now</code> 之间还有 <code>offset</code> 的差距，这个差距就是 <code>timekeeping_adjust(tk, offset)</code> 的第二个参数。</p>
+<p>这里有个东西必须讲清楚：<strong><code>tk-&gt;cycle_last</code> 是在 <code>logarithmic_accumulation()</code> 里面推进的</strong>，推进的量是 <code>cycle_interval &lt;&lt; shift</code>，不是 <code>offset</code>；提交时再把这个值写回 <code>clock-&gt;cycle_last</code>。所以循环结束之后 <code>cycle_last</code> 和实际读到的 <code>cycle_now</code> 之间还有 <code>offset</code> 的差距，这个差距就是 <code>timekeeping_adjust(tk, offset)</code> 的第二个参数。</p>
 <p>3.10 的这个差距就留在那儿，等到下一次 <code>update_wall_time()</code> 时再加进 <code>offset</code> 里一起算。</p>
 <p>5.10 的 <code>timekeeping_advance()</code> 有个 <code>TK_ADV_TICK</code> / <code>TK_ADV_FREQ</code> 的模式参数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">timekeeping_adv_mode</span> {</span>
@@ -2158,7 +2162,7 @@ shift = min(shift, maxshift);
 </code></pre></div></code></pre>
 <p>三件事在 seqcount 里一起做：读 <code>xtime_sec</code>、算 <code>timekeeping_get_ns()</code>（这一次会读硬件）、拷 <code>wall_to_monotonic</code>。</p>
 <p>出来之后：<code>tv_sec</code> 是 <code>xtime_sec + tomono.tv_sec</code>，<code>tv_nsec</code> 是 0，然后 <code>timespec_add_ns()</code> 把 <code>nsec + tomono.tv_nsec</code> 加进去并归一化。</p>
-<p><code>nsec</code> 这个变量是 <code>s64</code>。<code>timekeeping_get_ns()</code> 本身非负，<code>tomon.tv_nsec</code> 被要求保持正数，所以整体非负。用 <code>s64</code> 是为了防御 <code>get_arch_timeoffset()</code> 返回负值的那种架构。</p>
+<p><code>nsec</code> 这个变量是 <code>s64</code>。<code>timekeeping_get_ns()</code> 本身非负，<code>tomon.tv_nsec</code> 被要求保持正数，所以整体非负。<code>get_arch_timeoffset()</code> 返回的是 <code>u32</code>，不会为负；这里用 <code>s64</code> 只是沿用函数签名的类型，实际值非负。</p>
 <h3 id="第-3-步timekeeping_get_ns-里发生了什么" tabindex="-1">第 3 步：<code>timekeeping_get_ns()</code> 里发生了什么 <a class="header-anchor" href="#第-3-步timekeeping_get_ns-里发生了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> s64 <span class="hljs-title function_">timekeeping_get_ns</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timekeeper *tk)</span>
 {
@@ -2189,7 +2193,7 @@ timespec_add_ns(ts, nsec)
   → while (tv_nsec &gt;= NSEC_PER_SEC) { tv_nsec -= NSEC_PER_SEC; tv_sec++; }
   → while (tv_nsec &lt; 0)             { tv_nsec += NSEC_PER_SEC; tv_sec--; }
 </code></pre></div></code></pre>
-<p>这两行循环是 3.10 的实现方式（<code>nsec</code> 很大时用循环太慢）。实际实现是按 <code>NSEC_PER_SEC</code> 做一次除法再加一次取模，<code>timespec_add_ns()</code> 内部做了优化。具体实现未验证，但语义就是上面那样。</p>
+<p>语义等价于上面两行循环，但 3.10 的 <code>timespec_add_ns()</code> 实际收 <code>u64 ns</code>，用 <code>__iter_div_u64_rem()</code> 一次算出要进位的秒数，再把余数写回 <code>tv_nsec</code>，并没有 <code>tv_nsec &lt; 0</code> 的分支。实现见 <code>include/linux/time.h</code>。</p>
 <h3 id="全程时序图" tabindex="-1">全程时序图 <a class="header-anchor" href="#全程时序图"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>用户态                  内核态                         硬件
   |                       |                              |
@@ -2222,7 +2226,7 @@ timespec_add_ns(ts, nsec)
   |     |-- raw_spin_lock_irqsave(&amp;timekeeper_lock)
   |     |-- if (timekeeping_suspended) goto out
   |     |-- offset = now - cycle_last
-  |     |-- if (offset &lt; cycle_interval) goto out          ← 多数 tick 走这里
+  |     |-- if (offset &lt; cycle_interval) goto out          ← 增量不够一个 interval 时走这里
   |     |-- ilog2 定步长
   |     |-- while (offset &gt;= cycle_interval)
   |     |     └-- logarithmic_accumulation()
@@ -2234,7 +2238,6 @@ timespec_add_ns(ts, nsec)
   |     |-- timekeeping_adjust(offset)                ← NTP 在这里动 mult
   |     |-- accumulate_nsecs_to_secs()                ← 收尾归一化
   |     |-- write_seqcount_begin()
-  |     |-- memcpy(real_tk, shadow_tk, sizeof)
   |     |-- timekeeping_update()
   |     |     ├-- tk_update_leap_state()
   |     |     ├-- tk_update_ktime_data()              ← 算 base
@@ -2243,6 +2246,7 @@ timespec_add_ns(ts, nsec)
   |     |     ├-- base_real = base + offs_real
   |     |     ├-- update_fast_timekeeper()            ← NMI 快路径
   |     |     └-- if (TK_MIRROR) memcpy(shadow_timekeeper, ...)
+  |     |-- memcpy(real_tk, shadow_tk, sizeof)        ← 5.10 里必须是最后一步
   |     |-- write_seqcount_end()
   |     └-- raw_spin_unlock_irqrestore()
 </code></pre></div></code></pre>
@@ -2262,8 +2266,8 @@ timespec_add_ns(ts, nsec)
 <td>是纳秒左移 <code>shift</code> 位。还原要右移</td>
 </tr>
 <tr>
-<td><code>cycle_interval</code> 是一个 tick 的周期数</td>
-<td>是一个 NTP 校正间隔的周期数，与 tick 频率无关</td>
+<td><code>cycle_interval</code> 跟 tick 频率无关</td>
+<td>它由 <code>NTP_INTERVAL_LENGTH = NSEC_PER_SEC / HZ</code> 算出，等于一个 tick 周期的周期数；每次实际推进多少看 <code>offset</code></td>
 </tr>
 <tr>
 <td><code>tk-&gt;mult</code> 和 <code>clock-&gt;mult</code> 一样</td>
@@ -2308,7 +2312,7 @@ timespec_add_ns(ts, nsec)
 </tr>
 <tr>
 <td>找 <code>total_sleep_time</code></td>
-<td>5.x 已删，改用 <code>offs_boot</code> + <code>monotonic_to_boot</code></td>
+<td>4.4 已删，改用 <code>offs_boot</code>；5.10 另有 <code>monotonic_to_boot</code> 缓存</td>
 </tr>
 <tr>
 <td>找 <code>current_kernel_time()</code></td>
@@ -2320,11 +2324,11 @@ timespec_add_ns(ts, nsec)
 </tr>
 <tr>
 <td><code>do_settimeofday()</code> 收 <code>timespec</code></td>
-<td>5.x 是 <code>do_settimeofday64()</code> 收 <code>timespec64</code></td>
+<td>4.4 起是 <code>do_settimeofday64()</code> 收 <code>timespec64</code></td>
 </tr>
 <tr>
 <td><code>timekeeping_update(tk, true, true)</code></td>
-<td>5.x 是位掩码 <code>TK_CLEAR_NTP | TK_MIRROR | TK_CLOCK_WAS_SET</code></td>
+<td>4.4 起是位掩码 <code>TK_CLEAR_NTP | TK_MIRROR | TK_CLOCK_WAS_SET</code></td>
 </tr>
 <tr>
 <td><code>write_seqcount_begin(&amp;tk_core.seq)</code></td>
@@ -2332,7 +2336,7 @@ timespec_add_ns(ts, nsec)
 </tr>
 <tr>
 <td>从 <code>do_timer()</code> 里找 <code>update_wall_time()</code></td>
-<td>5.x 里在 <code>xtime_update()</code> 里，<code>do_timer()</code> 只剩 <code>jiffies_64</code> 和 <code>calc_global_load()</code></td>
+<td>4.4 起 <code>do_timer()</code> 只剩 <code>jiffies_64</code> 和 <code>calc_global_load()</code>；<code>update_wall_time()</code> 由 <code>tick_periodic()</code>（或 <code>xtime_update()</code>）在锁外调用</td>
 </tr>
 <tr>
 <td>以为 <code>clocksource_cyc2ns()</code> 用了 <code>tk-&gt;mult</code></td>
@@ -2390,7 +2394,7 @@ timespec_add_ns(ts, nsec)
 </tbody>
 </table></div><h3 id="动手验证" tabindex="-1">动手验证 <a class="header-anchor" href="#动手验证"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>在板子上确认当前 mult/shift：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code># 5.x 之后 clocksource 的参数会出现在 tracing 或 debugfs 里
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code># 看当前和备选的 clocksource（sysfs 能看到名字，看不到 mult/shift）
 cat /sys/devices/system/clocksource/clocksource0/current_clocksource
 cat /sys/devices/system/clocksource/clocksource0/available_clocksource
 

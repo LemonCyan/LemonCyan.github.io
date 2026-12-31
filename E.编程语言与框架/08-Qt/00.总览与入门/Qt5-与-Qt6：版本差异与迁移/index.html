@@ -242,7 +242,7 @@
 <p>为什么是这两点：</p>
 <ul>
 <li>CMake 不是把 <code>.pro</code> 里的几行翻译成几行 <code>CMakeLists.txt</code>。<code>CONFIG</code> 那套开关、<code>include(.pri)</code> 的复用、<code>QMAKE_EXTRA_TARGETS</code> 的自定义构建步骤、编译后的部署钩子，全都要在 CMake 里重新表达一遍，语言不同，思维也不同。</li>
-<li>RHI 一动，凡是手碰 OpenGL 的代码都要重看：<code>QOpenGLWidget</code>、<code>QQuickWindow</code> 的 GL 回调、自己写 shader 的 <code>QQuickItem</code>、调 <code>QSurfaceFormat</code> 参数的地方。Qt6 里 Qt Quick 默认不再走 OpenGL，你原来「反正有 OpenGL」的假设直接失效。</li>
+<li>RHI 一动，凡是手碰 OpenGL 的代码都要重看：<code>QOpenGLWidget</code>、<code>QQuickWindow</code> 的 GL 回调、自己写 shader 的 <code>QQuickItem</code>、调 <code>QSurfaceFormat</code> 参数的地方。Qt6 里 Qt Quick 走 RHI，默认后端随平台变：Windows 是 D3D11，macOS 是 Metal，Linux 上还是 OpenGL，你原来「反正有 OpenGL」的假设在桌面 Windows 上就直接失效。</li>
 </ul>
 <p>迁移精力的实际分布，大致是这样：</p>
 <div class="table-wrap"><table><thead>
@@ -399,7 +399,7 @@
 </tr>
 <tr>
 <td>继续支持 Windows 8.1</td>
-<td>Qt 5.12</td>
+<td>Qt 5.15（5.15 官方支持列表里仍有 Win8.1）</td>
 </tr>
 <tr>
 <td>要 32 位版本</td>
@@ -532,7 +532,7 @@ qt_add_executable(myapp
 
 qt_add_translations(myapp TS_FILES i18n/zh_CN.ts)
 </code></pre></div></code></pre>
-<p><code>qt_standard_project_setup()</code> 一句顶掉 Qt5 里的一堆手动配置：它打开 AUTOMOC 和 AUTOUIC，把 C++ 标准设成 17，把 <code>CMAKE_INCLUDE_CURRENT_DIR</code> 打开。<code>.ui</code> 和 <code>.qrc</code> 直接列进源文件列表就行，不用再手写 <code>qt5_wrap_ui</code>、<code>qt5_add_resources</code>。</p>
+<p><code>qt_standard_project_setup()</code>（6.3 起）一句顶掉 Qt5 里的一堆手动配置：它打开 <code>CMAKE_AUTOMOC</code> 和 <code>CMAKE_AUTOUIC</code>，引入 <code>GNUInstallDirs</code>，Windows 上设默认输出目录，非 Apple 平台补 <code>$ORIGIN</code> 相关的 RPATH。C++ 标准它不碰，上面的 <code>CMAKE_CXX_STANDARD 17</code> 得自己写。<code>.ui</code> 和 <code>.qrc</code> 直接列进源文件列表就行，不用再手写 <code>qt5_wrap_ui</code>、<code>qt5_add_resources</code>。</p>
 <h3 id="qmake-到-cmake-的对照" tabindex="-1">qmake 到 CMake 的对照 <a class="header-anchor" href="#qmake-到-cmake-的对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -734,10 +734,10 @@ jom install
 <p><code>.qmake.conf</code> 放在 <code>.pro</code> 同目录，qmake 会在加载 <code>.pro</code> 之前先加载它，把通用配置写这里很省事。CMake 里对应的是 <code>cmake/</code> 子目录加 <code>include()</code>，或者干脆写成一个 <code>INTERFACE</code> 库。</p>
 <p><code>qt.conf</code> 放在程序所在目录，用来改 Qt 加载库和翻译文件的路径。这份文件在 Qt6 里照样能用，只是代码里取路径的 API 变了：Qt5 的 <code>QLibraryInfo::location(QLibraryInfo::TranslationsPath)</code> 换成 Qt6 的 <code>QLibraryInfo::path(QLibraryInfo::TranslationsPath)</code>。这里有个坑：在 Qt Creator 里跑程序时，<code>location()</code> 返回的是当前 Kit 的路径，不是你在 <code>qt.conf</code> 里设的路径；只要不是从 Qt Creator 启动就没这个问题。</p>
 <p>输出目录，Qt5 是 <code>DESTDIR = $$PWD/bin</code>，Windows 上 dll 另有 <code>DLLDESTDIR</code>；Qt6 用 <code>RUNTIME_OUTPUT_DIRECTORY</code> 和 <code>LIBRARY_OUTPUT_DIRECTORY</code> 两个属性。</p>
-<p>目标文件名的调试后缀，Qt5 靠 <code>TARGET = $$qtLibraryTarget(name)</code> 自动加（Windows 加 <code>d</code>，Linux 加 <code>_debug</code> 并补 <code>lib</code> 前缀）。有个细节要盯住：别用 <code>qt5LibraryTarget</code>，那个会额外加 <code>Qt5</code> 前缀，只有 Qt 自己的库才需要。Qt6 里这个函数不存在了，CMake 侧用 <code>set_target_properties(tgt PROPERTIES DEBUG_POSTFIX d)</code>。</p>
+<p>目标文件名的调试后缀，Qt5 靠 <code>TARGET = $$qtLibraryTarget(name)</code> 自动加（Windows 调试版加 <code>d</code>，macOS 加 <code>_debug</code>，Linux 不加；<code>lib</code> 前缀由 qmake 的库命名规则给）。有个细节要盯住：别用 <code>qt5LibraryTarget</code>，那个会额外加 <code>Qt5</code> 前缀，只有 Qt 自己的库才需要。Qt6 的 qmake 里 <code>qtLibraryTarget</code> 还在，但新工程走 CMake，用 <code>set_target_properties(tgt PROPERTIES DEBUG_POSTFIX d)</code>。</p>
 <p>子项目，Qt5 是 <code>TEMPLATE = subdirs</code> 配 <code>SUBDIRS +=</code>、<code>xxx.file</code>、<code>xxx.depends</code>；<code>CONFIG += ordered</code> 表示按书写顺序生成。Qt6 换成 <code>add_subdirectory</code> 加 <code>add_dependencies</code>，顺序由依赖拓扑决定，不再需要 <code>ordered</code>。</p>
 <p><code>qmake</code> 的几个便利函数，在 CMake 里都有替代：判文件存在用 <code>exists()</code>，CMake 用 <code>if(EXISTS)</code>；判变量空用 <code>isEmpty()</code>，CMake 用 <code>if(NOT var)</code>；字符串拼接 Qt5 是 <code>join(a,,,b)</code>，替换是 <code>replace(str,old,new)</code>，CMake 用 <code>string(JOIN ...)</code> 和 <code>string(REPLACE ...)</code>。</p>
-<p><code>versionAtLeast(QT_VERSION, 5.12.0)</code> 这类版本判断，Qt5 里是现成函数（5.9 引入），CMake 里用 <code>if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)</code>。</p>
+<p><code>versionAtLeast(QT_VERSION, 5.12.0)</code> 这类版本判断，Qt5 里是现成函数（5.10 引入），CMake 里用 <code>if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)</code>。</p>
 <p><code>$$[QT_INSTALL_BINS]</code> 这种取 Qt 安装路径的写法，Qt5 有二十来个变量（<code>QT_INSTALL_LIBS</code>、<code>QT_INSTALL_PLUGINS</code>、<code>QT_INSTALL_QML</code>、<code>QT_INSTALL_TRANSLATIONS</code>、<code>QT_HOST_BINS</code> 等），取值时必须带方括号：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>bin_dir = $$[QT_INSTALL_BINS]
 </code></pre></div></code></pre>
@@ -915,7 +915,7 @@ jom install
 <tr>
 <td><code>QtConcurrent</code></td>
 <td>独立模块 <code>Qt6::Concurrent</code></td>
-<td>以前挂在 QtCore 下</td>
+<td>Qt5 里也是独立模块（<code>Qt5::Concurrent</code>），链接名换了</td>
 </tr>
 <tr>
 <td>QtXml</td>
@@ -1268,7 +1268,7 @@ QCoreApplication::<span class="hljs-built_in">setAttribute</span>(Qt::AA_UseHigh
     <span class="hljs-type">const</span> QPoint p = e-&gt;<span class="hljs-built_in">position</span>().<span class="hljs-built_in">toPoint</span>();
 }
 </code></pre></div></code></pre>
-<p>文字宽度也一样，<code>QFontMetrics::width()</code> 换成 <code>horizontalAdvance()</code>。老的 <code>width()</code> 是按字体的平均宽度估算，<code>horizontalAdvance()</code> 才算真实推进宽度，换过去之后界面上的文字排版会变准，也会变样——原来刚好放得下的标签，现在往往差几个像素。</p>
+<p>文字宽度也一样，<code>QFontMetrics::width()</code> 换成 <code>horizontalAdvance()</code>。<code>width()</code> 从 Qt 5.11 起就弃用了，实现就是直接调 <code>horizontalAdvance(text, len)</code>，换过去数值不变，排版不会变样。网上说 <code>width()</code> 是按平均宽度估算，那是老版本的历史，别被带偏。</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">// Qt5</span>
 <span class="hljs-type">const</span> <span class="hljs-type">int</span> w = <span class="hljs-built_in">fontMetrics</span>().<span class="hljs-built_in">width</span>(text);
 <span class="hljs-comment">// Qt6</span>
@@ -1334,7 +1334,7 @@ option.<span class="hljs-built_in">initFrom</span>(<span class="hljs-keyword">th
 </tr>
 </tbody>
 </table></div><p>默认最小尺寸从哪来？重写 <code>sizeHint()</code> 和 <code>minimumSizeHint()</code> 这两个虚函数。</p>
-<p>设置固定尺寸用 <code>setFixedSize</code>，它的实现就是把最小尺寸和最大尺寸设成同一个值。要还原，先 <code>setMinimumSize(QSize(0, 0))</code>，再 <code>setMaximumSize(QSize(65535, 65535))</code>。窗口固定之后鼠标移到边框上还会变成 resize 形状，想让光标也不变，Windows 上可以用 <code>Qt::MSWindowsFixedSizeDialogHint</code>，或者拦 <code>WM_NCHITTEST</code> 自己处理。</p>
+<p>设置固定尺寸用 <code>setFixedSize</code>，它的实现就是把最小尺寸和最大尺寸设成同一个值。要还原，先 <code>setMinimumSize(QSize(0, 0))</code>，再 <code>setMaximumSize(QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX))</code>（<code>QWIDGETSIZE_MAX</code> 是 16777215）。窗口固定之后鼠标移到边框上还会变成 resize 形状，想让光标也不变，Windows 上可以用 <code>Qt::MSWindowsFixedSizeDialogHint</code>，或者拦 <code>WM_NCHITTEST</code> 自己处理。</p>
 <p>布局的两个常见错位：</p>
 <ul>
 <li>给 <code>QWidget</code> 调 <code>setContentsMargins()</code> 没用，要对它的布局调 <code>QLayout::setContentsMargins()</code>。外层布局的设置会递归传到所有内层布局。</li>
@@ -1342,7 +1342,7 @@ option.<span class="hljs-built_in">initFrom</span>(<span class="hljs-keyword">th
 <li>想让父控件跟着所有子控件自适应，把子控件都放进布局，再对布局调 <code>setSizeConstraint(QLayout::SetFixedSize)</code>。这时父控件尺寸由子控件决定，要改最小尺寸得去改子控件的 <code>minimumSize</code>，改父控件没用。</li>
 </ul>
 <h3 id="表格控件" tabindex="-1">表格控件 <a class="header-anchor" href="#表格控件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>Qt 5.10 之后，<code>QTableWidget</code> 和 <code>QTableView</code> 的最小列宽默认值从 0 改成了 15。设一个小于 15 的列宽不会生效，得先放开下限：</p>
+<p><code>QTableWidget</code> 和 <code>QTableView</code> 的表头有最小列宽限制，默认值按字体和样式现算（<code>QHeaderViewPrivate</code> 里存的是 -1），设更小的列宽不会生效，得先放开下限：</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ui-&gt;tableView-&gt;<span class="hljs-built_in">horizontalHeader</span>()-&gt;<span class="hljs-built_in">setMinimumSectionSize</span>(<span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
 <p>一张表要顺手，几行设置省不掉：</p>
@@ -1357,7 +1357,7 @@ tableView-&gt;<span class="hljs-built_in">setEditTriggers</span>(QAbstractItemVi
 <h3 id="组合框快捷键与托盘" tabindex="-1">组合框、快捷键与托盘 <a class="header-anchor" href="#组合框快捷键与托盘"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>QComboBox</code> 默认会按最长的 item 撑宽度，长文本能把整个窗口顶变形。治它的办法是 <code>setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon)</code>，超长部分自动省略。要给 item 挂数据，<code>addItem(text, userData)</code> 的第二个参数就是，取的时候用 <code>itemData(index, role)</code>。</p>
 <p><code>QDockWidget</code> 想自定义标题栏，别去折腾 <code>WM_NCCALCSIZE</code> 和 <code>Qt::FramelessWindowHint</code>，官方有现成的 <code>setTitleBarWidget()</code>。</p>
-<p>托盘用 <code>QSystemTrayIcon</code>，<code>setContextMenu()</code> 的形参类型是 <code>QMenu *</code>，但 <code>QMenu</code> 本来就是 <code>QWidget</code> 的派生类，把一个普通 <code>QWidget</code> 传进去也能用——这条技巧绕开了 <code>QMenu</code> 的限制。</p>
+<p>托盘用 <code>QSystemTrayIcon</code>，<code>setContextMenu()</code> 的形参类型是 <code>QMenu *</code>，只能传 <code>QMenu</code>（或其派生类），普通 <code>QWidget</code> 传不进去。</p>
 <h3 id="无边框窗口与系统消息" tabindex="-1">无边框窗口与系统消息 <a class="header-anchor" href="#无边框窗口与系统消息"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>无边框是 Widgets 里坑最集中的一块。</p>
 <p>保留系统边框特性又要去掉标题栏，用 <code>setWindowFlags(Qt::Window | Qt::CustomizeWindowHint)</code>。这里要盯住一点：必须用 <code>setWindowFlags</code> 而不是 <code>setWindowFlag</code>：<code>CustomizeWindowHint</code> 和其他 flag 冲突，用前者能顺手清掉其他 flag。<code>QWindow</code> 上没有 <code>setWindowFlag(s)</code>，对应的是 <code>setFlag(s)</code>。Windows 上这么做的窗口顶端会留一条几像素宽的白条，这条白条和系统边框是一体的，去不掉。</p>
@@ -1412,7 +1412,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 </code></pre></div></code></pre>
-<p>Qt6 里也认带写法的老版本号，但一旦写了不存在的版本（比如 <code>QtQuick 2.15</code> 配一个只到 2.15 的 Qt6），引擎会拒绝加载。统一去掉版本号，省一堆这类问题。</p>
+<p>Qt6 里也认带版本号的写法，但写了模块不提供的版本号，引擎会拒绝加载（报 module ... version ... is not installed）。统一去掉版本号，省一堆这类问题。</p>
 <h3 id="required-property-与内联组件" tabindex="-1">required property 与内联组件 <a class="header-anchor" href="#required-property-与内联组件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Qt6 给 QML 加了 <code>required property</code>，声明的属性必须由使用者赋值，不赋值就是运行时错误。这比「默认值兜底」可靠得多。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Rectangle {
@@ -1575,7 +1575,7 @@ engine.<span class="hljs-built_in">load</span>(<span class="hljs-built_in">QUrl<
 <tr>
 <td>software</td>
 <td>无 GPU 时兜底</td>
-<td><code>QSG_RHI_BACKEND=software</code></td>
+<td>不是 RHI 后端：用 <code>QT_QUICK_BACKEND=software</code> 选软件场景图</td>
 </tr>
 </tbody>
 </table></div><p>代码里指定后端，必须在窗口创建之前：</p>
@@ -1603,7 +1603,7 @@ QSurfaceFormat::<span class="hljs-built_in">setDefaultFormat</span>(format);
 </code></pre></div></code></pre>
 <p>这段必须在第一次创建 OpenGL 上下文之前执行。走 OpenGL ES 时版本最高别超过 3.2，超了初始化不起来。</p>
 <h3 id="发布包里少了一对-dll" tabindex="-1">发布包里少了一对 DLL <a class="header-anchor" href="#发布包里少了一对-dll"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>Qt5 发布 Windows 程序时，<code>libEGL.dll</code> 和 <code>libGLESv2.dll</code> 是 ANGLE 的两个文件，<code>windeployqt</code> 有 <code>--no-angle</code> 专门用来跳过它们。Qt6 不再有这两个文件。<code>opengl32sw.dll</code> 是 Mesa 的软件模拟显卡，只有没有显卡的机器才需要，Qt5 时代就不建议随包发布——能明显减小体积。Qt6 里这条建议不变，RHI 的 software 后端不依赖这个 DLL。</p>
+<p>Qt5 发布 Windows 程序时，<code>libEGL.dll</code> 和 <code>libGLESv2.dll</code> 是 ANGLE 的两个文件，<code>windeployqt</code> 有 <code>--no-angle</code> 专门用来跳过它们。Qt6 不再有这两个文件。<code>opengl32sw.dll</code> 是 Mesa 的软件模拟显卡，只有没有显卡的机器才需要，Qt5 时代就不建议随包发布——能明显减小体积。Qt6 里这条建议不变，软件场景图后端不依赖这个 DLL。</p>
 <h3 id="迁移影响清单" tabindex="-1">迁移影响清单 <a class="header-anchor" href="#迁移影响清单"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按「碰没碰图形 API」自查：</p>
 <div class="table-wrap"><table><thead>
@@ -2140,7 +2140,7 @@ BASE_DIR=$(<span class="hljs-built_in">dirname</span> <span class="hljs-string">
 <h2 id="十三迁移中常见的坑" tabindex="-1">十三、迁移中常见的坑 <a class="header-anchor" href="#十三迁移中常见的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按出现的先后顺序排，前面的会更早撞上。</p>
 <h3 id="编码与资源" tabindex="-1">编码与资源 <a class="header-anchor" href="#编码与资源"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>界面文字乱码，三件事一起做：所有源码文件转成 UTF-8（最好不带 BOM）；源码里不要直接写非英文半角字符，要写就用 <code>tr()</code> 包起来，QML 里用 <code>qsTr()</code>，确实不需要翻译的用 <code>QStringLiteral</code>；编译器打开 UTF-8 支持。</p>
+<p>界面文字乱码，三件事一起做：所有源码文件转成 UTF-8（最好不带 BOM）；源码里不要直接写非 ASCII 字符，要写就用 <code>tr()</code> 包起来，QML 里用 <code>qsTr()</code>，确实不需要翻译的用 <code>QStringLiteral</code>；编译器打开 UTF-8 支持。</p>
 <p>大资源文件默认编不过，Qt5 要给 <code>CONFIG += resources_big</code>，CMake 侧用 <code>qt_add_big_resources</code>。原理是处理大文件时 rcc 直接生成 <code>.obj</code>，跳过编译阶段只参与链接。Qt6 里函数名去掉 <code>5</code>：</p>
 <pre><code class="language-cmake"><div class="code-block" data-lang="cmake"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cmake</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>qt_add_big_resources(myapp big.qrc)
 </code></pre></div></code></pre>
@@ -2148,7 +2148,7 @@ BASE_DIR=$(<span class="hljs-built_in">dirname</span> <span class="hljs-string">
 <h3 id="路径与目录" tabindex="-1">路径与目录 <a class="header-anchor" href="#路径与目录"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>QFile</code> 不能在并不存在的目录里建文件。路径不存在就先 <code>QDir().mkpath(dirPath)</code>，它会把中间缺失的层级一并创建。</p>
 <p>程序自启之后工作目录会变成系统目录，代码里读写相对路径会错位。尽早执行 <code>QDir::setCurrent(QCoreApplication::applicationDirPath())</code>，别放在靠后的位置。</p>
-<p>取程序目录本身也有隐患：<code>applicationDirPath()</code> 和 <code>QDir::currentPath()</code> 都受工作目录影响，且前者在 <code>QCoreApplication</code> 实例化之前不能调。要稳，就用平台原生 API 拿绝对路径再截掉文件名，Windows 上是 <code>GetModuleFileNameW</code>，Linux 上读 <code>/proc/self/exe</code>，macOS 是 <code>_NSGetExecutablePath</code>。</p>
+<p>取程序目录本身也有隐患：<code>QDir::currentPath()</code> 跟着工作目录走，<code>applicationDirPath()</code> 虽然拿的是可执行文件所在目录，但在 <code>QCoreApplication</code> 实例化之前不能调。要稳，就用平台原生 API 拿绝对路径再截掉文件名，Windows 上是 <code>GetModuleFileNameW</code>，Linux 上读 <code>/proc/self/exe</code>，macOS 是 <code>_NSGetExecutablePath</code>。</p>
 <p>解析路径时优先用 <code>QFileInfo::canonicalFilePath()</code>，它会把 <code>.</code>、<code>..</code> 和快捷方式、软链接都解析掉；<code>absoluteFilePath()</code> 和 <code>filePath()</code> 不会。反过来，<code>QDir::canonicalPath()</code> 在目录不存在时直接返回空串，要的是「只规整字符串不管存在性」就用 <code>QDir::cleanPath()</code>。</p>
 <h3 id="对象生命周期" tabindex="-1">对象生命周期 <a class="header-anchor" href="#对象生命周期"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>删 Qt 对象用 <code>deleteLater()</code>，别直接 <code>delete</code>。前者挑合适的时机释放，后者立即释放，在事件循环里很容易崩。批量删容器里的对象用 <code>qDeleteAll()</code>，它只对元素调 <code>delete</code>，不删容器本身，完事要自己 <code>clear()</code>。</p>
@@ -2157,7 +2157,7 @@ BASE_DIR=$(<span class="hljs-built_in">dirname</span> <span class="hljs-string">
 <h3 id="界面细节" tabindex="-1">界面细节 <a class="header-anchor" href="#界面细节"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>控件构造期取不到准确尺寸。<code>QWidget</code> 在被显示出来之前不具备真实的几何信息，构造函数里读到的数字不可信，要读就等 <code>showEvent</code>。同理，构造函数里 <code>windowHandle()</code> 一定返回空指针，需要窗口句柄的活（比如设 DWM 属性）也挪到 <code>showEvent</code> 里做。</p>
 <p><code>QDialog</code> 默认阻塞整个应用。不想阻塞就设 <code>setWindowModality(Qt::WindowModal)</code> 再 <code>exec()</code>。</p>
-<p><code>QPushButton</code> 只显示图标不显示文字，三行不能少：</p>
+<p><code>QPushButton</code> 只显示图标不显示文字，这几行不能少：</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>button-&gt;<span class="hljs-built_in">setIcon</span>(<span class="hljs-built_in">QIcon</span>(<span class="hljs-built_in">QStringLiteral</span>(<span class="hljs-string">&quot;:/Icons/open.svg&quot;</span>)));
 button-&gt;<span class="hljs-built_in">setIconSize</span>(<span class="hljs-built_in">QSize</span>(<span class="hljs-number">32</span>, <span class="hljs-number">32</span>));      <span class="hljs-comment">// 不设会显示得极小</span>
 button-&gt;<span class="hljs-built_in">setFixedSize</span>(button-&gt;<span class="hljs-built_in">iconSize</span>()); <span class="hljs-comment">// 不设大小会对不上</span>

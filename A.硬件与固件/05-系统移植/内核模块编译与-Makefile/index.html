@@ -356,7 +356,7 @@ D := world
 <td>比较字符串前必用</td>
 </tr>
 </tbody>
-</table></div><p><code>$(origin X)</code> 的七种返回值，用来判断「这个变量到底从哪来的」：</p>
+</table></div><p><code>$(origin X)</code> 的八种返回值，用来判断「这个变量到底从哪来的」：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>返回值</th>
@@ -528,7 +528,7 @@ MODULE_DESCRIPTION(<span class="hljs-string">&quot;a minimal module&quot;</span>
 </tr>
 <tr>
 <td><code>MODULE_LICENSE</code></td>
-<td>必写。不写会在加载时把内核标记为 tainted（污染），很多发行版会因此拒绝加载</td>
+<td>必写。不写会在加载时把内核标记为 tainted（污染），且用不了 <code>EXPORT_SYMBOL_GPL</code> 的符号。加载不受影响，但问题排查和社区支持都会被拒</td>
 </tr>
 </tbody>
 </table></div><div class="callout callout-warning"><div class="callout-title"><span class="callout-icon">⚠</span><span>`MODULE_LICENSE` 不是「防止警告」的装饰</span></div><div class="callout-body"><p>写了 <code>&quot;GPL&quot;</code> 才能用 <code>EXPORT_SYMBOL_GPL</code> 导出的符号；写 <code>&quot;Proprietary&quot;</code> 则不能用。写与不写、写哪一种，直接决定你的模块能否链接成功。</p>
@@ -564,174 +564,263 @@ obj-$(CONFIG_HELLO) += hello/
 lsmod                       <span class="hljs-comment"># 能看到 hello 及占用内存</span>
 dmesg | <span class="hljs-built_in">tail</span> -n 10          <span class="hljs-comment"># 看 printk 输出</span>
 rmmod hello                 <span class="hljs-comment"># 注意不带 .ko</span>
-```text
-
-&gt; [!WARNING] `rmmod` 后面不能带 `.ko`
-&gt; `insmod` 要带文件名，`rmmod` 只带模块名。写成 `rmmod hello.ko` 会报 `module hello.ko not found`——看起来像「模块没加载」，实际是参数写错。
-
-<span class="hljs-comment">## 三、模块 Makefile 的完整解释</span>
-
-```makefile
-ifneq ($(KERNELRELEASE),)
+</code></pre></div></code></pre>
+<div class="callout callout-warning"><div class="callout-title"><span class="callout-icon">⚠</span><span>`rmmod` 后面不能带 `.ko`</span></div><div class="callout-body"><p><code>insmod</code> 要带文件名，<code>rmmod</code> 只带模块名。写成 <code>rmmod hello.ko</code> 会报 <code>module hello.ko not found</code>——看起来像「模块没加载」，实际是参数写错。</p>
+</div></div>
+<h2 id="三模块-makefile-的完整解释" tabindex="-1">三、模块 Makefile 的完整解释 <a class="header-anchor" href="#三模块-makefile-的完整解释"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<pre><code class="language-makefile"><div class="code-block" data-lang="makefile"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">makefile</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">ifneq</span> (<span class="hljs-variable">$(KERNELRELEASE)</span>,)
     obj-m := hello.o
 <span class="hljs-keyword">else</span>
-    KDIR := /lib/modules/$(shell <span class="hljs-built_in">uname</span> -r)/build
-    PWD  := $(shell <span class="hljs-built_in">pwd</span>)
-all:
-	$(MAKE) -C $(KDIR) M=$(PWD) modules
-clean:
-	$(MAKE) -C $(KDIR) M=$(PWD) clean
-endif
-```text
+    KDIR := /lib/modules/<span class="hljs-variable">$(<span class="hljs-built_in">shell</span> uname -r)</span>/build
+    PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> pwd)</span>
+<span class="hljs-section">all:</span>
+	<span class="hljs-variable">$(MAKE)</span> -C <span class="hljs-variable">$(KDIR)</span> M=<span class="hljs-variable">$(PWD)</span> modules
+<span class="hljs-section">clean:</span>
+	<span class="hljs-variable">$(MAKE)</span> -C <span class="hljs-variable">$(KDIR)</span> M=<span class="hljs-variable">$(PWD)</span> clean
+<span class="hljs-keyword">endif</span>
+</code></pre></div></code></pre>
+<h3 id="3.1-为什么会进两次" tabindex="-1">3.1 为什么会进两次 <a class="header-anchor" href="#3.1-为什么会进两次"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>次数</th>
+<th>谁进来</th>
+<th><code>KERNELRELEASE</code></th>
+<th>走哪个分支</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>第 1 次</td>
+<td>你敲的 <code>make</code></td>
+<td>未定义</td>
+<td><code>else</code>：递归调用内核 Makefile</td>
+</tr>
+<tr>
+<td>第 2 次</td>
+<td>内核顶层 Makefile <code>include</code> 你的文件</td>
+<td>已定义（如 <code>5.2.8</code>）</td>
+<td><code>ifneq</code>：读 <code>obj-m</code> 决定编什么</td>
+</tr>
+</tbody>
+</table></div><p><code>KERNELRELEASE</code> 由内核顶层 Makefile 里 <code>KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)...</code> 定义。它是个「身份标记」：有值说明当前是内核在驱动构建，为空说明是用户在驱动。</p>
+<h3 id="3.2-kdir-指向哪" tabindex="-1">3.2 <code>KDIR</code> 指向哪 <a class="header-anchor" href="#3.2-kdir-指向哪"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>写法</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/lib/modules/$(shell uname -r)/build</code></td>
+<td>已安装 <code>linux-headers-$(uname -r)</code> 的主机，<code>build</code> 是指向头文件目录的软链</td>
+</tr>
+<tr>
+<td><code>/usr/src/linux-headers-$(uname -r)</code></td>
+<td>同上，直接写实际路径</td>
+</tr>
+<tr>
+<td><code>/home/xxx/linux-3.14</code></td>
+<td>交叉编译：指向<strong>完整的</strong>内核源码树（不是头文件包）</td>
+</tr>
+</tbody>
+</table></div><div class="callout callout-warning"><div class="callout-title"><span class="callout-icon">⚠</span><span>交叉编译时只给头文件包不够</span></div><div class="callout-body"><p>编 ARM 模块必须用「配好 <code>.config</code>、跑过 <code>make modules_prepare</code> 的完整内核源码树」。只装 <code>linux-headers</code> 的 x86 包会得到 x86 模块，或直接报架构不匹配。</p>
+</div></div>
+<h3 id="3.3-多文件" tabindex="-1">3.3 多文件 <a class="header-anchor" href="#3.3-多文件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>需求</th>
+<th>写法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>多文件 → 一个 ko</td>
+<td><code>obj-m := helloshow.o</code> + <code>helloshow-y += hello.o show.o</code></td>
+</tr>
+<tr>
+<td>同上，老写法</td>
+<td><code>hello-objs := file1.o file2.o file3.o</code></td>
+</tr>
+<tr>
+<td>多文件 → 多个 ko</td>
+<td><code>obj-m := hello.o show.o</code></td>
+</tr>
+</tbody>
+</table></div><p>命名规则是「ko 名 + <code>-y</code>」，注意 <code>-y</code> 不是 <code>-objs</code>；<code>-objs</code> 是旧版兼容写法。</p>
+<h3 id="3.4-交叉编译的正确写法" tabindex="-1">3.4 交叉编译的正确写法 <a class="header-anchor" href="#3.4-交叉编译的正确写法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<pre><code class="language-makefile"><div class="code-block" data-lang="makefile"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">makefile</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-section">all:</span>
+	<span class="hljs-variable">$(MAKE)</span> -C <span class="hljs-variable">$(KDIR)</span> M=<span class="hljs-variable">$(PWD)</span> ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- modules
+<span class="hljs-section">clean:</span>
+	<span class="hljs-variable">$(MAKE)</span> -C <span class="hljs-variable">$(KDIR)</span> M=<span class="hljs-variable">$(PWD)</span> ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- clean
+</code></pre></div></code></pre>
+<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>命令行传 ARCH/CROSS_COMPILE 是可以的</span></div><div class="callout-body"><p>命令行变量会随 <code>MAKEFLAGS</code> 自动传给递归的 <code>$(MAKE) -C $(KDIR)</code>，所以 <code>make ARCH=arm CROSS_COMPILE=... all</code> 一次写全没问题。真正会出事的是两种写法：一是把 <code>ARCH ?= arm</code> 写在外层模块 Makefile 里且没 <code>export</code>——内核顶层 Makefile 在读到你的 Makefile 之前就定了 ARCH，编出来的还是本机 x86 的 <code>.ko</code>；二是 <code>KDIR</code> 指到了正在运行的 x86 内核头文件树，那根本不是 arm 树。排查先看 <code>modinfo hello.ko</code> 的 <code>vermagic</code>。</p>
+</div></div>
+<h2 id="四模块传参" tabindex="-1">四、模块传参 <a class="header-anchor" href="#四模块传参"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> howmany = <span class="hljs-number">1</span>;
+<span class="hljs-type">static</span> <span class="hljs-type">char</span> *whom = <span class="hljs-string">&quot;world&quot;</span>;
 
-<span class="hljs-comment">### 3.1 为什么会进两次</span>
-
-| 次数 | 谁进来 | `KERNELRELEASE` | 走哪个分支 |
-| --- | --- | --- | --- |
-| 第 1 次 | 你敲的 `make` | 未定义 | `<span class="hljs-keyword">else</span>`：递归调用内核 Makefile |
-| 第 2 次 | 内核顶层 Makefile `include` 你的文件 | 已定义（如 `5.2.8`） | `ifneq`：读 `obj-m` 决定编什么 |
-
-`KERNELRELEASE` 由内核顶层 Makefile 里 `KERNELRELEASE = $(VERSION).$(PATCHLEVEL).$(SUBLEVEL)...` 定义。它是个「身份标记」：有值说明当前是内核在驱动构建，为空说明是用户在驱动。
-
-<span class="hljs-comment">### 3.2 `KDIR` 指向哪</span>
-
-| 写法 | 适用 |
-| --- | --- |
-| `/lib/modules/$(shell <span class="hljs-built_in">uname</span> -r)/build` | 已安装 `linux-headers-$(<span class="hljs-built_in">uname</span> -r)` 的主机，`build` 是指向头文件目录的软链 |
-| `/usr/src/linux-headers-$(<span class="hljs-built_in">uname</span> -r)` | 同上，直接写实际路径 |
-| `/home/xxx/linux-3.14` | 交叉编译：指向**完整的**内核源码树（不是头文件包） |
-
-&gt; [!WARNING] 交叉编译时只给头文件包不够
-&gt; 编 ARM 模块必须用「配好 `.config`、跑过 `make modules_prepare` 的完整内核源码树」。只装 `linux-headers` 的 x86 包会得到 x86 模块，或直接报架构不匹配。
-
-<span class="hljs-comment">### 3.3 多文件</span>
-
-| 需求 | 写法 |
-| --- | --- |
-| 多文件 → 一个 ko | `obj-m := helloshow.o` + `helloshow-y += hello.o show.o` |
-| 同上，老写法 | `hello-objs := file1.o file2.o file3.o` |
-| 多文件 → 多个 ko | `obj-m := hello.o show.o` |
-
-命名规则是「ko 名 + `-y`」，注意 `-y` 不是 `-objs`；`-objs` 是旧版兼容写法。
-
-<span class="hljs-comment">### 3.4 交叉编译的正确写法</span>
-
-```makefile
-all:
-	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- modules
-clean:
-	$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- clean
-```text
-
-&gt; [!WARNING] 在命令行敲 `make ARCH=arm ...` 不管用
-&gt; 命令行变量只作用于**外层** make。递归进去的那次（`-C $(KDIR)`）是新进程，除非你把变量显式传进递归命令，或用 `<span class="hljs-built_in">export</span> ARCH CROSS_COMPILE`。这是「编出来的 .ko 是 x86 的」最常见原因。
-
-<span class="hljs-comment">## 四、模块传参</span>
-
-```c
-static int howmany = 1;
-static char *whom = <span class="hljs-string">&quot;world&quot;</span>;
-
-module_param(howmany, int, 0644);
-module_param(whom, charp, 0644);
-```text
-
-| 参数位置 | 含义 |
-| --- | --- |
-| 第一 | 变量名，同时也是 sysfs 节点名 |
-| 第二 | 类型：`byte` `short` `ushort` `int` `uint` `long` `ulong` `charp` `bool` `invbool` |
-| 第三 | sysfs 权限位。**不能是 0666**（内核不允许所有人可写）；常用 0644 |
-
-宏展开是 `module_param_named(name, name, <span class="hljs-built_in">type</span>, perm)`，所以第一个参数同时决定「对外名字」与「变量名」。要两者不同用 `module_param_named`。
-
-```bash
-insmod hello.ko howmany=15 whom=<span class="hljs-string">&quot;aaaaaa&quot;</span>
+module_param(howmany, <span class="hljs-type">int</span>, <span class="hljs-number">0644</span>);
+module_param(whom, charp, <span class="hljs-number">0644</span>);
+</code></pre></div></code></pre>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>参数位置</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>第一</td>
+<td>变量名，同时也是 sysfs 节点名</td>
+</tr>
+<tr>
+<td>第二</td>
+<td>类型：<code>byte</code> <code>short</code> <code>ushort</code> <code>int</code> <code>uint</code> <code>long</code> <code>ulong</code> <code>charp</code> <code>bool</code> <code>invbool</code></td>
+</tr>
+<tr>
+<td>第三</td>
+<td>sysfs 权限位。常用 0644；开成所有人可写（0662 及以上）非常危险，任何本地用户都能在运行期改它</td>
+</tr>
+</tbody>
+</table></div><p>宏展开是 <code>module_param_named(name, name, type, perm)</code>，所以第一个参数同时决定「对外名字」与「变量名」。要两者不同用 <code>module_param_named</code>。</p>
+<pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>insmod hello.ko howmany=15 whom=<span class="hljs-string">&quot;aaaaaa&quot;</span>
 <span class="hljs-built_in">ls</span> /sys/module/hello/parameters/          <span class="hljs-comment"># 出现 howmany 与 whom 两个节点</span>
 <span class="hljs-built_in">cat</span> /sys/module/hello/parameters/howmany  <span class="hljs-comment"># 运行期读取</span>
 <span class="hljs-built_in">echo</span> 3 &gt; /sys/module/hello/parameters/howmany   <span class="hljs-comment"># 运行期修改（需 perm 允许写）</span>
-```text
+</code></pre></div></code></pre>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>类型</th>
+<th>特点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bool</code></td>
+<td>接受 <code>0/1</code>、<code>y/n</code>、<code>Y/N</code></td>
+</tr>
+<tr>
+<td><code>invbool</code></td>
+<td>取反的 <code>bool</code>（写 1 得到 false）</td>
+</tr>
+<tr>
+<td><code>charp</code></td>
+<td>字符指针，<code>insmod</code> 时把字符串拷进内核内存</td>
+</tr>
+</tbody>
+</table></div><h2 id="五符号导出与跨模块依赖" tabindex="-1">五、符号导出与跨模块依赖 <a class="header-anchor" href="#五符号导出与跨模块依赖"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 模块 B 提供 */</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">my_func</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span> { ... }
+EXPORT_SYMBOL(my_func);           <span class="hljs-comment">/* 或 EXPORT_SYMBOL_GPL(my_func) */</span>
 
-| 类型 | 特点 |
-| --- | --- |
-| `bool` | 接受 `0/1`、`y/n`、`Y/N` |
-| `invbool` | 取反的 `bool`（写 1 得到 <span class="hljs-literal">false</span>） |
-| `charp` | 字符指针，`insmod` 时把字符串拷进内核内存 |
+<span class="hljs-comment">/* 模块 A 使用 */</span>
+<span class="hljs-keyword">extern</span> <span class="hljs-type">void</span> <span class="hljs-title function_">my_func</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>;
+</code></pre></div></code></pre>
+<p>导出后符号写进内核树的 <code>Module.symvers</code>（记录「符号名 + 所属模块 + CRC」）。</p>
+<div class="callout callout-warning"><div class="callout-title"><span class="callout-icon">⚠</span><span>树外模块引用别的模块符号，要手动拷 `Module.symvers`</span></div><div class="callout-body"><p>否则加载时报 <code>Unknown symbol my_func (err -2)</code>。把编译 B 时生成的那个 <code>Module.symvers</code> 拷到 A 的源码目录再编 A。另外加载顺序是「先 B 后 A」，卸载顺序反序。</p>
+</div></div>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>宏</th>
+<th>谁能用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>EXPORT_SYMBOL</code></td>
+<td>任何许可证的模块</td>
+</tr>
+<tr>
+<td><code>EXPORT_SYMBOL_GPL</code></td>
+<td>只有 <code>MODULE_LICENSE(&quot;GPL&quot;)</code> 一类兼容许可的模块</td>
+</tr>
+</tbody>
+</table></div><h2 id="六设备号与字符设备骨架" tabindex="-1">六、设备号与字符设备骨架 <a class="header-anchor" href="#六设备号与字符设备骨架"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;linux/fs.h&gt;</span></span>
+<span class="hljs-type">dev_t</span> dev;
 
-<span class="hljs-comment">## 五、符号导出与跨模块依赖</span>
+<span class="hljs-comment">/* 方式一：静态申请，主设备号 500，次设备号从 0 起 1 个 */</span>
+register_chrdev_region(MKDEV(<span class="hljs-number">500</span>, <span class="hljs-number">0</span>), <span class="hljs-number">1</span>, <span class="hljs-string">&quot;myled&quot;</span>);
 
-```c
-/* 模块 B 提供 */
-void my_func(void) { ... }
-EXPORT_SYMBOL(my_func);           /* 或 EXPORT_SYMBOL_GPL(my_func) */
-
-/* 模块 A 使用 */
-extern void my_func(void);
-```text
-
-导出后符号写进内核树的 `Module.symvers`（记录「符号名 + 所属模块 + CRC」）。
-
-&gt; [!WARNING] 树外模块引用别的模块符号，要手动拷 `Module.symvers`
-&gt; 否则加载时报 `Unknown symbol my_func (err -2)`。把编译 B 时生成的那个 `Module.symvers` 拷到 A 的源码目录再编 A。另外加载顺序是「先 B 后 A」，卸载顺序反序。
-
-| 宏 | 谁能用 |
-| --- | --- |
-| `EXPORT_SYMBOL` | 任何许可证的模块 |
-| `EXPORT_SYMBOL_GPL` | 只有 `MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>)` 一类兼容许可的模块 |
-
-<span class="hljs-comment">## 六、设备号与字符设备骨架</span>
-
-```c
-<span class="hljs-comment">#include &lt;linux/fs.h&gt;</span>
-dev_t dev;
-
-/* 方式一：静态申请，主设备号 500，次设备号从 0 起 1 个 */
-register_chrdev_region(MKDEV(500, 0), 1, <span class="hljs-string">&quot;myled&quot;</span>);
-
-/* 方式二：动态申请，内核分配 */
-alloc_chrdev_region(&amp;dev, 0, 1, <span class="hljs-string">&quot;myled&quot;</span>);
-```text
-
-| 宏 | 含义 |
-| --- | --- |
-| `MAJOR(dev)` | 高 12 位，主设备号 |
-| `MINOR(dev)` | 低 20 位，次设备号（**范围 0~1048575**） |
-| `MKDEV(ma, mi)` | 拼起来 |
-| `MINORBITS` | `20` |
-
-板端建节点：
-
-```bash
-<span class="hljs-built_in">cat</span> /proc/devices          <span class="hljs-comment"># 查已注册的主设备号与名字</span>
+<span class="hljs-comment">/* 方式二：动态申请，内核分配 */</span>
+alloc_chrdev_region(&amp;dev, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>, <span class="hljs-string">&quot;myled&quot;</span>);
+</code></pre></div></code></pre>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>宏</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MAJOR(dev)</code></td>
+<td>高 12 位，主设备号</td>
+</tr>
+<tr>
+<td><code>MINOR(dev)</code></td>
+<td>低 20 位，次设备号（<strong>范围 0~1048575</strong>）</td>
+</tr>
+<tr>
+<td><code>MKDEV(ma, mi)</code></td>
+<td>拼起来</td>
+</tr>
+<tr>
+<td><code>MINORBITS</code></td>
+<td><code>20</code></td>
+</tr>
+</tbody>
+</table></div><p>板端建节点：</p>
+<pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">cat</span> /proc/devices          <span class="hljs-comment"># 查已注册的主设备号与名字</span>
 <span class="hljs-built_in">mknod</span> /dev/myled c 500 0   <span class="hljs-comment"># c = 字符设备</span>
-```text
-
-&gt; [!NOTE] 正文里说的「次设备号 0~255」是错的
-&gt; `MINORBITS` 是 20，次设备号最大 1048575。0~255 是 `u8` 的范围，与设备号无关。
-
-<span class="hljs-comment">## 七、加载与卸载的完整链路</span>
-
-insmod hello.ko
+</code></pre></div></code></pre>
+<div class="callout callout-note"><div class="callout-title"><span class="callout-icon">ℹ</span><span>正文里说的「次设备号 0~255」是错的</span></div><div class="callout-body"><p><code>MINORBITS</code> 是 20，次设备号最大 1048575。0~255 是 <code>u8</code> 的范围，与设备号无关。</p>
+</div></div>
+<h2 id="七加载与卸载的完整链路" tabindex="-1">七、加载与卸载的完整链路 <a class="header-anchor" href="#七加载与卸载的完整链路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>insmod hello.ko
   ├ 内核读 ELF，校验 version magic 与架构
   ├ 定位并重定位符号（依赖 Module.symvers）
   ├ 调用 module_init 注册的函数
   └ 模块状态变为 LIVE
 
 rmmod hello
-  ├ 检查引用计数（有人用则失败，报 <span class="hljs-string">&quot;in use&quot;</span>）
+  ├ 检查引用计数（有人用则失败，报 &quot;in use&quot;）
   ├ 调用 module_exit 注册的函数
   └ 释放内存与符号
-```text
-
-| 命令 | 作用 |
-| --- | --- |
-| `insmod` | 加载指定 .ko |
-| `modprobe` | 按模块名加载，自动处理依赖（需要 `depmod` 建索引） |
-| `lsmod` | 列出已加载模块与引用计数 |
-| `rmmod` | 卸载（只给模块名） |
-| `modinfo xxx.ko` | 看模块元信息（license、author、depends、vermagic） |
-| `depmod -a` | 重建 `modules.dep` |
 </code></pre></div></code></pre>
-<div class="callout callout-tip"><div class="callout-title"><span class="callout-icon">✦</span><span>`modprobe` 找不到模块时先跑 `depmod`</span></div><div class="callout-body"><p><code>modprobe: FATAL: Module xxx not found in directory /lib/modules/...</code> 通常不是文件不在，而是 <code>modules.dep</code> 没更新。<code>make modules_install</code> 会自动跑 <code>depmod</code>，手工拷 <code>.ko</code> 进去则要自己跑。</p>
+<div class="table-wrap"><table><thead>
+<tr>
+<th>命令</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>insmod</code></td>
+<td>加载指定 .ko</td>
+</tr>
+<tr>
+<td><code>modprobe</code></td>
+<td>按模块名加载，自动处理依赖（需要 <code>depmod</code> 建索引）</td>
+</tr>
+<tr>
+<td><code>lsmod</code></td>
+<td>列出已加载模块与引用计数</td>
+</tr>
+<tr>
+<td><code>rmmod</code></td>
+<td>卸载（只给模块名）</td>
+</tr>
+<tr>
+<td><code>modinfo xxx.ko</code></td>
+<td>看模块元信息（license、author、depends、vermagic）</td>
+</tr>
+<tr>
+<td><code>depmod -a</code></td>
+<td>重建 <code>modules.dep</code></td>
+</tr>
+</tbody>
+</table></div><div class="callout callout-tip"><div class="callout-title"><span class="callout-icon">✦</span><span>`modprobe` 找不到模块时先跑 `depmod`</span></div><div class="callout-body"><p><code>modprobe: FATAL: Module xxx not found in directory /lib/modules/...</code> 通常不是文件不在，而是 <code>modules.dep</code> 没更新。<code>make modules_install</code> 会自动跑 <code>depmod</code>，手工拷 <code>.ko</code> 进去则要自己跑。</p>
 </div></div>
 <h2 id="八踩坑速查" tabindex="-1">八、踩坑速查 <a class="header-anchor" href="#八踩坑速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
@@ -765,7 +854,7 @@ rmmod hello
 <tr>
 <td><code>Invalid module format</code></td>
 <td><code>version magic</code> 与运行内核不符</td>
-<td><code>KERDIR</code> 指向正在跑的那份源码树</td>
+<td><code>KDIR</code> 指向正在跑的那份源码树</td>
 </tr>
 <tr>
 <td><code>module verification failed: signature and/or required key missing</code></td>
@@ -870,6 +959,24 @@ rmmod hello
                     <a class="toc-item toc-lv3" href="#2.2-内建in-tree三步" data-toc-target="2.2-内建in-tree三步">2.2 内建（in-tree）三步</a>
                     
                     <a class="toc-item toc-lv3" href="#2.3-树外out-of-tree编译" data-toc-target="2.3-树外out-of-tree编译">2.3 树外（out-of-tree）编译</a>
+                    
+                    <a class="toc-item toc-lv2" href="#三模块-makefile-的完整解释" data-toc-target="三模块-makefile-的完整解释">三、模块 Makefile 的完整解释</a>
+                    
+                    <a class="toc-item toc-lv3" href="#3.1-为什么会进两次" data-toc-target="3.1-为什么会进两次">3.1 为什么会进两次</a>
+                    
+                    <a class="toc-item toc-lv3" href="#3.2-kdir-指向哪" data-toc-target="3.2-kdir-指向哪">3.2 KDIR 指向哪</a>
+                    
+                    <a class="toc-item toc-lv3" href="#3.3-多文件" data-toc-target="3.3-多文件">3.3 多文件</a>
+                    
+                    <a class="toc-item toc-lv3" href="#3.4-交叉编译的正确写法" data-toc-target="3.4-交叉编译的正确写法">3.4 交叉编译的正确写法</a>
+                    
+                    <a class="toc-item toc-lv2" href="#四模块传参" data-toc-target="四模块传参">四、模块传参</a>
+                    
+                    <a class="toc-item toc-lv2" href="#五符号导出与跨模块依赖" data-toc-target="五符号导出与跨模块依赖">五、符号导出与跨模块依赖</a>
+                    
+                    <a class="toc-item toc-lv2" href="#六设备号与字符设备骨架" data-toc-target="六设备号与字符设备骨架">六、设备号与字符设备骨架</a>
+                    
+                    <a class="toc-item toc-lv2" href="#七加载与卸载的完整链路" data-toc-target="七加载与卸载的完整链路">七、加载与卸载的完整链路</a>
                     
                     <a class="toc-item toc-lv2" href="#八踩坑速查" data-toc-target="八踩坑速查">八、踩坑速查</a>
                     

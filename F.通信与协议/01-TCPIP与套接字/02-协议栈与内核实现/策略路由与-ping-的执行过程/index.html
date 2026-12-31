@@ -232,7 +232,7 @@ ip route add default via 10.0.0.1 dev eth1 metric 200
 <tr>
 <td>用几张表</td>
 <td>实际只用到 <code>main</code> 一张</td>
-<td>最多 255 张，可多张并用</td>
+<td>table id 是 32 位，可多张并用</td>
 </tr>
 <tr>
 <td>按源地址分流</td>
@@ -252,7 +252,7 @@ ip route add default via 10.0.0.1 dev eth1 metric 200
 <tr>
 <td>表里查不到时</td>
 <td>落默认路由，落空才不可达</td>
-<td>命中规则即终结，表里没有就失败</td>
+<td>继续试下一条规则，直到某张表给出路由</td>
 </tr>
 <tr>
 <td>配置命令</td>
@@ -268,7 +268,7 @@ ip route add default via 10.0.0.1 dev eth1 metric 200
 </table></div><h2 id="二策略路由的两个要素规则与表" tabindex="-1">二、策略路由的两个要素：规则与表 <a class="header-anchor" href="#二策略路由的两个要素规则与表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>策略路由就两个零件。一个是<strong>表</strong>，装路由条目；一个是规则，决定什么样的包去看哪张表。搞清这两个零件各自是什么、怎么对上，策略路由就没有暗角了。</p>
 <p>先说表。</p>
-<p>Linux 最多支持 255 张路由表，每张表有一个 table id 和一个 table name。id 是数字，给内核看；name 是字符串，给人看。系统内置了四张：</p>
+<p>Linux 的路由表 id 是 32 位整数，表数量不限于 255 张，每张表有一个 table id 和一个 table name。id 是数字，给内核看；name 是字符串，给人看。系统内置了四张：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>table id</th>
@@ -306,7 +306,7 @@ ip route add default via 10.0.0.1 dev eth1 metric 200
 </table></div><p><code>local</code> 表这张要单独说一句。本机所有接口上的 IP、该网段的广播地址、NAT 用到的地址，都挂在这张表里。它的作用是让内核对「发给自己的包」一眼认出来，直接上交本机协议栈，而不是往外转发。这张表由内核维护，你别去动它。规则的 <code>pref 0</code> 就是指向它，而且是第一顺位——原因就在这儿：任何包在讨论「往哪儿转」之前，先得确认「是不是给我的」。</p>
 <p><code>main</code> 表是平时打交道最多的那张。这里有个容易忽略的细节：旧工具 <code>route</code> 加的路由进 <code>main</code> 表；<code>ip route</code> 加路由时不指明表，也进 <code>main</code> 表；<code>ip route list</code>、<code>route -n</code>、<code>netstat -rn</code> 这三条命令看到的，全都是 <code>main</code> 表里的记录。所以你在这些命令的输出里永远看不到策略路由的其他表，得显式指定表号才能看见。</p>
 <p><code>default</code> 表按设计是放默认路由的，实际很少往里单独放东西。<code>main</code> 表里那条 <code>default</code> 记录已经够用了。</p>
-<p>表的数量上限是 255，不是因为 id 只能 0 到 255 用完，而是这个值本身就是分配器的上限。你完全可以只用两张、三张。<strong>表不需要提前「创建」</strong>——<code>ip route add ... table 100</code> 一敲，内核就给你建好了这张表。往 <code>/etc/iproute2/rt_tables</code> 里写一行映射，纯粹是为了后续命令里能写名字而不是数字。</p>
+<p>Linux 的路由表 id 是 32 位整数，取值 1 到 2^32-1，没有「最多 255 张」这回事。你完全可以只用两张、三张。<strong>表不需要提前「创建」</strong>——<code>ip route add ... table 100</code> 一敲，内核就给你建好了这张表。往 <code>/etc/iproute2/rt_tables</code> 里写一行映射，纯粹是为了后续命令里能写名字而不是数字。</p>
 <p>再说规则。</p>
 <p>一条规则（rule）就三个信息：</p>
 <ol>
@@ -326,12 +326,12 @@ ip route add default via 10.0.0.1 dev eth1 metric 200
 <p>把机制画成一条链，就是下面这样：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>数据包进入路由决策
   │
-  ├─ pref 0      from all          → lookup local     命中即返回
-  ├─ pref 100    from 10.0.0.0/8   → lookup 100       命中即返回
-  ├─ pref 32766  from all          → lookup main      命中即返回
-  └─ pref 32767  from all          → lookup default   命中即返回
+  ├─ pref 0      from all          → lookup local     查到即返回
+  ├─ pref 100    from 10.0.0.0/8   → lookup 100       查到即返回
+  ├─ pref 32766  from all          → lookup main      查到即返回
+  └─ pref 32767  from all          → lookup default   查到即返回
 </code></pre></div></code></pre>
-<p>规则是<strong>按 pref 升序逐条试</strong>的，不是一次全算完再挑。试到第一条选择器匹配的，就执行它的动作，动作做完决策结束。这里没有「回头再试下一条」这回事。</p>
+<p>规则是<strong>按 pref 升序逐条试</strong>的，不是一次全算完再挑。选择器匹配就执行它的动作：去查那张表，查到路由就确定下来；查不到，就接着试下一条规则。</p>
 <p>规则和表的关系有三点要说清：</p>
 <ul>
 <li>多条规则可以指向同一张表。表是共享的，规则是各自的入口。</li>
@@ -352,7 +352,7 @@ TABLE_ID := [ local | main | default | new | NUMBER ]
 <p><code>ip rule</code> 配出来的规则只在内存里，机器一重启就没了。要持久化，得写进配置文件，或者塞进 systemd/network 的启动脚本里。老派做法是放 <code>/etc/sysconfig/network-scripts/rule-ethX</code>，这点第五章细说。</p>
 <h2 id="三ip-rule-的优先级" tabindex="-1">三、ip rule 的优先级 <a class="header-anchor" href="#三ip-rule-的优先级"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>pref</code> 是规则里最重要的一个字段。它是个 32 位整数，<strong>数字小的先匹配</strong>。整套规则的语义就是「按 pref 从小到大排成一列，从上往下试」。</p>
-<p>系统初始的那三条规则，pref 分别是 0、32766、32767。这个数字选得很有讲究：0 占住最前面，给 <code>local</code> 表；32766 和 32767 压在最后，给 <code>main</code> 和 <code>default</code> 收尾。中间 1 到 32765 这一大段空着，是留给你插自定义规则的。</p>
+<p>系统初始的那三条规则，pref 分别是 0、32766、32767。这个数字选得很有讲究：0 占住最前面，给 <code>local</code> 表；32766 和 32767 压在末尾，给 <code>main</code> 和 <code>default</code> 收尾。中间 1 到 32765 这一大段空着，是留给你插自定义规则的。</p>
 <p>为什么收尾的规则要用这么大的数字？因为它们的选择器都是 <code>from all</code>——匹配一切。谁要是在它们后面插规则，那条规则永远轮不到。所以自定义规则的 pref 必须小于 32766，默认规则必须是整条链上 pref 最大的两条。</p>
 <p>习惯上自定义规则从 100 起，按用途分区间：</p>
 <div class="table-wrap"><table><thead>
@@ -407,10 +407,10 @@ TABLE_ID := [ local | main | default | new | NUMBER ]
 <p>第二步，试 <code>pref 32765</code>。选择器是 <code>from 192.168.1.0/24</code>，包的源地址是 <code>10.1.1.5</code>，不匹配。跳过。</p>
 <p>第三步，试 <code>pref 32766</code>。选择器 <code>from all</code>，匹配。查 <code>main</code> 表，命中 <code>default via 192.168.1.1</code>，拿到出接口 <code>eth0</code> 和下一跳 <code>192.168.1.1</code>。决策结束。</p>
 <p>第四步，<code>pref 32767</code> 根本没机会被用到。</p>
-<p>注意第一步。<code>local</code> 表没查到，链还得往下走——这是 <code>local</code> 表的特殊性，也是整条链能工作的前提，否则任何非本机流量都会在第一关就死掉。</p>
-<p>真正坑人的地方在另一个方向：<strong>一旦某条规则的选择器命中，这个包就归它管了。它让你查哪张表，你就只能在那张表里找；那张表里没有匹配的路由，包就处理不下去，不会因为你没配好就自动跳回后面的规则去捡一条现成的。</strong></p>
-<p>这个坑的具体表现很容易认：规则加了，<code>ip rule list</code> 看得见，<code>ip route get</code> 一试却报「Network is unreachable」，或者流量从意料之外的出口跑掉。回头查配置文件，规则没问题，路由条目也没问题，问题在「这张表里缺一条默认路由」。</p>
-<p>所以有一条纪律必须刻进去：<strong>每一张策略路由表里都要配默认路由</strong>。哪怕这张表只打算放两条明细路由，也得补一条 <code>default</code>。原文那句话说得直白——「各路由表中应当指明默认路由，尽量不回查路由表」。</p>
+<p>注意第一步。<code>local</code> 表没查到，链还得往下走——查表失败就继续试下一条规则，这是整条链能工作的前提，否则任何非本机流量都会在第一关就死掉。</p>
+<p>另一个方向有个常见误解：<strong>规则的选择器命中，只说明这次去查它指定的表，不等于表里一定有路。表里查不到匹配的路由，内核会回头接着试下一条规则。</strong></p>
+<p>这个现象的具体表现很容易认：规则加了，<code>ip rule list</code> 看得见，<code>ip route get</code> 却给出意料之外的出口——因为这张表里查不到路，流量落到了后面的规则（一般是 <code>main</code> 的默认路由）。回头查配置文件，规则没问题，问题在「这张表里没有能匹配的路由」。</p>
+<p>所以有一条纪律必须刻进去：<strong>不想让流量回落到后面的规则，表里就要配默认路由</strong>。哪怕这张表只打算放两条明细路由，也得补一条 <code>default</code>。原文那句话说得直白——「各路由表中应当指明默认路由，尽量不回查路由表」。</p>
 <p>再说两条实现层面的细节，配错了很难查：</p>
 <ul>
 <li>两条规则 pref 相同时，<strong>先加的排前面</strong>，后加的插在它们后面。要调顺序，只能先 <code>del</code> 再 <code>add</code>，<code>pref</code> 本身不能就地改。</li>
@@ -661,7 +661,7 @@ ip route show table 100
 </tbody>
 </table></div><h3 id="多出口分流" tabindex="-1">多出口分流 <a class="header-anchor" href="#多出口分流"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>一台机器接两条线，<code>eth0</code> 走电信，<code>eth1</code> 走联通。目标分两类：内网 <code>10.0.0.0/8</code> 走专线，其余走电信；联通的用户从联通的口回。普通路由做不到，策略路由的写法是每张表配一条默认路由，再用 <code>from</code> 区分来源。</p>
-<p>关键动作是<strong>每张表都得有 <code>default</code></strong>。少了这一条，命中规则的包在表里查不到去路，流量直接停在那儿。</p>
+<p>关键动作是<strong>每张表都得有 <code>default</code></strong>。少了这一条，这张表里查不到路，内核会接着试下一条规则，流量就从 <code>main</code> 的出口跑掉了。</p>
 <h3 id="源地址路由" tabindex="-1">源地址路由 <a class="header-anchor" href="#源地址路由"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>多网段主机上最常见的问题：机器有两个 IP，<code>192.168.1.10</code> 和 <code>10.1.1.10</code>，从 <code>192.168.1.10</code> 进来的连接，回复却从 <code>10.1.1.10</code> 发出去，对端的防火墙直接把这个回包扔了。</p>
 <p>原因就是回程走了 <code>main</code> 表的默认路由，源地址被内层重新选了一遍。解法是给每个网段配一条规则，强制回程从进来的那张网卡出去：</p>
@@ -773,7 +773,7 @@ sysctl -w net.ipv4.conf.eth1.rp_filter=2
 表： 去哪张表 → 里面有什么路由
 兜底：每张表都要有 default，main 表要有 default
 </code></pre></div></code></pre>
-<p>任何一环缺了，症状都不一样。规则缺了，流量全走 <code>main</code>；表里缺默认路由，流量没出口；<code>main</code> 缺默认路由，本机自己的流量出不去。这就是为什么排查要从这三行往下走。</p>
+<p>任何一环缺了，症状都不一样。规则缺了，流量全走 <code>main</code>；表里缺默认路由，流量回落到 <code>main</code> 的默认路由，从别的口出去；<code>main</code> 缺默认路由，本机自己的流量出不去。这就是为什么排查要从这三行往下走。</p>
 <h2 id="八ping-命令做了什么" tabindex="-1">八、ping 命令做了什么 <a class="header-anchor" href="#八ping-命令做了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前半篇讲的是「怎么选路」。后半篇换一个角度：拿一个具体的工具，把整条链路走一遍。选 <code>ping</code> 是因为它简单——只发一个包，只要一个回包，中间每一步都摆在明面上。</p>
 <p>先把一件事分清：<code>ping</code> 不是内核功能，是个用户态程序。它在用户态构造报文，把报文交给内核，内核负责选路和发送。<code>ping</code> 自己能做的只有三件事：造包、收包、算时间。</p>
@@ -1225,7 +1225,7 @@ rtt min/avg/max/mdev = 12.281/12.431/12.612/0.135 ms
 </tr>
 <tr>
 <td>A 的策略路由表缺默认路由</td>
-<td>规则命中但无路由，流量从错误出口跑或直接断</td>
+<td>规则命中但表里无路由，继续试下一条，流量从错误出口跑</td>
 </tr>
 <tr>
 <td>R1 到 R2 这段</td>
@@ -1353,7 +1353,7 @@ ping -c 3 -I eth1 8.8.8.8
 <tr>
 <td>1</td>
 <td>策略路由表里没配 <code>default</code></td>
-<td>规则命中，流量没出口或从错口跑</td>
+<td>该表查不到就继续试下一条，流量从错口跑</td>
 <td>每张表都补一条 <code>default</code></td>
 </tr>
 <tr>

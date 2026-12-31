@@ -546,8 +546,8 @@ process.<span class="hljs-built_in">start</span>(<span class="hljs-string">&quot
 <h3 id="4.3-转发通道" tabindex="-1">4.3 转发通道 <a class="header-anchor" href="#4.3-转发通道"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>转发模式让子进程的输出直接打到父进程的控制台，不经过你的代码：</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>process.<span class="hljs-built_in">setProcessChannelMode</span>(QProcess::ForwardedChannels);        <span class="hljs-comment">// 两条都转</span>
-process.<span class="hljs-built_in">setProcessChannelMode</span>(QProcess::ForwardedOutputChannel);   <span class="hljs-comment">// Qt 6.6，只转 stdout</span>
-process.<span class="hljs-built_in">setProcessChannelMode</span>(QProcess::ForwardedErrorChannel);    <span class="hljs-comment">// Qt 6.6，只转 stderr</span>
+process.<span class="hljs-built_in">setProcessChannelMode</span>(QProcess::ForwardedOutputChannel);   <span class="hljs-comment">// 只转 stdout</span>
+process.<span class="hljs-built_in">setProcessChannelMode</span>(QProcess::ForwardedErrorChannel);    <span class="hljs-comment">// 只转 stderr</span>
 </code></pre></div></code></pre>
 <p>子进程是自带控制台的命令行工具、你也只想在终端看它吐什么的时候，这个模式最省事。</p>
 <p>GUI 应用慎用转发。Windows 上双击启动的程序默认没有控制台，转发的输出直接消失，用户什么都看不到。调试时看着正常的程序，发给用户就「没反应」，原因常在这里。</p>
@@ -857,9 +857,13 @@ signals:
 </tbody>
 </table></div><p><strong>先 <code>terminate()</code>，给几秒，不走再 <code>kill()</code>。</strong><code>kill()</code> 不给子进程任何反应时间：没写完的文件留在半截，锁文件没删，临时目录残留，数据库事务悬着。这些烂摊子下次启动时才暴露，查起来毫无线索。</p>
 <p><code>terminate()</code> 也不是万能。子进程自己没处理退出请求、卡在死循环里，它就永远不退，所以后面必须有 <code>kill()</code> 兜底，再加一个 <code>waitForFinished()</code> 确认真的死了。</p>
-<h3 id="7.3-不清理会怎样" tabindex="-1">7.3 不清理会怎样 <a class="header-anchor" href="#7.3-不清理会怎样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>QProcess</code> 对象销毁时，如果子进程还在跑，默认<strong>它不会跟着退出</strong>。父程序关掉了，外部程序还在任务管理器里挂着，一直跑。</p>
-<p>这不是理论问题。拉起 FFmpeg 转码，用户中途关掉主窗口，转码进程继续写文件；再打开程序，两个 FFmpeg 抢同一个输出文件。</p>
+<h3 id="7.3-什么时候子进程会被带走什么时候不会" tabindex="-1">7.3 什么时候子进程会被带走，什么时候不会 <a class="header-anchor" href="#7.3-什么时候子进程会被带走什么时候不会"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>先纠正一个流传很广的说法：<code>QProcess</code> 对象销毁时，<strong>正在跑的子进程会被杀掉</strong>。官方文档对析构函数的描述就是「Destructs the QProcess object, i.e., killing the process」，而且要等子进程真正终止才返回。所以只要 <code>QProcess</code> 是成员变量、或者带父对象，窗口一关，FFmpeg 也会被带走。</p>
+<p>真正会留下孤儿的场景只有两类：</p>
+<ul>
+<li><code>QProcess</code> 对象泄漏：<code>new QProcess()</code> 没给父对象、也没人管它，对象一直活着，子进程就跟着活。</li>
+<li>程序被强杀：<code>taskkill /F</code>、崩溃、断电，析构代码没机会跑，什么清理都做不了。这条只能靠外部机制兜底，见 8.4。</li>
+</ul>
 <p>老代码里常见这种补救：</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (process) {
     process-&gt;<span class="hljs-built_in">close</span>();
@@ -1020,7 +1024,7 @@ process.<span class="hljs-built_in">setChildProcessModifier</span>([]() {
     <span class="hljs-keyword">delete</span> socket;
 }
 </code></pre></div></code></pre>
-<p><code>listen()</code> 失败要处理 <code>AddressInUseError</code>。程序上次被强杀，Unix 系的 socket 文件还躺在 <code>/tmp</code> 里，<code>listen()</code> 会失败。先删掉残留文件再监听，是这段代码里唯一容易被删掉、删掉后又出一个「偶发启动失败」的地方。Qt 5.10 起还有 <code>QLocalServer::removeServer(name)</code>，比自己 <code>QFile::remove</code> 干净，Windows 上的命名管道也能清。</p>
+<p><code>listen()</code> 失败要处理 <code>AddressInUseError</code>。程序上次被强杀，Unix 系的 socket 文件还躺在 <code>/tmp</code> 里，<code>listen()</code> 会失败。先删掉残留文件再监听，是这段代码里唯一容易被删掉、删掉后又出一个「偶发启动失败」的地方。更规范的做法是 <code>QLocalServer::removeServer(name)</code>，Qt 4.4 起就有，比自己 <code>QFile::remove</code> 干净，Windows 上的命名管道也能清。</p>
 <p>判断放在 <code>main()</code> 里：</p>
 <pre><code class="language-cpp"><div class="code-block" data-lang="cpp"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">cpp</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">main</span><span class="hljs-params">(<span class="hljs-type">int</span> argc, <span class="hljs-type">char</span> *argv[])</span>
 </span>{
@@ -1376,7 +1380,7 @@ process.<span class="hljs-built_in">setChildProcessModifier</span>([]() {
                     
                     <a class="toc-item toc-lv3" href="#7.2-terminate-与-kill" data-toc-target="7.2-terminate-与-kill">7.2 terminate 与 kill</a>
                     
-                    <a class="toc-item toc-lv3" href="#7.3-不清理会怎样" data-toc-target="7.3-不清理会怎样">7.3 不清理会怎样</a>
+                    <a class="toc-item toc-lv3" href="#7.3-什么时候子进程会被带走什么时候不会" data-toc-target="7.3-什么时候子进程会被带走什么时候不会">7.3 什么时候子进程会被带走，什么时候不会</a>
                     
                     <a class="toc-item toc-lv3" href="#7.4-两个正确的清理位置" data-toc-target="7.4-两个正确的清理位置">7.4 两个正确的清理位置</a>
                     

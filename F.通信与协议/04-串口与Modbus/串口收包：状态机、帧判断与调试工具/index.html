@@ -231,7 +231,7 @@
 <td>协议自己重发，或干脆丢掉</td>
 </tr>
 </tbody>
-</table></div><p>TCP 那套「靠长度切」「靠分隔符切」搬到串口都成立，但必须再加一层：<strong>丢掉明显不合法的残渣</strong>。脏字节来源很杂——上电瞬间 TX 未稳定会读到几十字节的 <code>0x00</code> 或 <code>0xFF</code>；对端波特率配错，收来全是错位数据；线长、共地不良导致边沿畸变；USB 转串口拔插时驱动补一段空数据；对端拿串口当 printf 调试口，混进一堆 ASCII。垃圾会插在帧之间，也会插在帧中间，切帧逻辑要吞掉前者，识别并丢弃后者。</p>
+</table></div><p>TCP 那套「靠长度切」「靠分隔符切」搬到串口都成立，但必须再加一层：<strong>丢掉明显不合法的残渣</strong>。脏字节来源很杂：上电瞬间 TX 未稳定会读到几十字节的 <code>0x00</code> 或 <code>0xFF</code>；对端波特率配错，收来全是错位数据；线长、共地不良导致边沿畸变；USB 转串口拔插时驱动补一段空数据；对端拿串口当 printf 调试口，混进一堆 ASCII。垃圾会插在帧之间，也会插在帧中间，切帧逻辑要吞掉前者，识别并丢弃后者。</p>
 <p>写收包代码前先回答三个问题：一帧多长（固定、靠长度、靠结束符）；帧从哪开始（数据里会不会出现和帧头相同的字节）；收错了怎么办（丢掉重来还是请求重发）。</p>
 <h3 id="一个反面例子" tabindex="-1">一个反面例子 <a class="header-anchor" href="#一个反面例子"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">USART1_IRQHandler</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
@@ -292,7 +292,7 @@
 }
 </code></pre></div></code></pre>
 <p>问题来了：<strong>数据区里出现 0x55 怎么办？</strong> 帧会被提前截断。三种解法。</p>
-<p><strong>转义（字节填充）。</strong> 约定 <code>0x7D</code> 为转义符，发送时把数据里的 <code>0x7D</code> 发成 <code>0x7D 0x5D</code>，<code>0x55</code> 发成 <code>0x7D 0x35</code>，<code>0xAA</code> 发成 <code>0x7D 0x0A</code>；接收时见到 <code>0x7D</code>，把下一字节异或 <code>0x20</code> 还原。这是 PPP 的经典做法。代价是最坏情况数据膨胀一倍（数据全是 <code>0x55</code> 时），且收发两端必须对称实现，一端漏了就全乱。</p>
+<p><strong>转义（字节填充）。</strong> 约定 <code>0x7D</code> 为转义符，发送时把数据里的 <code>0x7D</code> 发成 <code>0x7D 0x5D</code>，<code>0x55</code> 发成 <code>0x7D 0x75</code>，<code>0xAA</code> 发成 <code>0x7D 0x8A</code>；接收时见到 <code>0x7D</code>，把下一字节异或 <code>0x20</code> 还原。这是 PPP 的经典做法。代价是最坏情况数据膨胀一倍（数据全是 <code>0x55</code> 时），且收发两端必须对称实现，一端漏了就全乱。</p>
 <p><strong>长度字段兜底。</strong> 帧头后跟长度，长度到了就结束，帧尾只当额外确认，数据里出现 <code>0x55</code> 不影响切帧。</p>
 <p><strong>多字节帧头 + 强校验。</strong> 帧头用两个不常见字节（比如 <code>0xFF 0xEF</code>），数据区里两个连着的概率低，再靠 CRC 兜底。代价是「概率低」不等于零，长期跑总会撞上。</p>
 <div class="table-wrap"><table><thead>
@@ -471,8 +471,8 @@
 <td>334 μs</td>
 </tr>
 </tbody>
-</table></div><p>按 10 位算，数值是上表的 10/11，9600 时 3.65 ms，工程上取整到毫秒。注意 19200 以上那几行：规范对高于 19200 的波特率另给约定，用固定 1.75 ms，不再按字符时间等比缩小。原因很实在——334 μs 这个量级，普通 MCU 的定时器分辨率加中断延迟已经撑不住，量出来的抖动比阈值本身还大。</p>
-<p>所以这个值随波特率变。<strong>波特率改了，定时器重装值必须跟着改</strong>，忘了改就是「9600 调通、115200 全错帧」。</p>
+</table></div><p>按 10 位算，数值是上表的 10/11，9600 时 3.65 ms，工程上取整到毫秒。注意 19200 以上那几行：规范对高于 19200 的波特率另给约定，t1.5 固定 750 μs、t3.5 固定 1.75 ms，不再按字符时间等比缩小，表里那几行只是按公式算出的理论值，实现时应改用固定值。原因很实在：334 μs 这个量级，普通 MCU 的定时器分辨率加中断延迟已经撑不住，量出来的抖动比阈值本身还大。</p>
+<p>所以 19200 以内这个值随波特率变。<strong>波特率改了，定时器重装值必须跟着改</strong>，忘了改就是「9600 调通、115200 全错帧」。</p>
 <h3 id="3.2-实现" tabindex="-1">3.2 实现 <a class="header-anchor" href="#3.2-实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>三句话：收到字节记时间戳，定时器周期检查，超时就把缓冲交出去。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> FRAME_MAX 256</span>
@@ -950,7 +950,7 @@ rcvdat = RxBuffer1[<span class="hljs-number">0</span>];
 <p>注意 <code>(MessageNode *)baPacket.data()</code> 这个裸转换：它假设 <code>QByteArray</code> 的内存布局和 <code>MessageNode</code> 完全一致，包括对齐和打包。结构体里有指针或编译器插了填充字节，这个转换就崩。上位机代码里这种写法常见，能跑就别动，但移植到 64 位或换编译器时第一个出事。</p>
 <h3 id="4.5-复位函数要清干净" tabindex="-1">4.5 复位函数要清干净 <a class="header-anchor" href="#4.5-复位函数要清干净"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>漏清 <code>crc_recv</code>，上一帧的残值会和这一帧的高字节拼起来，CRC 随机对错，表现是「同一份数据，这次过下次不过」。所以复位函数要把 <code>state</code>、<code>idx</code>、<code>len</code>、<code>crc_recv</code>、<code>crc_calc</code>、<code>payload</code>、<code>header</code> 全部清掉。</p>
-<p>素材那段代码在包尾处理里做了 <code>memset(&amp;res_data, 0x00, sizeof(res_data))</code>，就是这个道理。它清的是整个结构体，包括 <code>FrameHead</code>——如果不清，下次 <code>res_data.FrameHead |= rcvdat &lt;&lt; 8</code> 会和旧值或运算，包头值永远是对的，等于丢了这个字段的检查。</p>
+<p>素材那段代码在包尾处理里做了 <code>memset(&amp;res_data, 0x00, sizeof(res_data))</code>，就是这个道理。它清的是整个结构体，包括 <code>FrameHead</code>：如果不清，下次 <code>res_data.FrameHead |= rcvdat &lt;&lt; 8</code> 会和旧值或运算，包头值永远是对的，等于丢了这个字段的检查。</p>
 <h2 id="五状态机的错误恢复" tabindex="-1">五、状态机的错误恢复 <a class="header-anchor" href="#五状态机的错误恢复"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="5.1-三类错误三种处置" tabindex="-1">5.1 三类错误，三种处置 <a class="header-anchor" href="#5.1-三类错误三种处置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -1074,10 +1074,10 @@ u32 <span class="hljs-title function_">scan_frame</span><span class="hljs-params
 <h3 id="5.5-超时长度上限波特率三者联动" tabindex="-1">5.5 超时、长度上限、波特率三者联动 <a class="header-anchor" href="#5.5-超时长度上限波特率三者联动"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>隐蔽错误：状态机在 <code>ST_DATA</code> 等 <code>len</code> 个字节，<code>len</code> 被干扰成 200，实际数据只有 8 字节。后面 192 个正常帧的字节全被吃进假帧，直到凑满 200 才验 CRC、失败、回 IDLE。这期间丢了十几帧。</p>
 <p>防法两条都要有：长度上限检查治单次，超时复位治持续。只做长度检查不够，200 在合法范围内；只做超时也不够，超时阈值会比 200 字节的传输时间还长。</p>
-<p>算一下：115200、200 字节、8N1，传输时间 = 200 × 10 ÷ 115200 ≈ 17.4 ms。所以超时必须小于这个数才不会丢帧，同时大于 t3.5（334 μs），取 5 ms 合适。9600 时 200 字节要 208 ms，超时得放到 300 ms 以上，或者把长度上限压到 32。改一个要重算另两个，这是串口参数配置的铁律。</p>
+<p>算一下：115200、200 字节、8N1，传输时间 = 200 × 10 ÷ 115200 ≈ 17.4 ms。所以超时必须小于这个数才不会丢帧，同时大于 t3.5（高于 19200 时按规范取固定值 1.75 ms），取 5 ms 合适。9600 时 200 字节要 208 ms，超时得放到 300 ms 以上，或者把长度上限压到 32。改一个要重算另两个，这是串口参数配置的铁律。</p>
 <h2 id="六环形接收缓冲区" tabindex="-1">六、环形接收缓冲区 <a class="header-anchor" href="#六环形接收缓冲区"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="6.1-为什么不用线性缓冲" tabindex="-1">6.1 为什么不用线性缓冲 <a class="header-anchor" href="#6.1-为什么不用线性缓冲"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>线性缓冲的做法是收满一帧后 <code>memmove</code> 把剩余字节移到开头。问题在 <code>memmove</code>：中断里不能做（耗时不定），主循环里做也有代价——缓冲 1 KB、每帧 8 字节，每收一帧就要搬约 1 KB。115200 下每秒 11520 字节、1440 帧，一年搬约 500 GB，纯浪费。</p>
+<p>线性缓冲的做法是收满一帧后 <code>memmove</code> 把剩余字节移到开头。问题在 <code>memmove</code>：中断里不能做（耗时不定），主循环里做也有代价：缓冲 1 KB、每帧 8 字节，每收一帧就要搬约 1 KB。115200 下每秒 11520 字节、1440 帧，一年搬约 46 TB，纯浪费。</p>
 <p>环形缓冲把「移动数据」换成「移动指针」，收和取互不干扰。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>       写指针 wr（中断里加）
             │
@@ -1247,7 +1247,7 @@ u32 <span class="hljs-title function_">scan_frame</span><span class="hljs-params
 <p>关键在 <code>while (n++ &lt; 64)</code> 那个上限。没有它，一直有数据进来时主循环会卡在取数据上，其他任务饿死。加个上限，每轮处理一点，轮转得开。</p>
 <p>帧队列长度取「最坏情况下主循环停顿时能到达的帧数」。主循环最长停 20 ms、帧率 100 帧/秒，就是 2 帧，取 4 或 8 够。队列满了照样丢，计 <code>err_queue</code>，这个计数非零就说明下游跟不上。</p>
 <h3 id="7.4-代价与临界区" tabindex="-1">7.4 代价与临界区 <a class="header-anchor" href="#7.4-代价与临界区"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>逐字节中断在 1 Mbps 以上会吃掉大量 CPU（1 Mbps 下 8.7 μs 一次中断，几乎没空干别的）；环缓冲加状态机至少多几百字节 RAM；调试时不能单步进中断，得靠计数器。波特率超过 500 kbps 就该考虑 DMA，低于 115200 这套结构完全够用。</p>
+<p>逐字节中断在 1 Mbps 以上会吃掉大量 CPU（1 Mbps 下每字节约 10 μs 一次中断，几乎没空干别的）；环缓冲加状态机至少多几百字节 RAM；调试时不能单步进中断，得靠计数器。波特率超过 500 kbps 就该考虑 DMA，低于 115200 这套结构完全够用。</p>
 <p>8 位机上 32 位指针变量读写要 4 条指令，中间会被打断，必须关中断保护：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>u32 <span class="hljs-title function_">wr_snapshot</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -1339,7 +1339,7 @@ buf[n++] = (u8)(crc &gt;&gt; <span class="hljs-number">8</span>);
 <p>很多实现写成大端，主机收不到响应还以为是超时。调不通时先查这个字节序，比查算法快得多。</p>
 <h3 id="8.4-丢帧之后要不要重发" tabindex="-1">8.4 丢帧之后要不要重发 <a class="header-anchor" href="#8.4-丢帧之后要不要重发"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>周期性采集丢了就丢，下一帧自然会来；命令下发的确认要重发，带序号去重；固件升级传输必须重发，靠分块序号 + 整体校验；Modbus 请求响应靠主机超时重发，从机侧天然幂等。</p>
-<p>带序号的协议要注意去重：序号等于上一帧就直接回 ACK 但不重复执行。隐含假设是序号不回绕太快——16 位序号在 1000 帧/秒下 65 秒回绕一次，回绕后恰好收到 65 秒前那个序号的帧会被误判重复，加时间窗或用 32 位序号能缓解。</p>
+<p>带序号的协议要注意去重：序号等于上一帧就直接回 ACK 但不重复执行。隐含假设是序号不回绕太快：16 位序号在 1000 帧/秒下 65 秒回绕一次，回绕后恰好收到 65 秒前那个序号的帧会被误判重复，加时间窗或用 32 位序号能缓解。</p>
 <h3 id="8.5-完整处理链" tabindex="-1">8.5 完整处理链 <a class="header-anchor" href="#8.5-完整处理链"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>硬件 RDR
    │ 中断，86.8 μs 内必须读走
@@ -1414,7 +1414,7 @@ cmake --build .
 <span class="hljs-built_in">sudo</span> cmake --build . --target install
 </code></pre></div></code></pre>
 <p><code>cmake .</code> 会检查依赖（GTK、X11），纯串口用途下缺依赖也能编。用法在 <code>Connection</code> → <code>Serial</code> 填 <code>Serial line</code>（<code>COM3</code> 或 <code>/dev/ttyUSB0</code>）、<code>Speed</code>（115200）、<code>Connection type</code>（<code>Serial</code>），<code>Session</code> 里存个配置名下次直接点。日志在 <code>Session</code> → <code>Logging</code> → <code>All session output</code>，抓协议帧必开。</p>
-<p>有个坑：PuTTY 的串口模式默认 <code>Flow control</code> 是 <code>XON/XOFF</code>。连嵌入式板子会出问题——板子输出的二进制数据里出现 <code>0x11</code>（XOFF），主机会暂停接收，看起来像「收到一半卡住」。改成 <code>None</code> 或 <code>RTS/CTS</code>。</p>
+<p>有个坑：PuTTY 的串口模式默认 <code>Flow control</code> 是 <code>XON/XOFF</code>。连嵌入式板子会出问题：板子输出的二进制数据里出现 <code>0x11</code>（XOFF），主机会暂停接收，看起来像「收到一半卡住」。改成 <code>None</code> 或 <code>RTS/CTS</code>。</p>
 <h3 id="9.5-横向对比与排错顺序" tabindex="-1">9.5 横向对比与排错顺序 <a class="header-anchor" href="#9.5-横向对比与排错顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1476,7 +1476,7 @@ cmake --build .
 <td>国内常用，带校验计算</td>
 </tr>
 </tbody>
-</table></div><p>抓启动日志用 <code>screen</code> 或 <code>picocom</code> 最快；调协议帧用 <code>cutecom</code> 或 SSCOM；要留证据用 <code>minicom -C</code> 或 PuTTY 日志；要在板子上跑，只有 <code>picocom</code> 和 <code>screen</code> 靠得住。调协议一定要能看 HEX——纯 ASCII 下 <code>0x0D 0x0A</code> 和 <code>0x0A</code> 看起来差不多，帧头 <code>0xAA</code> 显示成乱码方块。</p>
+</table></div><p>抓启动日志用 <code>screen</code> 或 <code>picocom</code> 最快；调协议帧用 <code>cutecom</code> 或 SSCOM；要留证据用 <code>minicom -C</code> 或 PuTTY 日志；要在板子上跑，只有 <code>picocom</code> 和 <code>screen</code> 靠得住。调协议一定要能看 HEX：纯 ASCII 下 <code>0x0D 0x0A</code> 和 <code>0x0A</code> 看起来差不多，帧头 <code>0xAA</code> 显示成乱码方块。</p>
 <p>排错别一上来就怀疑代码，按顺序走：先用示波器或逻辑分析仪确认 TX 线上有波形；再量一位宽度确认波特率（115200 应该是 8.68 μs）；然后在中断里翻转 GPIO，看字节是否到达；接着把收到的字节打成十六进制和逻辑分析仪比对；再接状态机，打印 <code>state</code> 迁移和 <code>err_*</code>；最后单独拿一帧固定数据算 CRC。</p>
 <p>GPIO 那步是分水岭。没脉冲就是硬件或配置问题，改代码无用；有脉冲但内容错，是波特率或帧格式（数据位/校验位/停止位）不匹配。</p>
 <h2 id="十虚拟串口与无硬件调试" tabindex="-1">十、虚拟串口与无硬件调试 <a class="header-anchor" href="#十虚拟串口与无硬件调试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1548,7 +1548,7 @@ send([<span class="hljs-number">0x00</span>] * <span class="hljs-number">32</spa
 <h3 id="11.1-先确认设备有没有被识别" tabindex="-1">11.1 先确认设备有没有被识别 <a class="header-anchor" href="#11.1-先确认设备有没有被识别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>lsusb
 </code></pre></div></code></pre>
-<p>正常会看到 <code>Bus 001 Device 005: ID 1a86:7523 QinHeng Electronics CH340 serial converter</code>。<code>1a86</code> 是厂商 ID（沁恒 WCH），<code>7523</code> 是产品 ID（CH340）。看到这行说明 USB 层通了，问题在驱动或权限层；看不到说明线坏了、口坏了，或内核 USB 子系统有问题（<code>dmesg | tail</code> 看枚举日志）。CH341 的 ID 是 <code>1a86:5523</code>，驱动不是同一个。</p>
+<p>正常会看到 <code>Bus 001 Device 005: ID 1a86:7523 QinHeng Electronics CH340 serial converter</code>。<code>1a86</code> 是厂商 ID（沁恒 WCH），<code>7523</code> 是产品 ID（CH340）。看到这行说明 USB 层通了，问题在驱动或权限层；看不到说明线坏了、口坏了，或内核 USB 子系统有问题（<code>dmesg | tail</code> 看枚举日志）。CH341 的 ID 是 <code>1a86:5523</code>，两者都由内核的 ch341 驱动（<code>drivers/usb/serial/ch341.c</code>）支持，设备表里同时列有 <code>1a86:7523</code> 和 <code>1a86:5523</code>。</p>
 <p>然后看驱动有没有加载出 tty 节点：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">ls</span> /dev/ttyUSB*
 <span class="hljs-built_in">ls</span> -l /dev/serial/by-id/     <span class="hljs-comment"># 拔插后编号会变，脚本里用这个更稳</span>

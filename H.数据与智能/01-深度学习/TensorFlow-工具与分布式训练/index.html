@@ -258,7 +258,7 @@
 <tr>
 <td>嵌入向量</td>
 <td>EMBEDDINGS</td>
-<td><code>tensor</code> + projector 配置</td>
+<td>checkpoint + <code>projector_config.pbtxt</code></td>
 <td>高维向量降维后的散点，可交互</td>
 </tr>
 <tr>
@@ -337,7 +337,7 @@
 <li><code>tf.summary.scalar(tags, values, collections=None, name=None)</code>：把单个标量值写进 summary，输出 <code>simple_value</code> 类型的 protobuf。损失、准确率用它。</li>
 <li><code>tf.summary.histogram(tag, values, collections=None, name=None)</code>：把张量 <code>values</code> 的全部元素做直方图统计，输出带直方图的 protobuf。权重、偏置、梯度用它。</li>
 <li><code>tf.summary.image(tag, tensor, max_images=3, collections=None, name=None)</code>：把 4-D 张量按切片转成图片，最多取 <code>max_images</code> 张。输入样本、卷积核用它。</li>
-<li><code>tf.summary.merge_all(inputs, collections=None, name=None)</code>：把 <code>tf.GraphKeys.SUMMARIES</code> 集合里所有 summary op 合并成一个 op，一次 <code>sess.run</code> 全部产出。</li>
+<li><code>tf.summary.merge_all(key=..., inputs=None, name=None)</code>：把指定集合（默认 <code>tf.GraphKeys.SUMMARIES</code>）里所有 summary op 合并成一个 op，一次 <code>sess.run</code> 全部产出。</li>
 <li><code>tf.summary.FileWriter</code>：写文件的对象。它的方法 <code>add_summary()</code>、<code>add_session_log()</code>、<code>add_event()</code>、<code>add_graph()</code> 负责把 protobuf 落到磁盘。</li>
 </ul>
 <p><code>FileWriter</code> 才是唯一碰磁盘的角色。前面四个 API 只在图里造 op，产出的是内存里的 protobuf 字符串，不落盘。</p>
@@ -435,7 +435,7 @@ savedir = <span class="hljs-string">&#x27;./LinearRegression&#x27;</span>
 <p>它画的是<strong>随时间变化的分布</strong>，不是某一时刻的分布。横轴是值，纵轴是 step，颜色深浅是频次。一次训练下来，你能看到分布怎么从初始的随机宽峰慢慢收窄、平移。</p>
 <p>DISTRIBUTIONS 是同一份数据的另一种画法：把每个 step 的直方图压成几条百分位线（最大、93%、84%、69%、50%、31%、16%、7%、最小），纵轴是值，横轴是 step。看分布整体漂移比 HISTOGRAMS 清楚。</p>
 <p>两者读的是同一批 <code>histo</code> 类型记录，切哪个面板都行。</p>
-<p><code>max_outputs</code> 默认只保留一定数量的分桶，数据量太大时 TensorFlow 会做等频压缩，你看不到精确的桶边界。这对观察趋势没影响，对精确统计有影响。</p>
+<p>直方图 op 会把数据压缩到固定数量的桶（30 个），数据太散时做的是等频压缩，你看不到精确的桶边界。这对观察趋势没影响，对精确统计有影响。</p>
 <h3 id="2.5-images-面板的坑" tabindex="-1">2.5 IMAGES 面板的坑 <a class="header-anchor" href="#2.5-images-面板的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>tf.summary.image</code> 对输入张量的形状有硬要求：必须是 4-D，<code>[batch, height, width, channels]</code>，且 <code>channels</code> 是 1、3 或 4。</p>
 <p><code>channels=1</code> 按灰度处理，<code>channels=3</code> 按 RGB，<code>channels=4</code> 按 RGBA。传 2 通道会直接抛形状错误。</p>
@@ -522,7 +522,7 @@ valid_summaries = tf.summary.merge_all(key=<span class="hljs-string">&#x27;valid
         h = tf.nn.conv2d(x, W, strides=[<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>], padding=<span class="hljs-string">&#x27;SAME&#x27;</span>)
 </code></pre></div></code></pre>
 <p>节点全名是 <code>model/conv1/Conv2D</code>。面板里就是 <code>model</code> 框套 <code>conv1</code> 框。</p>
-<p><code>name_scope</code> 和 <code>variable_scope</code> 的分工要分清。<code>name_scope</code> 只影响 op 和 <code>tf.Variable</code> 的名字，<strong>不影响 <code>tf.get_variable</code></strong>。下一章细说。</p>
+<p><code>name_scope</code> 和 <code>variable_scope</code> 的分工要分清。<strong><code>name_scope</code> 只管 op 的名字，<code>tf.Variable</code> 和 <code>tf.get_variable</code> 都不吃它</strong>。下一章细说。</p>
 <h3 id="3.3-张量的阶形状类型" tabindex="-1">3.3 张量的阶、形状、类型 <a class="header-anchor" href="#3.3-张量的阶形状类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>要写 summary，得先知道手里的东西是什么形状。<code>tf.summary.image</code> 要 4-D，<code>tf.summary.scalar</code> 要标量，传错形状报的错很难读。</p>
 <p>TensorFlow 用 <code>tensor</code> 表示所有数据，计算图里节点间传的都是它。一个 tensor 有三个属性：静态类型、阶（rank）、形状（shape）。</p>
@@ -675,7 +675,7 @@ valid_summaries = tf.summary.merge_all(key=<span class="hljs-string">&#x27;valid
 <p>复数：<code>tf.complex</code>、<code>tf.conj</code>、<code>tf.imag</code>、<code>tf.real</code>。</p>
 <p>规约：<code>tf.reduce_sum</code>、<code>tf.reduce_prod</code>、<code>tf.reduce_min</code>、<code>tf.reduce_max</code>、<code>tf.reduce_mean</code>、<code>tf.reduce_all</code>、<code>tf.reduce_any</code>、<code>tf.reduce_logsumexp</code>、<code>tf.count_nonzero</code>、<code>tf.accumulate_n</code>、<code>tf.einsum</code>。这一族都带 <code>axis</code> 参数，沿指定方向降维。<code>axis</code> 不写就全降成一个标量。</p>
 <p>扫描：<code>tf.cumsum</code>、<code>tf.cumprod</code>，沿一个轴算累计值。</p>
-<p>分段：<code>tf.segment_sum</code>、<code>tf.segment_prod</code>、<code>tf.segment_min</code>、<code>tf.segment_max</code>、<code>tf.segment_mean</code>、<code>tf.unsorted_segment_sum</code>、<code>tf.sparse_segment_sum</code>、<code>tf.sparse_segment_mean</code>、<code>tf.sparse_segment_sqrt_n</code>。沿第一维按 <code>segment_ids</code> 分组归约，<code>segment_ids</code> 长度等于第一维大小，取值是 <code>0..k</code> 的连续整数。</p>
+<p>分段：<code>tf.segment_sum</code>、<code>tf.segment_prod</code>、<code>tf.segment_min</code>、<code>tf.segment_max</code>、<code>tf.segment_mean</code>、<code>tf.unsorted_segment_sum</code>、<code>tf.sparse_segment_sum</code>、<code>tf.sparse_segment_mean</code>、<code>tf.sparse_segment_sqrt_n</code>。沿第一维按 <code>segment_ids</code> 分组归约，<code>segment_ids</code> 长度等于第一维大小，取值须按升序排列（一般从 0 编起）。</p>
 <p>比较与索引：<code>tf.argmin</code>、<code>tf.argmax</code>、<code>tf.setdiff1d</code>、<code>tf.where</code>、<code>tf.unique</code>、<code>tf.edit_distance</code>、<code>tf.invert_permutation</code>。</p>
 <p>假量化：<code>tf.fake_quant_with_min_max_args</code>、<code>tf.fake_quant_with_min_max_args_gradient</code>、<code>tf.fake_quant_with_min_max_vars</code>、<code>tf.fake_quant_with_min_max_vars_gradient</code>、<code>tf.fake_quant_with_min_max_vars_per_channel</code>、<code>tf.fake_quant_with_min_max_vars_per_channel_gradient</code>。训练时插入伪量化节点，让权重提前适应低精度，推理时换成真量化。</p>
 <h3 id="3.5-多变量的形状对齐" tabindex="-1">3.5 多变量的形状对齐 <a class="header-anchor" href="#3.5-多变量的形状对齐"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -844,8 +844,8 @@ get_var1 = tf.get_variable(<span class="hljs-string">&#x27;first_var&#x27;</span
 <td>0.3，自己的覆盖继承值</td>
 </tr>
 </tbody>
-</table></div><p>优先级的规则很直白：自己传了 <code>initializer</code> 就用自己，没传就往上一层找，一直找到图级默认（<code>glorot_uniform</code> 对权重、<code>zeros</code> 对偏置，靠 <code>get_variable</code> 内建的推断）。</p>
-<p><code>tf.constant_initializer</code> 生成常量张量作为初始值。除了它，常用还有 <code>tf.zeros_initializer</code>、<code>tf.ones_initializer</code>、<code>tf.random_normal_initializer</code>、<code>tf.truncated_normal_initializer</code>、<code>tf.glorot_uniform_initializer</code>（即 Xavier）、<code>tf.glorot_normal_initializer</code>、<code>tf.he_initializer</code>。</p>
+</table></div><p>优先级的规则很直白：自己传了 <code>initializer</code> 就用自己，没传就往上一层找，一直找到作用域链的顶端；全都没传时，<code>get_variable</code> 有内建的默认推断。</p>
+<p><code>tf.constant_initializer</code> 生成常量张量作为初始值。除了它，常用还有 <code>tf.zeros_initializer</code>、<code>tf.ones_initializer</code>、<code>tf.random_normal_initializer</code>、<code>tf.truncated_normal_initializer</code>、<code>tf.glorot_uniform_initializer</code>（即 Xavier）、<code>tf.glorot_normal_initializer</code>；He 初始化在 1.x 里是 <code>tf.initializers.he_normal</code> / <code>tf.initializers.he_uniform</code>。</p>
 <h3 id="4.6-作用域跳出外层限制" tabindex="-1">4.6 作用域跳出外层限制 <a class="header-anchor" href="#4.6-作用域跳出外层限制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>用 <code>with ... as</code> 拿到作用域对象，可以在别处重新进入它，而且不受当前外层作用域约束：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">with</span> tf.variable_scope(<span class="hljs-string">&#x27;scope1&#x27;</span>) <span class="hljs-keyword">as</span> sp:
@@ -869,12 +869,12 @@ get_var1 = tf.get_variable(<span class="hljs-string">&#x27;first_var&#x27;</span
 <p>这个行为在模块化封装里很有用：函数内部拿到调用方传进来的 scope 对象，无论被谁调，前缀都是固定的。</p>
 <p><code>sp1</code> 是重新进入时拿到的对象，它的 name 打印出来是 <code>scope1</code>，和 <code>sp</code> 一样。</p>
 <h3 id="4.7-name_scope-与-variable_scope-的分界" tabindex="-1">4.7 name_scope 与 variable_scope 的分界 <a class="header-anchor" href="#4.7-name_scope-与-variable_scope-的分界"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>这两个作用域容易混。核心差别只有一条：<strong><code>name_scope</code> 管不住 <code>get_variable</code></strong>。</p>
+<p>这两个作用域容易混。核心差别只有一条：<strong><code>name_scope</code> 管不住变量——<code>tf.Variable</code> 和 <code>tf.get_variable</code> 一样，都不吃它的前缀</strong>。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">with</span> tf.variable_scope(<span class="hljs-string">&#x27;scope&#x27;</span>):
     <span class="hljs-keyword">with</span> tf.name_scope(<span class="hljs-string">&#x27;bar&#x27;</span>):
         t = tf.get_variable(<span class="hljs-string">&#x27;t&#x27;</span>, shape=[<span class="hljs-number">1</span>])
         x = <span class="hljs-number">1.0</span> + t
-        y = tf.Variable(<span class="hljs-string">&#x27;y&#x27;</span>)
+        y = tf.Variable(<span class="hljs-number">1.0</span>, name=<span class="hljs-string">&#x27;y&#x27;</span>)
 </code></pre></div></code></pre>
 <p>输出：</p>
 <div class="table-wrap"><table><thead>
@@ -896,17 +896,16 @@ get_var1 = tf.get_variable(<span class="hljs-string">&#x27;first_var&#x27;</span
 <td><code>x</code></td>
 <td>op</td>
 <td><code>scope/bar/add:0</code></td>
-<td>两个都管</td>
+<td>两个都管（<code>scope/</code> 来自 <code>variable_scope</code>，<code>bar/</code> 来自 <code>name_scope</code>）</td>
 </tr>
 <tr>
 <td><code>y</code></td>
 <td><code>Variable</code></td>
-<td><code>scope/bar/y:0</code></td>
-<td>两个都管</td>
+<td><code>scope/y:0</code></td>
+<td>只有 <code>variable_scope</code></td>
 </tr>
 </tbody>
-</table></div><p><code>t</code> 的名字里没有 <code>bar</code>。<code>get_variable</code> 只认 <code>variable_scope</code> 的栈，<code>name_scope</code> 在它眼里不存在。</p>
-<p><code>x</code> 是一个 op。op 可以理解成模型里的中间节点，由源节点（常量、变量）计算得来，是网络结构本身。<code>x.op.name</code> 是 <code>scope/bar/add</code>，<code>tf.Variable</code> 和 op 都吃 <code>name_scope</code> 前缀。</p>
+</table></div><p><code>t</code> 和 <code>y</code> 的名字里都没有 <code>bar</code>。变量只认 <code>variable_scope</code> 的栈，<code>name_scope</code> 在它们眼里不存在。op 吃两套前缀，变量只吃一套。op 可以理解成模型里的中间节点，由源节点（常量、变量）计算得来，是网络结构本身。</p>
 <p>这个差别解释了一个常见困惑：为什么 <code>name_scope</code> 改了之后，GRAPHS 面板里 op 分组变了，但变量名没变。因为变量名归 <code>variable_scope</code> 管。</p>
 <p>用哪个？想控制面板分组和 op 名，用 <code>name_scope</code>；想控制变量名和共享，用 <code>variable_scope</code>。工程里两个一起用，一层 <code>variable_scope</code> 套一层 <code>name_scope</code>，代码结构就对齐了。</p>
 <h3 id="4.8-空字符串回顶层" tabindex="-1">4.8 空字符串回顶层 <a class="header-anchor" href="#4.8-空字符串回顶层"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1181,8 +1180,8 @@ train_op = optimizer.apply_gradients(<span class="hljs-built_in">zip</span>(avg_
 <li><strong><code>reuse=(i &gt; 0)</code></strong>：第一张卡建变量，后面的复用。漏了会建 N 份独立权重，等于在训 N 个不同模型</li>
 <li><strong><code>average_gradients</code></strong>：把各卡的梯度汇总。不平均的话，等价于只用最后一张卡的梯度</li>
 </ul>
-<h3 id="用-estimator-封装" tabindex="-1">用 estimator 封装 <a class="header-anchor" href="#用-estimator-封装"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>TF 1.x 后期的 <code>tf.estimator</code> 把上面这些包起来了：</p>
+<h3 id="用-distribution-strategy-封装" tabindex="-1">用 distribution strategy 封装 <a class="header-anchor" href="#用-distribution-strategy-封装"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>TF 1.13 起 <code>tf.distribute.Strategy</code> 开始接管这些活，2.x 的 Keras 用法长这样：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>strategy = tf.distribute.MirroredStrategy()
 <span class="hljs-keyword">with</span> strategy.scope():
     model = build_model()
@@ -1417,7 +1416,7 @@ model.fit(...)
                     
                     <a class="toc-item toc-lv3" href="#手工切分tower-模式" data-toc-target="手工切分tower-模式">手工切分（tower 模式）</a>
                     
-                    <a class="toc-item toc-lv3" href="#用-estimator-封装" data-toc-target="用-estimator-封装">用 estimator 封装</a>
+                    <a class="toc-item toc-lv3" href="#用-distribution-strategy-封装" data-toc-target="用-distribution-strategy-封装">用 distribution strategy 封装</a>
                     
                     <a class="toc-item toc-lv2" href="#十易错点速查" data-toc-target="十易错点速查">十、易错点速查</a>
                     

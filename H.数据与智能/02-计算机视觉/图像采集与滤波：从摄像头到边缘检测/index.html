@@ -856,27 +856,19 @@ writer = cv2.VideoWriter(<span class="hljs-string">&#x27;out.avi&#x27;</span>, c
     <span class="hljs-keyword">if</span> os.path.exists(path):
 </code></pre></div></code></pre>
 <p>另外两条来自实践的经验：摄像头在 Linux 上用 <code>CAP_V4L2</code> 打开后要确认 <code>getBackendName()</code> 返回的确实是 <code>V4L2</code>，有的发行版会静默回退到 GStreamer，参数语义跟着变；<code>VideoWriter</code> 的 <code>frameSize</code> 要从第一次 <code>read()</code> 成功的那个帧上取 <code>frame.shape</code>，而不是从 <code>get()</code> 拿，两者不一致的情况在 MJPG 切换分辨率之后很常见。</p>
-<pre><code><div class="code-block"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>四类常见失败：一是 `isOpened()` 为 `True` 但文件永远 0 字节，后端只创建了对象，编码器初始化失败却不抛异常，程序跑得很顺，录完打开一看是空文件。二是容器与编码不匹配，`'mp4v'` 写 `.avi`、`'XVID'` 写 `.mp4`，部分后端不报错，偷偷回退到别的编码器，播出来是花屏。三是 H.264 在无 GUI 的服务器上失败，`avc1` 能不能用取决于 OpenCV 编译时链接的 FFmpeg 是否带 x264/openh264，`opencv-python` 与 `opencv-python-headless` 的打包策略不同；这是环境问题不是代码问题，先换 `mp4v`，能写就说明代码没错。四是中文路径，`cv2.imwrite` 和 `VideoWriter` 在 Windows 上传非 ASCII 路径会静默失败，绕法是 `imencode` 后自己写字节：
-
-```python
-ok, buf = cv2.imencode('.jpg', frame)
-if ok:
-    with open('shot_2024.jpg', 'wb') as f:
+<p>四类常见失败：一是 <code>isOpened()</code> 为 <code>True</code> 但文件永远 0 字节，后端只创建了对象，编码器初始化失败却不抛异常，程序跑得很顺，录完打开一看是空文件。二是容器与编码不匹配，<code>'mp4v'</code> 写 <code>.avi</code>、<code>'XVID'</code> 写 <code>.mp4</code>，部分后端不报错，偷偷回退到别的编码器，播出来是花屏。三是 H.264 在无 GUI 的服务器上失败，<code>avc1</code> 能不能用取决于 OpenCV 编译时链接的 FFmpeg 是否带 x264/openh264，<code>opencv-python</code> 与 <code>opencv-python-headless</code> 的打包策略不同；这是环境问题不是代码问题，先换 <code>mp4v</code>，能写就说明代码没错。四是中文路径，<code>cv2.imwrite</code> 和 <code>VideoWriter</code> 在 Windows 上传非 ASCII 路径会静默失败，绕法是 <code>imencode</code> 后自己写字节：</p>
+<pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ok, buf = cv2.imencode(<span class="hljs-string">&#x27;.jpg&#x27;</span>, frame)
+<span class="hljs-keyword">if</span> ok:
+    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(<span class="hljs-string">&#x27;shot_2024.jpg&#x27;</span>, <span class="hljs-string">&#x27;wb&#x27;</span>) <span class="hljs-keyword">as</span> f:
         f.write(buf.tobytes())
-
-
-排查这类问题有个固定套路：先用一组最小参数（320×240、`MJPG`、`mp4v`）把链路跑通，再逐步替换成目标参数；替换一次失败一次，就能定位到是编码器、容器还是分辨率的问题，而不是一堆变量一起动。
-
-## 九、单帧抓拍与连续录制
-
-抓拍和录制是两条不同的路径，混在一起写就出 bug。
-
-抓拍要的是「恰好一帧，且是当前正在预览的那帧」。做法是把写盘推迟到当前帧处理完、下一帧取回来之前，也就是 `exit_frame()` 里这段：
-
-```python
-if self.is_writing_image:
-    cv2.imwrite(self.__image_file_name, self.__frame)
-    self.__image_file_name = None      # 关键：写一次就取消
+</code></pre></div></code></pre>
+<p>排查这类问题有个固定套路：先用一组最小参数（320×240、<code>MJPG</code>、<code>mp4v</code>）把链路跑通，再逐步替换成目标参数；替换一次失败一次，就能定位到是编码器、容器还是分辨率的问题，而不是一堆变量一起动。</p>
+<h2 id="九单帧抓拍与连续录制" tabindex="-1">九、单帧抓拍与连续录制 <a class="header-anchor" href="#九单帧抓拍与连续录制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>抓拍和录制是两条不同的路径，混在一起写就出 bug。</p>
+<p>抓拍要的是「恰好一帧，且是当前正在预览的那帧」。做法是把写盘推迟到当前帧处理完、下一帧取回来之前，也就是 <code>exit_frame()</code> 里这段：</p>
+<pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.is_writing_image:
+    cv2.imwrite(<span class="hljs-variable language_">self</span>.__image_file_name, <span class="hljs-variable language_">self</span>.__frame)
+    <span class="hljs-variable language_">self</span>.__image_file_name = <span class="hljs-literal">None</span>      <span class="hljs-comment"># 关键：写一次就取消</span>
 </code></pre></div></code></pre>
 <p>清空那一行不能漏。不清空的结果是每帧都写一次，几秒钟把硬盘灌满，文件名被反复覆盖，最后只剩一张。文件名用时间戳避免覆盖：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>stamp = time.strftime(<span class="hljs-string">&#x27;%Y-%m-%d %H_%M_%S&#x27;</span>, time.localtime())
@@ -1032,12 +1024,12 @@ blurred2 = cv2.GaussianBlur(img, (<span class="hljs-number">5</span>, <span clas
 <h2 id="十三中值滤波专治椒盐噪声" tabindex="-1">十三、中值滤波：专治椒盐噪声 <a class="header-anchor" href="#十三中值滤波专治椒盐噪声"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>中值滤波是典型的非线性滤波，基于排序统计理论：用一个二维模板在图上滑动，覆盖到的像素值排序，取中间那个替代中心像素，让周围像素趋近真实值，把孤立噪声点消掉。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>邻域 3×3 像素值:      排序后:
- 10  12  11            10  11  11
- 13 255  10     →      12  13  14
- 11  14  12            14  15 255
-中值 = 13（第 5 个），255 被直接丢弃
+ 10  12  11            10  10  11
+ 13 255  10     →      11  12  12
+ 11  14  12            13  14 255
+中值 = 12（第 5 个），255 被直接丢弃
 </code></pre></div></code></pre>
-<p>中心像素本是 255（椒盐噪声），滤波后变 13，噪声没了，10 到 15 之间的正常梯度关系也没变。同样这组数，均值滤波算出来是 38，噪声被摊平到整个邻域，还是不均匀。模板尺寸取 3×3 或 5×5，形状可以是线状、圆形、十字、圆环——但 <code>cv2.medianBlur</code> 只支持方形，自定义形状得自己写。</p>
+<p>中心像素本是 255（椒盐噪声），滤波后变 12，噪声没了，10 到 14 之间的正常梯度关系也没变。同样这组数，均值滤波算出来是 38，噪声被摊平到整个邻域，还是不均匀。模板尺寸取 3×3 或 5×5，形状可以是线状、圆形、十字、圆环——但 <code>cv2.medianBlur</code> 只支持方形，自定义形状得自己写。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cv2.medianBlur(src, ksize[, dst])
 </code></pre></div></code></pre>
 <div class="table-wrap"><table><thead>
@@ -1261,7 +1253,7 @@ resp = cv2.normalize(resp, <span class="hljs-literal">None</span>, <span class="
 </tr>
 <tr>
 <td><code>cv2.BORDER_REFLECT_101</code></td>
-<td>镜像，不含边缘像素，扩成 <code>gfedcb</code> + <code>abcdefgh</code> + <code>gfedcbc</code></td>
+<td>镜像，不含边缘像素，扩成 <code>gfedcb</code> + <code>abcdefgh</code> + <code>gfedcba</code></td>
 <td><code>BORDER_DEFAULT</code> 的取值</td>
 </tr>
 <tr>
@@ -1847,7 +1839,7 @@ v_lines = cv2.morphologyEx(edges, cv2.MORPH_OPEN, k_v)
 </table></div><p>流水线的顺序有讲究，别随手调换：先转灰度再滤波，因为中值和高斯在三通道上各做一遍、时间三倍而结果等价；先中值再高斯，因为中值处理极值噪声、高斯处理分布噪声，反过来做会让高斯先把孤立小特征抹平；形态学放最后，因为开闭运算改变边缘连通性，放在 Canny 之前会影响梯度计算的输入。</p>
 <p>如果只想要边缘强度、不要二值结果，把 Canny 换成 Sobel 的两方向组合：两个方向都取 <code>CV_64F</code> 再 <code>convertScaleAbs</code>，然后 <code>addWeighted(abs_x, 0.5, abs_y, 0.5, 0)</code>。强度图的好处是后续能按不同阈值做多级判定，坏处是要自己处理归一化。</p>
 <p>最后一行的 CLAHE 是 <code>cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8)).apply(gray)</code>，属于对比度增强，本篇不展开。</p>
-<p>顺便说一个与 <code>findContours</code> 同类的版本差异陷阱：OpenCV 3 时代视频属性写作 <code>cv2.cv.CV_CAP_PROP_*</code>，OpenCV 4 统一成 <code>cv2.CAP_PROP_*</code> 并移除了旧别名。迁移代码时先在 4 上跑一遍，把报 <code>AttributeError</code> 的地方一次改完。</p>
+<p>顺便说一个与 <code>findContours</code> 同类的版本差异陷阱：OpenCV 2.x 时代视频属性写作 <code>cv2.cv.CV_CAP_PROP_*</code>，从 OpenCV 3 起改成 <code>cv2.CAP_PROP_*</code>，<code>cv2.cv</code> 模块也被移除。迁移代码时先在 4 上跑一遍，把报 <code>AttributeError</code> 的地方一次改完。</p>
 <h2 id="二十五易错点速查" tabindex="-1">二十五、易错点速查 <a class="header-anchor" href="#二十五易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先跑 run_camera 确认链路通，再把输入换成 run_file；两者共用同一个 Preprocess，调参只改一处。</p>
 <div class="table-wrap"><table><thead>
@@ -2041,7 +2033,7 @@ v_lines = cv2.morphologyEx(edges, cv2.MORPH_OPEN, k_v)
 <tr>
 <td><code>cv2.CV_*</code> 常量</td>
 <td>有</td>
-<td>保留但推荐 <code>cv2.CV_*</code> 同名用法</td>
+<td>有（同名）</td>
 <td>无</td>
 </tr>
 </tbody>
@@ -2135,6 +2127,8 @@ v_lines = cv2.morphologyEx(edges, cv2.MORPH_OPEN, k_v)
                     <a class="toc-item toc-lv2" href="#七保存视频videowriter-的参数" data-toc-target="七保存视频videowriter-的参数">七、保存视频：VideoWriter 的参数</a>
                     
                     <a class="toc-item toc-lv2" href="#八编码器的选择与常见坑" data-toc-target="八编码器的选择与常见坑">八、编码器的选择与常见坑</a>
+                    
+                    <a class="toc-item toc-lv2" href="#九单帧抓拍与连续录制" data-toc-target="九单帧抓拍与连续录制">九、单帧抓拍与连续录制</a>
                     
                     <a class="toc-item toc-lv2" href="#十为什么要滤波" data-toc-target="十为什么要滤波">十、为什么要滤波</a>
                     

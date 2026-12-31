@@ -198,7 +198,7 @@
 </blockquote>
 <h2 id="一nat-解决什么问题" tabindex="-1">一、NAT 解决什么问题 <a class="header-anchor" href="#一nat-解决什么问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先把场景摆出来。你家路由器后面挂了五台设备，手机、笔记本、电视盒子，地址是 <code>192.168.1.101</code> 到 <code>192.168.1.105</code>。运营商只给了你一个公网地址，<code>221.137.148.209</code>。</p>
-<p>这五台机器要访问 <code>www.example.com</code>。它们发出的 IP 包，源地址写的是 <code>192.168.1.101</code> 这种。这个地址在公网上没有任何意义——全球有无数个局域网在用同一个 <code>192.168.1.101</code>。包发出去，服务器的回包写目的地址 <code>192.168.1.101</code>，骨干网上的路由器一看，这地址我不认识，丢掉。连接建不起来。</p>
+<p>这五台机器要访问 <code>www.example.com</code>。它们发出的 IP 包，源地址写的是 <code>192.168.1.101</code> 这种。这个地址在公网上没有任何意义，全球有无数个局域网在用同一个 <code>192.168.1.101</code>。包发出去，服务器的回包写目的地址 <code>192.168.1.101</code>，骨干网上的路由器一看，这地址我不认识，丢掉。连接建不起来。</p>
 <p>NAT 干的就是这一件事：<strong>在网关把源地址换掉</strong>。换成 <code>221.137.148.209</code> 再发出去。回包自然回到网关，网关再把目的地址换回 <code>192.168.1.101</code>，交给内网那台机器。</p>
 <p>到这儿听着简单。真正的问题是：换地址不是改一个字段那么轻松。</p>
 <h3 id="改的是两个头不是一个" tabindex="-1">改的是两个头，不是一个 <a class="header-anchor" href="#改的是两个头不是一个"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -251,9 +251,9 @@
 <h3 id="加密协议为什么过-nat-会出问题" tabindex="-1">加密协议为什么过 NAT 会出问题 <a class="header-anchor" href="#加密协议为什么过-nat-会出问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>顺着上面那条推下去，答案自己就浮出来了。</p>
 <p>IPsec 的 ESP 模式，整个传输层头和载荷一起加密。NAT 设备拿到这个包，加密后的字节流在它眼里就是一坨随机数，它找不到 TCP/UDP 头在哪，更找不到端口在哪。端口改不了，校验和也没法重算。</p>
-<p>更硬的一条：ESP 的完整性校验值（ICV）覆盖范围包含 IP 头里的地址字段。NAT 一改地址，接收端算出来的 ICV 和报文里带的对不上，包直接被丢。</p>
-<p>AH 模式更彻底，它连 IP 头都纳入认证范围，过 NAT 必死。</p>
-<p>所以现实里 IPsec 要过 NAT，靠的是 NAT-T（UDP 封装，把 ESP 塞进 UDP 500/4500 端口里），让 NAT 设备能看见一个 UDP 头。这是绕，不是解。</p>
+<p>ESP 的麻烦和 FTP 是同一类，但更根本：ESP 报文里根本没有 TCP/UDP 端口，NAT 设备看不到传输层头，既没法按 NAPT 的方式区分会话，也没处可改。它的完整性校验值（ICV）覆盖的是 ESP 报文自己（SPI、序号、密文、填充），不含外层 IP 头，所以改 IP 地址本身不至于让 ICV 失败；坏就坏在「没有端口」，NAT 的整套机制在这类包上无从下手。</p>
+<p>AH 模式更彻底，它把 IP 头里不变的字段都纳入认证范围，NAT 一改地址校验就失败，过 NAT 必死。</p>
+<p>所以现实里 IPsec 要过 NAT，靠的是 NAT-T（UDP 封装，把 ESP 塞进 UDP 4500 里，IKE 协商留在 500），让 NAT 设备能看见一个 UDP 头。这是绕，不是解。</p>
 <p>一句话收束本章：<strong>NAT 的本质是改 IP 头 + 改传输层头 + 重算校验和。改得动的前提是看得见。</strong></p>
 <h2 id="二地址短缺与私有地址" tabindex="-1">二、地址短缺与私有地址 <a class="header-anchor" href="#二地址短缺与私有地址"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>NAT 是被逼出来的。逼它的东西叫 IPv4 地址不够用。</p>
@@ -452,7 +452,7 @@
 <h3 id="三种-nat-类型" tabindex="-1">三种 NAT 类型 <a class="header-anchor" href="#三种-nat-类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按「公网地址怎么分配」再分一层，是三种：</p>
 <p><strong>静态 NAT（Static NAT）</strong>：内网一台主机的私有地址，永久绑定到外网一个合法地址。一对一，固定不变。配置最简单，一台内网主机独占一个公网 IP。</p>
-<p><strong>动态地址 NAT（Pooled NAT）</strong>：外网侧准备一池合法地址，内网主机要出去时，从池里临时借一个，用完还回去。这就是「地址池」。适用于拨号场景，也适用于远程接入——用户连上来时分配一个，断开时释放，留给下一个人用。</p>
+<p><strong>动态地址 NAT（Pooled NAT）</strong>：外网侧准备一池合法地址，内网主机要出去时，从池里临时借一个，用完还回去。这就是「地址池」。适用于拨号场景，也适用于远程接入：用户连上来时分配一个，断开时释放，留给下一个人用。</p>
 <p><strong>NAPT（Network Address Port Translation）</strong>：把内网地址映射到外网同一个 IP 的不同端口上。多对一。这是家用网关和小型办公网络里跑的那种。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -482,23 +482,23 @@
 <td>一个</td>
 </tr>
 </tbody>
-</table></div><p>静态 NAT 和动态地址 NAT 只动 IP 地址，不动端口。NAPT 必须动端口——因为多台内网机挤在同一个公网 IP 后面，光靠 IP 已经分不出谁是谁了。</p>
+</table></div><p>静态 NAT 和动态地址 NAT 只动 IP 地址，不动端口。NAPT 必须动端口，因为多台内网机挤在同一个公网 IP 后面，光靠 IP 已经分不出谁是谁了。</p>
 <p>静态 NAT 贵，一台内网机吃掉一个公网 IP，地址紧张的年代没人这么用。动态地址 NAT 稍微省一点，但同一时刻能上网的机器数受地址池大小限制。NAPT 一个地址撑起整个局域网，这才是它变成默认选择的原因。</p>
 <h3 id="两个被反复提起的应用" tabindex="-1">两个被反复提起的应用 <a class="header-anchor" href="#两个被反复提起的应用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><strong>数据伪装</strong>：把内网包里的地址改成统一的对外地址，内网主机不直接暴露在公网上。共享上网就是它的副产品——一台机器拨号上网，全家设备借这个连接出去。</p>
+<p><strong>数据伪装</strong>：把内网包里的地址改成统一的对外地址，内网主机不直接暴露在公网上。共享上网就是它的副产品：一台机器拨号上网，全家设备借这个连接出去。</p>
 <p><strong>端口转发</strong>：内网主机对外提供服务时，它拿的是私有地址，外网访问不到。必须在网关上做映射，把落到某个公网端口的数据包转给内网那台机器。这是 DNAT 最典型的用法。</p>
 <p>还有三个用法：负载平衡（用 DNAT 把连接重定向到随机选定的服务器）、失效终结（路由器发现关键服务器当机，用 DNAT 把连接转到备份机）、透明代理（把去往互联网的 HTTP 连接重定向到本地代理，缓存数据、过滤请求）。前两个是 DNAT 在四层做分发，第三个是 DNAT 改目的地址把流量拐去代理。原理上都归到前面那张表，只是换了个用法。</p>
 <h2 id="四napt端口复用" tabindex="-1">四、NAPT：端口复用 <a class="header-anchor" href="#四napt端口复用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先看不改端口行不行。</p>
 <p>内网只有一台客户机 <code>192.168.1.101</code> 访问 Web Server。网关做 SNAT，把源地址换成 <code>221.137.148.209</code>，回包回来再改回去。一对一，全程只需要动 IP 地址，端口原样保留，工作正常。</p>
-<p>现在内网有两台，Client A 和 Client B，同时访问同一台 Web Server。两个包都做了 SNAT，源地址都变成 <code>221.137.148.209</code>。服务器回两个包，目的地址都是 <code>221.137.148.209</code>。网关收到，傻了——这两个包该给 A 还是给 B？</p>
+<p>现在内网有两台，Client A 和 Client B，同时访问同一台 Web Server。两个包都做了 SNAT，源地址都变成 <code>221.137.148.209</code>。服务器回两个包，目的地址都是 <code>221.137.148.209</code>。网关收到，傻了：这两个包该给 A 还是给 B？</p>
 <p>IP 地址这一层的信息已经用完了，区分不出来。</p>
 <p>办法是把端口也纳入转换。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Client A  192.168.1.101:51234  →  221.137.148.209:40001
 Client B  192.168.1.102:51234  →  221.137.148.209:40002
 </code></pre></div></code></pre>
 <p>网关在转换表里加一列端口。回包的目的端口是 <code>40001</code>，查表知道是 A；是 <code>40002</code>，知道是 B。区分开了。</p>
-<p>还有一种情况：两台客户机的源端口恰好一样（上面这个例子就是，都是 <code>51234</code>）。那么 SNAT 的时候，源 IP 要改，源端口也要改，两个字段一起动。改完再重算 TCP 校验和。这就是 NAPT 名字里「Port」的含义——它不只换地址，还换端口。</p>
+<p>还有一种情况：两台客户机的源端口恰好一样（上面这个例子就是，都是 <code>51234</code>）。那么 SNAT 的时候，源 IP 要改，源端口也要改，两个字段一起动。改完再重算 TCP 校验和。这就是 NAPT 名字里「Port」的含义：它不只换地址，还换端口。</p>
 <h3 id="端口复用的账" tabindex="-1">端口复用的账 <a class="header-anchor" href="#端口复用的账"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>一个公网 IP 能撑多少条连接？理论上，源端口是 16 位，范围 1 到 65535。TCP 和 UDP 的端口空间独立，所以一个 IP 上有 65535 × 2 个可用的映射位。</p>
 <p>实际远达不到这个数。原因有几条：</p>
@@ -516,7 +516,7 @@ Client B  192.168.1.102:51234  →  221.137.148.209:40002
 <p>还有一个细节：许多 SOHO 远程访问设备支持基于 PPP 的动态 IP 地址。这种情况下 ISP 甚至不需要支持 NAPT，多个内网 IP 也能共用一个外部 IP 上 Internet。代价是信道会有一定拥塞，但省下的上网费用和好管理这两点，让 NAPT 依然划算。</p>
 <h2 id="五nat-的转换表" tabindex="-1">五、NAT 的转换表 <a class="header-anchor" href="#五nat-的转换表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>NAT 不是无状态改写。改了源地址就得记住原来是什么，否则回包来了不知道还给谁。这份记忆就是转换表。</p>
-<p>在 Linux 里，这份记忆由 conntrack 子系统维护。它不是 NAT 专用的——防火墙的状态检测也读同一份表。</p>
+<p>在 Linux 里，这份记忆由 conntrack 子系统维护。它不是 NAT 专用的，防火墙的状态检测也读同一份表。</p>
 <p>一条表项长这样，这是 <code>/proc/net/nf_conntrack</code> 的真实格式：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tcp 6 431990 ESTABLISHED src=192.168.1.101 dst=202.20.65.4 sport=51234 dport=80
     src=202.20.65.4 dst=221.137.148.209 sport=80 dport=40001 [ASSURED] mark=0 use=1
@@ -581,7 +581,7 @@ Client B  192.168.1.102:51234  →  221.137.148.209:40002
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>源 IP、源端口、目的 IP、目的端口、协议号
 </code></pre></div></code></pre>
 <p>为什么是这五个？因为这五个字段唯一确定一条连接。两个包如果五元组完全相同，它们就属于同一条连接，走同一条表项，用同一套转换规则。反过来，任何一个不同，就是另一条连接，要另开一条表项。</p>
-<p>这也解释了四层负载均衡为什么能做到「同一台客户端、同一个 VIP，不同请求分发到不同后端」——靠的是五元组里的端口或协议差异，加上哈希。</p>
+<p>这也解释了四层负载均衡为什么能做到「同一台客户端、同一个 VIP，不同请求分发到不同后端」：靠的是五元组里的端口或协议差异，加上哈希。</p>
 <h3 id="状态与过期" tabindex="-1">状态与过期 <a class="header-anchor" href="#状态与过期"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>conntrack 给连接分了几个状态：</p>
 <div class="table-wrap"><table><thead>
@@ -619,7 +619,7 @@ Client B  192.168.1.102:51234  →  221.137.148.209:40002
 <li>UDP 更短，因为没有连接的概念，只能靠「多久没包了就认为结束了」。</li>
 <li>ICMP 的差错报文挂在一个很短的超时上。</li>
 </ul>
-<p>这些值都能通过 <code>sysctl</code> 调，路径在 <code>net.netfilter.nf_conntrack_*_timeout_*</code> 下面。调长能减少表项反复建立的开销，调短能更快回收表空间。哪个合适，看你网关上的连接模式——短连接多的场景，把 TCP 已建立的超时调成 5 天是纯浪费。</p>
+<p>这些值都能通过 <code>sysctl</code> 调，路径在 <code>net.netfilter.nf_conntrack_*_timeout_*</code> 下面。调长能减少表项反复建立的开销，调短能更快回收表空间。哪个合适，看你网关上的连接模式，短连接多的场景，把 TCP 已建立的超时调成 5 天是纯浪费。</p>
 <p>表容量同样可调，<code>net.netfilter.nf_conntrack_max</code>。这个数取多大，取决于内存和并发连接规模，没有一个放之四海皆准的值。表满了会出现什么，看第十二章。</p>
 <h3 id="表为什么必须双向" tabindex="-1">表为什么必须双向 <a class="header-anchor" href="#表为什么必须双向"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>表项里存了两组四元组，不是一组。内网机器发出去的时候，网关按「原始 src + 原始 dst」匹配；回包进来的时候，按「应答 src + 应答 dst」匹配。两个方向的匹配键不同，所以两边都要存。</p>
@@ -711,7 +711,7 @@ Src = 202.20.65.4
 </table></div><p>对通信双方来说，这个转换过程是完全透明的。内网主机始终认为自己在和 <code>202.20.65.4</code> 直接通信，服务器始终认为自己在和 <code>202.20.65.5</code> 通信。</p>
 <h3 id="不做-nat-会怎样" tabindex="-1">不做 NAT 会怎样 <a class="header-anchor" href="#不做-nat-会怎样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>记住这一点：如果内网主机发出的请求包未经过 NAT，那么 Web Server 收到请求后，回复的响应包中目的地址就是私网 IP 地址，在 Internet 上无法正确送达，导致连接失败。</p>
-<p>原因很直白。私网地址在全球被无数个局域网重复使用，骨干网的路由表里根本没有 <code>192.168.1.0/24</code> 这条路由——它不敢有，因为指向哪个方向都是错的。包到了运营商的设备上，查表查不到，回一个「网络不可达」，然后丢掉。</p>
+<p>原因很直白。私网地址在全球被无数个局域网重复使用，骨干网的路由表里根本没有 <code>192.168.1.0/24</code> 这条路由，它不敢有，因为指向哪个方向都是错的。包到了运营商的设备上，查表查不到，回一个「网络不可达」，然后丢掉。</p>
 <h3 id="入方向请求从外面进来" tabindex="-1">入方向：请求从外面进来 <a class="header-anchor" href="#入方向请求从外面进来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>入方向和出方向是镜像的，但发起方换了。</p>
 <p>外网某台机器要访问内网的一台 Web 服务器 <code>192.168.1.50:80</code>。它没法直接写这个目的地址，于是写的是网关的公网地址加一个约定好的端口：</p>
@@ -778,16 +778,16 @@ PREROUTING 钩子   ← conntrack 在这里建表项；DNAT 在这里改目的�
 </table></div><h3 id="顺序为什么是这样" tabindex="-1">顺序为什么是这样 <a class="header-anchor" href="#顺序为什么是这样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>两个方向的原因完全不同。</p>
 <p><strong>DNAT 必须放在路由之前。</strong> 因为它改的是目的地址，而路由决策的依据就是目的地址。如果先查了路由，查出「这个包该从 eth0 转出去」，再去改目的地址，那这个路由结果是按旧地址算的，包就发错地方了。反过来先 DNAT，再查路由，按 <code>192.168.1.50</code> 查出来「从私网口出，下一跳直连」，转发才对。</p>
-<p><strong>SNAT 必须放在路由之后。</strong> 因为它改的是源地址。源地址不参与目的地的选路（除非你用策略路由按源地址匹配，见下一节），所以在哪改都不影响「包往哪发」。但改成什么地址，要看包从哪个口出去——<code>MASQUERADE</code> 就是靠这个：它必须知道出口网卡，才能取到出口网卡的地址。出口是路由算出来的，所以 SNAT 只能等路由算完。</p>
+<p><strong>SNAT 必须放在路由之后。</strong> 因为它改的是源地址。源地址不参与目的地的选路（除非你用策略路由按源地址匹配，见下一节），所以在哪改都不影响「包往哪发」。但改成什么地址，要看包从哪个口出去，<code>MASQUERADE</code> 就是靠这个：它必须知道出口网卡，才能取到出口网卡的地址。出口是路由算出来的，所以 SNAT 只能等路由算完。</p>
 <p>一句话记：<strong>DNAT 在路由前，因为它改的字段正是路由要用的字段；SNAT 在路由后，因为它要用的信息正是路由算出来的结果。</strong></p>
 <h3 id="改完地址要重新查路由" tabindex="-1">改完地址要重新查路由 <a class="header-anchor" href="#改完地址要重新查路由"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>DNAT 改了目的地址，之前查过的路由结果就作废了。Linux 靠顺序规避：PREROUTING 改完之后，路由查找才真正发生。有一类场景会碰到二次查路由——本机发出的包被 <code>OUTPUT</code> 链上的 DNAT 改了地址（透明代理常这么干），改完得重新查出口，新地址走另一块网卡时路由结果会跟着变。</p>
+<p>DNAT 改了目的地址，之前查过的路由结果就作废了。Linux 靠顺序规避：PREROUTING 改完之后，路由查找才真正发生。有一类场景会碰到二次查路由：本机发出的包被 <code>OUTPUT</code> 链上的 DNAT 改了地址（透明代理常这么干），改完得重新查出口，新地址走另一块网卡时路由结果会跟着变。</p>
 <h3 id="策略路由下的坑" tabindex="-1">策略路由下的坑 <a class="header-anchor" href="#策略路由下的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>常规场景里，源地址变了不影响转发。但只要上了策略路由，这条就不成立了。</p>
 <p>策略路由的规则可以按源地址匹配：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ip rule add from 192.168.1.0/24 lookup 100
 </code></pre></div></code></pre>
-<p>意思是「这 24 位的机器，查 100 号路由表」。问题在于，这个匹配发生在<strong>包进入协议栈之后、SNAT 之前</strong>——源地址还是 <code>192.168.1.x</code>，规则能命中。</p>
+<p>意思是「这 24 位的机器，查 100 号路由表」。问题在于，这个匹配发生在<strong>包进入协议栈之后、SNAT 之前</strong>，源地址还是 <code>192.168.1.x</code>，规则能命中。</p>
 <p>如果这个包被转发出去，经过 POSTROUTING 做了 SNAT，源地址变成了 <code>221.137.148.209</code>。这时候再想按源地址匹配，就匹配不上了。</p>
 <p>反过来，如果一条策略路由规则按「公网源地址」匹配，而实际到的包还是内网源地址（还没 SNAT），也匹配不上。</p>
 <p>规则和 NAT 的先后顺序，必须心里有数：</p>
@@ -812,7 +812,7 @@ PREROUTING 钩子   ← conntrack 在这里建表项；DNAT 在这里改目的�
 </tr>
 <tr>
 <td>fwmark</td>
-<td>看你在哪条链上打的标记，<code>PREROUTING</code> 打的早于 DNAT 之外的一切</td>
+<td>看你在哪条链上打的标记，mangle 表 <code>PREROUTING</code> 里打的早于 DNAT</td>
 </tr>
 </tbody>
 </table></div><p>多出口的网关最容易翻车：两条宽带，按源地址把不同楼层的机器分流到不同出口。这个场景不能让 NAT 抢在选路之前改源地址，否则分流规则全部失效。正确的做法是把两条出口做成两张路由表，规则里按内网的源地址匹配，NAT 的 <code>-o</code> 参数跟着出口网卡走。</p>
@@ -911,7 +911,7 @@ conntrack -L -p tcp --dport 80
 <p>一个写死，一个现取。</p>
 <h3 id="为什么会有两个" tabindex="-1">为什么会有两个 <a class="header-anchor" href="#为什么会有两个"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>因为家宽的地址是变的。</p>
-<p>PPPoE 拨号，每次重拨运营商给的地址都会变。你在规则里写死 <code>--to-source 221.137.148.209</code>，一重拨，地址变成 <code>221.137.148.211</code>，规则还指着旧地址——包发出去源地址是个不属于你的地址，回包全丢。而且这个错很难查：规则看着在，计数器在涨，就是不通。</p>
+<p>PPPoE 拨号，每次重拨运营商给的地址都会变。你在规则里写死 <code>--to-source 221.137.148.209</code>，一重拨，地址变成 <code>221.137.148.211</code>，规则还指着旧地址，包发出去源地址是个不属于你的地址，回包全丢。而且这个错很难查：规则看着在，计数器在涨，就是不通。</p>
 <p><code>MASQUERADE</code> 就没这个问题。重拨之后地址变了，下一条新连接的包进来，它照样去网卡上取当前地址，自动跟上。</p>
 <p>机房里的固定 IP 反过来。地址永远不变，写死最省事，也省掉每次建连接时那次取址动作。所以：</p>
 <p><strong>家宽、PPPoE、动态地址，用 <code>MASQUERADE</code>；机房固定 IP，用 <code>SNAT --to-source</code>。</strong></p>
@@ -956,24 +956,24 @@ conntrack -L -p tcp --dport 80
 </tr>
 </tbody>
 </table></div><h3 id="性能差在哪儿" tabindex="-1">性能差在哪儿 <a class="header-anchor" href="#性能差在哪儿"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>MASQUERADE</code> 的代价在「每条新连接」上，不在「每个包」上。连接建好之后，后面的包都查 conntrack，不再取地址。所以短连接密集的场景里差距被放大，长连接为主时差距可以忽略。出口是固定 IP 却用了 <code>MASQUERADE</code>，等于每条新连接白花一次取址——这就是「性能略好」的实际含义。</p>
+<p><code>MASQUERADE</code> 的代价在「每条新连接」上，不在「每个包」上。连接建好之后，后面的包都查 conntrack，不再取地址。所以短连接密集的场景里差距被放大，长连接为主时差距可以忽略。出口是固定 IP 却用了 <code>MASQUERADE</code>，等于每条新连接白花一次取址，这就是「性能略好」的实际含义。</p>
 <h2 id="十nat-破坏了什么" tabindex="-1">十、NAT 破坏了什么 <a class="header-anchor" href="#十nat-破坏了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>互联网的设计原则叫端到端：网络中间只管转发，两端的任何主机都能直接连任何主机。NAT 把这个原则破了。</p>
 <p>破的方式很具体，一共几条。</p>
 <h3 id="外部连不进内网" tabindex="-1">外部连不进内网 <a class="header-anchor" href="#外部连不进内网"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>内网主机的地址在公网上不可达，外部主动发起的连接根本到不了它。要给外部提供服务，只能在网关上开一个洞——端口映射。这个洞必须提前配好，而且一个服务一个洞。</p>
+<p>内网主机的地址在公网上不可达，外部主动发起的连接根本到不了它。要给外部提供服务，只能在网关上开一个洞，也就是端口映射。这个洞必须提前配好，而且一个服务一个洞。</p>
 <h3 id="p2p-难了" tabindex="-1">P2P 难了 <a class="header-anchor" href="#p2p-难了"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>两台都在 NAT 后面的机器想直连，谁都连不上谁。这是第十一章的话题。</p>
 <h3 id="载荷里带-ip-的协议失效" tabindex="-1">载荷里带 IP 的协议失效 <a class="header-anchor" href="#载荷里带-ip-的协议失效"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>有些协议不老实。它们在应用层载荷里写着 IP 地址和端口，让对端「连这个地址」。</p>
 <p>FTP 的 PORT 模式就是这样：客户端告诉服务器「你来连我 <code>192.168.1.101:50000</code>」。NAT 只改了 IP 头，载荷里那串字符原样过去。服务器照着这个私网地址去连，连不上。</p>
 <p>需要 ALG（Application Level Gateway）来救。ALG 是一个协议感知的旁路模块，它盯着指定端口上的载荷，发现里面有私网地址就改成公网地址，回方向再改回去。Linux 的 <code>nf_nat_ftp</code>、<code>nf_conntrack_ftp</code> 就是干这个的，加载模块之后 FTP 才能过 NAT。</p>
-<p>同一个坑埋着 SIP、H.323、RTSP、以及一堆老的游戏协议。ALG 是补丁，不是方案——它要解析载荷，加密了就废，协议改版就废，端口不标准就废。现在正经的做法是把这些协议换成不把地址写进载荷的版本，或者直接走 TLS 让 ALG 彻底放弃治疗。</p>
+<p>同一个坑埋着 SIP、H.323、RTSP、以及一堆老的游戏协议。ALG 是补丁，不是方案：它要解析载荷，加密了就废，协议改版就废，端口不标准就废。现在正经的做法是把这些协议换成不把地址写进载荷的版本，或者直接走 TLS 让 ALG 彻底放弃治疗。</p>
 <h3 id="icmp-没有端口" tabindex="-1">ICMP 没有端口 <a class="header-anchor" href="#icmp-没有端口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>ICMP 没有端口号，NAPT 那套「靠端口区分」的办法失效了。Linux 的处理是拿 ICMP 头里的 query id 当端口用。<code>ping</code> 出去的 Echo Request 带一个 id，conntrack 把它当作「端口」记进表项，回包按这个 id 找回来。所以多台内网机器同时 <code>ping</code> 同一个目标，NAT 必须改这个 id，不然分不清。</p>
 <p>ICMP 差错报文（Destination Unreachable、Time Exceeded）更绕：它们本身不发起连接，是「关于某条连接的报错」。里面嵌着触发它的那个原始 IP 头。conntrack 得把内嵌的那个头挖出来，反查表项，才知道这个差错属于哪条连接，然后连内嵌头一起改。Linux 有个 <code>nf_conntrack_icmp</code> 专门处理这件事。</p>
 <h3 id="分片也受影响" tabindex="-1">分片也受影响 <a class="header-anchor" href="#分片也受影响"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>NAT 要改端口，就得看到传输层头。但 IP 分片之后，只有第一片带传输层头，后面几片全是纯数据。后几片过 NAT 时设备找不到端口，只能按 IP 头做映射；同一个内网 IP 上多条连接分到不同端口时，后几片就没法判断自己属于哪条，还原回去的源端口是错的，接收端组装失败。所以很多 NAT 设备干脆对分片做特殊处理，或者直接丢——「大包过 NAT 容易出问题」，根子就在 PMTU 没协商好，中间一分片，NAT 就开始出错。</p>
+<p>NAT 要改端口，就得看到传输层头。但 IP 分片之后，只有第一片带传输层头，后面几片全是纯数据。后几片过 NAT 时设备找不到端口，只能按 IP 头做映射；同一个内网 IP 上多条连接分到不同端口时，后几片就没法判断自己属于哪条，还原回去的源端口是错的，接收端组装失败。所以很多 NAT 设备干脆对分片做特殊处理，或者直接丢。「大包过 NAT 容易出问题」，根子就在 PMTU 没协商好，中间一分片，NAT 就开始出错。</p>
 <h3 id="汇总" tabindex="-1">汇总 <a class="header-anchor" href="#汇总"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>

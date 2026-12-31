@@ -245,7 +245,7 @@
 </table></div><p>看最后两行。顺序控制和卸载联动，是 component 相对 platform 总线唯一的实质性增值。</p>
 <h2 id="三component-的两个角色master-与-component" tabindex="-1">三、component 的两个角色：master 与 component <a class="header-anchor" href="#三component-的两个角色master-与-component"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>框架里只有两个角色。</p>
-<p><strong>master</strong>：也叫 aggregate driver，代表「拼出来的整体」。对应 <code>struct aggregate_device</code>（内部结构）和 <code>struct component_master_ops</code>（回调集）。RK3399 里 master 是 VOP 驱动，被称作 <code>rockchip_drm_driver</code> 的装配者。<strong>component</strong>：代表一个零件。对应 <code>struct component</code>（内部结构）和 <code>struct component_ops</code>（回调集）。RK3399 里 eDP、MIPI DSI、HDMI 都是 component。</p>
+<p><strong>master</strong>：也叫 aggregate driver，代表「拼出来的整体」。对应 <code>struct aggregate_device</code>（内部结构）和 <code>struct component_master_ops</code>（回调集）。RK3399 里 master 是 <code>display-subsystem</code> 节点对应的 <code>rockchip_drm_drv.c</code> 驱动；VOP 是它的零件，不是 master。<strong>component</strong>：代表一个零件。对应 <code>struct component</code>（内部结构）和 <code>struct component_ops</code>（回调集）。RK3399 里 eDP、MIPI DSI、HDMI 都是 component。</p>
 <p>流程一句话：零件先报到，master 后点名；或者 master 先点名，零件陆续报到。谁先谁后都行，框架两头都会尝试装配。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -301,8 +301,8 @@
 <td>框架调你的 <code>bind</code>，参数带 master 的 <code>struct device *</code></td>
 </tr>
 </tbody>
-</table></div><p>容易忽略的一点：<code>struct aggregate_device</code> 这个名字是 5.x 才改的。4.x 里它叫 <code>struct master</code>，全局链表叫 <code>masters</code>，函数叫 <code>try_to_bring_up_master</code>。遇到 4.x 代码时把 <code>aggregate_device</code> 换成 <code>master</code>、<code>adev</code> 换成 <code>master</code> 就能对上。</p>
-<p><code>struct component</code> 的定义（<code>drivers/base/component.c</code>，5.x）：</p>
+</table></div><p>容易忽略的一点：<code>struct aggregate_device</code> 这个名字是 6.0 才改的，v5.15 里它还叫 <code>struct master</code>，全局链表叫 <code>masters</code>，函数叫 <code>try_to_bring_up_master</code>。读 6.0 之前的代码（4.19 到 5.15 都是旧名）时把 <code>aggregate_device</code> 换成 <code>master</code>、<code>adev</code> 换成 <code>master</code> 就能对上。</p>
+<p><code>struct component</code> 的定义（<code>drivers/base/component.c</code>，6.x；6.0 之前 <code>adev</code> 字段叫 <code>master</code>）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">component</span> {</span>
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">node</span>;</span>
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">aggregate_device</span> *<span class="hljs-title">adev</span>;</span>
@@ -456,8 +456,7 @@
 | <code>component_add_typed(dev, ops, subcomponent)</code> | 同一 device 注册多个 component | component 侧 |
 | <code>component_del(dev, ops)</code> | 注销 component | component 侧 |
 | <code>component_master_add_with_match(parent, ops, match)</code> | 注册一个 master | master 侧 |
-| <code>component_master_del(dev, ops)</code> | 注销 master | master 侧 |
-| <code>component_master_add(parent, ops)</code> | 老的简化版入口 | master 侧 |</p>
+| <code>component_master_del(dev, ops)</code> | 注销 master | master 侧 |</p>
 <p><code>component_add()</code> 极薄，只是给 <code>__component_add()</code> 补个 0；真正干活的是 <code>__component_add()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __component_add(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> component_ops *ops,
 	<span class="hljs-type">int</span> subcomponent)
@@ -485,7 +484,7 @@
 }
 </code></pre></div></code></pre>
 <p>四步走：分配 <code>struct component</code>、填 <code>ops</code> / <code>dev</code> / <code>subcomponent</code>、挂到 <code>component_list</code> 尾部、调 <code>try_to_bring_up_masters()</code> 试着唤醒正等着它的 master。只有 <code>ret &lt; 0</code> 才算失败并回滚；<code>try_to_bring_up_masters</code> 返回 0（还没齐）或 1（装好了）都当成功，<code>component_add()</code> 返回 0。零件报到成功，不代表装配完成。</p>
-<p><code>component_del()</code> 是反过程，遍历 <code>component_list</code> 找 <code>c-&gt;dev == dev &amp;&amp; c-&gt;ops == ops</code> 的那一项，<code>list_del(&amp;c-&gt;node)</code> 摘下、调 <code>remove_component(component-&gt;adev, component)</code>、再 <code>kfree</code>。它同时匹配 <code>dev</code> 和 <code>ops</code> 两项，所以同一个设备用两套 <code>ops</code> 注册两次时能精确摘掉其中一个。<code>remove_component()</code> 会连带处理 master 的解绑，第十三节展开。</p>
+<p><code>component_del()</code> 是反过程，遍历 <code>component_list</code> 找 <code>c-&gt;dev == dev &amp;&amp; c-&gt;ops == ops</code> 的那一项，<code>list_del(&amp;c-&gt;node)</code> 摘下；如果它归属某个 adev，先 <code>take_down_aggregate_device()</code> 把 master 整个拆掉（bound 时调 master 的 unbind），再 <code>remove_component()</code> 清掉 match 数组里的对应槽位，最后 <code>kfree</code>。它同时匹配 <code>dev</code> 和 <code>ops</code> 两项，所以同一个设备用两套 <code>ops</code> 注册两次时能精确摘掉其中一个。拆解链在第十三节展开。</p>
 <p>master 侧入口，5.x 主用带 match 的版本：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">component_master_add_with_match</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *parent,
 	<span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> component_master_ops *ops,
@@ -515,7 +514,7 @@
 }
 </code></pre></div></code></pre>
 <p>步骤读一遍就懂：按真实条目数缩容 match 数组（前面按 16 一档扩过，实际没准只用了 3 个槽）；分配 <code>aggregate_device</code>；填 <code>parent</code> / <code>ops</code> / <code>match</code>；在 debugfs 建一个可读文件；挂到 <code>aggregate_devices</code>；立刻尝试一次装配。最后一步是关键：master 注册时 component 没准早就到齐了，所以 <code>component</code> 参数传 <code>NULL</code>，表示「不是某个特定零件把我叫醒的，我来看看现在能不能装」。素材在这里有个笔误要纠——这里调的是 <code>try_to_bring_up_aggregate_device(adev, NULL)</code>，不是 <code>try_to_bring_up_masters()</code>，后者只在 <code>__component_add()</code> 里被调，两个函数别混。</p>
-<p>关于 <code>component_master_add()</code>：它是不带 match 的入口，<code>match</code> 传 <code>NULL</code>，最后调 <code>component_master_add_with_match(parent, ops, NULL)</code>，只能用于「我全都要」的简单场景，实际没人用。4.x 时代 <code>component_master_add()</code> 是主入口，<code>component_master_add_with_match()</code> 是后来加的扩展；5.x 反过来，带 match 的成为唯一正经入口，老的只是兼容壳子。演进方向很明确：匹配必须由 master 显式描述，不能靠猜。</p>
+<p>顺带纠一个素材笔误：主线从来没有 <code>component_master_add()</code> 这个不带 match 的入口——v4.19、v5.15、v6.0 的 <code>drivers/base/component.c</code> 里都搜不到，注册 master 只能用 <code>component_master_add_with_match()</code>。match 传 <code>NULL</code> 等于「我全都要」，能编译能跑，实际没人这么写。演进方向很明确：匹配必须由 master 显式描述，不能靠猜。</p>
 <p><code>component_match_realloc()</code> 是 match 数组的分配器：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">component_match_realloc</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> component_match *match, <span class="hljs-type">size_t</span> num)</span>
 {
@@ -562,7 +561,7 @@
 component_master_add_with_match()   -&gt; try_to_bring_up_aggregate_device(adev, NULL)
 component_del() / 某 component 掉线 -&gt; remove_component() -&gt; unbind 链
 </code></pre></div></code></pre>
-<p>前两个是「装配尝试」，第三个是「拆解」。<code>try_to_bring_up_masters()</code> 是 5.x 的写法，遍历所有还没 bound 的 master，对每个调一次 <code>try_to_bring_up_aggregate_device(adev, component)</code>，<code>ret != 0</code> 就停：</p>
+<p>前两个是「装配尝试」，第三个是「拆解」。<code>try_to_bring_up_masters()</code> 这个名字 4.x 就有，遍历所有还没 bound 的 master，对每个调一次 <code>try_to_bring_up_aggregate_device(adev, component)</code>，<code>ret != 0</code> 就停：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">try_to_bring_up_masters</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> component *component)</span>
 {
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">aggregate_device</span> *<span class="hljs-title">adev</span>;</span>
@@ -579,7 +578,7 @@ component_del() / 某 component 掉线 -&gt; remove_component() -&gt; unbind 链
 }
 </code></pre></div></code></pre>
 <p>有个细节值得盯：<code>if (ret != 0) break;</code>。返回 1 表示这次装配成功，要 <code>break</code>；返回 0 表示这个 master 还没齐，继续看下一个；返回负数表示出错，同样 <code>break</code>。</p>
-<p><code>try_to_bring_up_aggregate_device()</code> 是整个框架的判定核心。版本提示：4.x 里这一族函数叫 <code>try_to_bring_up_master(master, component)</code>，结构体叫 <code>struct master</code>；5.x 把 <code>master</code> 改名成 <code>aggregate_device</code>，函数名相应变成 <code>try_to_bring_up_aggregate_device()</code>。逻辑没变，名字变了，翻 4.19 源码时对不上是正常的。</p>
+<p><code>try_to_bring_up_aggregate_device()</code> 是整个框架的判定核心。版本提示：6.0 之前这一族函数叫 <code>try_to_bring_up_master(master, component)</code>，结构体叫 <code>struct master</code>；6.0 把 master 改名成 <code>aggregate_device</code>，函数名相应变成 <code>try_to_bring_up_aggregate_device()</code>。逻辑没变，名字变了，翻 5.15 及更早源码对不上是正常的。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">try_to_bring_up_aggregate_device</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> aggregate_device *adev,
 	<span class="hljs-keyword">struct</span> component *component)</span>
 {
@@ -756,7 +755,7 @@ component_del() / 某 component 掉线 -&gt; remove_component() -&gt; unbind 链
 }
 </code></pre></div></code></pre>
 <p>四个要点。其一，<code>matchptr</code> 第一次传进来必须是 <code>NULL</code> 的地址，函数自己用 <code>devres_alloc()</code> 分配 <code>struct component_match</code> 并挂到 <code>parent</code> 上，match 的生命周期跟着 master 的 device 走，不用手动释放。其二，容量按 16 一档增长：<code>match-&gt;num == match-&gt;alloc</code> 时 <code>alloc</code> 直接加 16，这也是为什么 <code>component_master_add_with_match()</code> 开头要按 <code>match-&gt;num</code> 缩一次容，把浪费的槽位还回去。其三，条目只填 <code>compare</code> / <code>compare_typed</code> / <code>release</code> / <code>data</code>，<code>component</code> 清成 <code>NULL</code>，此时还没找到任何零件，真正的匹配发生在 <code>find_components()</code>。其四，<code>duplicate</code> 在这里没初始化，它在 <code>find_components()</code> 里被赋值；<code>component_match_realloc()</code> 用 <code>kmalloc_array</code> 不是 <code>kzalloc</code>，那段内存的内容全靠后面覆盖，读代码时别以为它一开始就是 0。</p>
-<p><code>devres_alloc()</code> 带的释放函数是 <code>devm_component_match_release</code>：遍历 <code>match-&gt;compare[0..num)</code>，对每个非空 <code>entry-&gt;release</code> 调一次 <code>entry-&gt;release(dev, entry-&gt;data)</code>，然后释放 <code>compare</code> 数组和 <code>struct component_match</code> 本身。这个函数体的确切写法未逐行核对，流程按 <code>devres</code> 惯例推导，未验证。</p>
+<p><code>devres_alloc()</code> 带的释放函数是 <code>devm_component_match_release</code>：遍历 <code>match-&gt;compare[0..num)</code>，对每个非空 <code>entry-&gt;release</code> 调一次 <code>entry-&gt;release(parent, entry-&gt;data)</code>，然后 <code>kfree(match-&gt;compare)</code>。<code>struct component_match</code> 本身不用它释放——它就是那块 devres 资源，devres 框架在 device 释放时一起回收。</p>
 <p>典型用法，master 在 probe 里收集子节点：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">component_match</span> *<span class="hljs-title">match</span> =</span> <span class="hljs-literal">NULL</span>;
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_node</span> *<span class="hljs-title">np</span>;</span>
@@ -774,7 +773,7 @@ ret = component_master_add_with_match(dev, &amp;my_master_ops, match);
 <tr>
 <th>函数</th>
 <th>语义</th>
-<th>可用性</th>
+<th>来源</th>
 <th>典型场景</th>
 </tr>
 </thead>
@@ -782,38 +781,38 @@ ret = component_master_add_with_match(dev, &amp;my_master_ops, match);
 <tr>
 <td><code>compare_of(dev, data)</code></td>
 <td><code>dev-&gt;of_node == (struct device_node *)data</code></td>
-<td>通用，指向设备树节点</td>
+<td>6.0 之前各驱动自己写的 static 函数，名字因驱动而异</td>
 <td>最常见，master 遍历 DTS 子节点</td>
 </tr>
 <tr>
 <td><code>compare_dev_name(dev, data)</code></td>
 <td>比较 <code>dev_name(dev)</code> 与 <code>(const char *)data</code></td>
-<td>通用，按设备名字符串匹配</td>
+<td>同上，多为手写 <code>strcmp</code></td>
 <td>无设备树环境或名字稳定的场景</td>
 </tr>
 <tr>
 <td><code>compare_dev(dev, data)</code></td>
 <td><code>dev == (struct device *)data</code></td>
-<td>通用，直接比 device 指针</td>
+<td>同上</td>
 <td>已知 device 指针的窄场景</td>
 </tr>
 <tr>
-<td><code>compare_dev_null(dev, data)</code></td>
-<td>data 为 NULL 时命中</td>
-<td>通用</td>
-<td>兜底占位</td>
-</tr>
-<tr>
 <td><code>component_compare_of</code></td>
-<td>4.x 时代的旧名</td>
-<td>5.x 已改名 / 未验证</td>
-<td>老代码里能见到</td>
+<td><code>device_match_of_node(dev, data)</code></td>
+<td>6.0 起内核提供并导出</td>
+<td>新代码直接用，配 <code>component_release_of</code> 做 release</td>
 </tr>
 <tr>
 <td><code>component_compare_dev_name</code></td>
-<td>4.x 时代的旧名</td>
-<td>5.x 已改名 / 未验证</td>
-<td>老代码里能见到</td>
+<td><code>device_match_name(dev, data)</code></td>
+<td>6.0 起内核提供并导出</td>
+<td>按 dev_name 匹配</td>
+</tr>
+<tr>
+<td><code>component_compare_dev</code></td>
+<td><code>dev == data</code></td>
+<td>6.0 起内核提供并导出</td>
+<td>直接比 device 指针</td>
 </tr>
 </tbody>
 </table></div><p><code>compare_of</code> 的实现短得可以背下来：</p>
@@ -891,7 +890,7 @@ ret = component_master_add_with_match(dev, &amp;my_master_ops, match);
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>component_master_del(dev, ops)      -&gt; 找 master，卸掉
 任一 component 调 component_del()   -&gt; remove_component() -&gt; 若曾归属某 master，把 master 也拆掉
 </code></pre></div></code></pre>
-<p><code>remove_component()</code> 是拆解核心，它会：如果该 component 归属某个 <code>adev</code> 且那个 <code>adev</code> 已 bound，调 master 的 <code>unbind</code>；把 <code>adev</code> 的 bound 清掉，让它下次能重新装配；清理 match 数组里对应槽位的 <code>component</code> 指针。这个函数在 4.x 与 5.x 之间也随命名改过，5.x 里断言了 <code>mutex_is_locked(&amp;component_mutex)</code>，即必须在锁内调用。具体函数体未逐行引用，未验证。</p>
+<p>真正干拆解的是 <code>take_down_aggregate_device()</code>（6.0 前叫 <code>take_down_master()</code>）：<code>adev-&gt;bound</code> 为真就调 master 的 <code>unbind</code>、<code>devres_release_group(adev-&gt;parent, adev)</code>、清 <code>bound</code>，让它下次能重新装配。<code>remove_component()</code> 只负责清 match 数组里对应槽位的 <code>component</code> 指针，函数体就一个循环，没有断言；<code>WARN_ON(!mutex_is_locked(&amp;component_mutex))</code> 在 <code>component_bind_all()</code> 和 <code>component_unbind_all()</code> 里，不在它这。</p>
 <p>master 的 <code>unbind</code> 里，标准做法是调 <code>component_unbind_all()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">component_unbind_all</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *parent, <span class="hljs-type">void</span> *data)</span>
 {
@@ -911,7 +910,7 @@ ret = component_master_add_with_match(dev, &amp;my_master_ops, match);
 		}
 }
 </code></pre></div></code></pre>
-<p>注释同样直白：<code>/* Unbind components in reverse order */</code>。<code>for (i = num; i-- &gt; 0; )</code> 是先自减再判断，<code>i</code> 从 <code>num-1</code> 走到 0，严格倒序。<code>component_unbind()</code> 会依次做：置 <code>component-&gt;bound = false</code>，调 <code>component-&gt;ops-&gt;unbind(comp, master, data)</code>，然后 <code>devres_release_group(component-&gt;dev, component)</code> 回收这个零件在 bind 期间申请的资源。</p>
+<p>注释同样直白：<code>/* Unbind components in reverse order */</code>。<code>for (i = num; i-- &gt; 0; )</code> 是先自减再判断，<code>i</code> 从 <code>num-1</code> 走到 0，严格倒序。<code>component_unbind()</code> 会依次做：调 <code>component-&gt;ops-&gt;unbind(comp, master, data)</code>、清 <code>component-&gt;bound</code>，然后 <code>devres_release_group(component-&gt;dev, component)</code> 回收这个零件在 bind 期间申请的资源。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>阶段</th>

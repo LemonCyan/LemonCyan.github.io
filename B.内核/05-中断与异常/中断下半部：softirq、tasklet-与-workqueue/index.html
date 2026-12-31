@@ -722,7 +722,7 @@ __do_softirq()               —— 真正遍历 pending 位图干活的
     <span class="hljs-keyword">if</span> (pending &amp;&amp; --max_restart)  <span class="hljs-keyword">goto</span> restart;
     <span class="hljs-keyword">if</span> (pending)                   wakeup_softirqd();
 </code></pre></div></code></pre>
-<p>三点差异：遍历从逐位滚改成 <code>ffs</code> 跳位；重启条件从只看次数改成加时间闸和 <code>need_resched()</code> 闸；<code>prev_count != preempt_count()</code> 那个检查（handler 里不该动 preempt_count，动了就是 bug）新版挪到了别的宏里，版本未验证。</p>
+<p>三点差异：遍历从逐位滚改成 <code>ffs</code> 跳位；重启条件从只看次数改成加时间闸和 <code>need_resched()</code> 闸；<code>prev_count != preempt_count()</code> 那个检查（handler 里不该动 preempt_count，动了就是 bug）5.2.8 里还在循环里，没挪走。</p>
 <p><code>__do_softirq</code> 跑在中断上下文，不能睡眠。就算它紧跟 hardirq、跟「hardirq 上下文」有区别，准确说法是「softirq 上下文」，同样禁睡。</p>
 <p>栈的问题单独说。Linux 2.6.32 起中断处理不再借用被打断线程的栈，改用独立的 per-CPU 栈，softirq 和 hardirq 各有各的：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>DEFINE_PER_CPU(<span class="hljs-keyword">struct</span> irq_stack *, hardirq_stack);
@@ -1034,7 +1034,7 @@ local_irq_enable();
 </tbody>
 </table></div><p>任一条不满足就 <code>wakeup_softirqd()</code>，剩下的交给线程。这三个数讲的是权衡：只谈调度延迟，handler 不该一直占着不放，否则内核没法保证「中断后多久内调度到某个进程」；只谈吞吐，刚跑完就再来最省事。2ms / 10 次就是在两者之间划的一条线。</p>
 <p>这条线为什么必须有？因为 handler 的执行时间你控制不了，前面站着别人写的驱动。某个 handler 连跑不停，进程调度延迟会变得又长又不可预测，实时系统上这是硬伤。所以「越快越好型」的下半部在系统里不该太多，tasklet 回调也不能写长。</p>
-<p>到这儿 softirq 闭环了：号怎么定、描述符怎么放、pending 位图怎么置、谁在什么时候消费、预算超了交给谁。下面 tasklet 整个建立在这条线上。</p>
+<p>到这儿 softirq 这条线就走完了：号怎么定、描述符怎么放、pending 位图怎么置、谁在什么时候消费、预算超了交给谁。下面 tasklet 整个建立在这条线上。</p>
 <h2 id="十三tasklet建立在-softirq-之上的封装" tabindex="-1">十三、tasklet：建立在 softirq 之上的封装 <a class="header-anchor" href="#十三tasklet建立在-softirq-之上的封装"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先说「为什么还要 tasklet」。softirq 两个硬伤：<code>__softirq_pending</code> 只有 32 位，总数不能超 32，而且内核没提供通用增加软中断的接口，加一个得改枚举（<code>open_softirq</code> 头上那段注释就在喊这事）；softirq 必须写成可重入函数，因为同类型能在多 CPU 上同时跑，你得自己上自旋锁。</p>
 <p>tasklet 给这两条打补丁。特性三条：一种特定类型的 tasklet 只能在一个 CPU 上跑，不并行，串行执行；多个不同类型的 tasklet 可以在多 CPU 上并行；softirq 静态分配、编译完改不了，tasklet 运行时能变，加模块都能加。</p>
@@ -1082,7 +1082,7 @@ local_irq_enable();
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> data;             <span class="hljs-comment">// 函数入参</span>
 };
 </code></pre></div></code></pre>
-<p>逐字段：<code>next</code> 指向本 CPU 链表的下一个节点，表尾用 <code>tail</code>（指向 <code>next</code> 字段的地址）维护。<code>state</code> 是 32 位，实际只用两个 bit——<code>TASKLET_STATE_SCHED</code> 置位表示已挂到某个 CPU 链表上等着跑，<code>TASKLET_STATE_RUN</code> 置位表示正跑在某个 CPU 上，后者只在 SMP 有意义，单核不校验。<code>count</code> 是引用计数，等于 0 才能执行，非 0 就是被 disable 了。<code>func</code>/<code>data</code> 是回调与入参，<code>data</code> 的含义由 <code>func</code> 自己解释，常见做法是塞私有结构体指针。</p>
+<p>逐字段：<code>next</code> 指向本 CPU 链表的下一个节点，表尾用 <code>tail</code>（指向 <code>next</code> 字段的地址）维护。<code>state</code> 是 <code>unsigned long</code>，实际只用两个 bit——<code>TASKLET_STATE_SCHED</code> 置位表示已挂到某个 CPU 链表上等着跑，<code>TASKLET_STATE_RUN</code> 置位表示正跑在某个 CPU 上，后者只在 SMP 有意义，单核不校验。<code>count</code> 是引用计数，等于 0 才能执行，非 0 就是被 disable 了。<code>func</code>/<code>data</code> 是回调与入参，<code>data</code> 的含义由 <code>func</code> 自己解释，常见做法是塞私有结构体指针。</p>
 <p>两个状态位靠枚举定义（<code>TASKLET_STATE_SCHED</code> 是 0，<code>TASKLET_STATE_RUN</code> 是 1）。per-CPU 链表头：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">tasklet_head</span> {</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">tasklet_struct</span> *<span class="hljs-title">head</span>;</span>

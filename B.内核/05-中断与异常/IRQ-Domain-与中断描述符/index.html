@@ -235,7 +235,7 @@
 </tbody>
 </table></div><p>麻烦在级联。A 是 root，B 挂在 A 的 13 号线后面，B 自己也从 0 给外设编码。这时说「HW interrupt ID 是 13」没有意义，得说清是 A 的 13 还是 B 的 13。</p>
 <p>实际定位要用二元组：<strong>(controller, hwirq)</strong>。domain 就是二元组里 controller 那一半。</p>
-<p>驱动的视角和 CPU 一致：只要一个 IRQ number，不管它是哪个 controller 上的哪个 HW ID。硬件换了驱动不改——这就是必须有一层映射的原因。</p>
+<p>驱动的视角和 CPU 一致：只要一个 IRQ number，不管它是哪个 controller 上的哪个 HW ID。硬件换了驱动不改，这就是必须有一层映射的原因。</p>
 <h2 id="二为什么要引入-irq-domain" tabindex="-1">二、为什么要引入 IRQ Domain <a class="header-anchor" href="#二为什么要引入-irq-domain"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>所有 interrupt controller 连成一棵树。root controller 在顶上，下面挂 first level，再挂 second level，叶子上才是产生中断的外设。</p>
 <p>每个 controller 连若干 interrupt source，按自己硬件的物理特性给 source 编号。编号只在本 controller 范围内说得通。</p>
@@ -415,9 +415,9 @@
     <span class="hljs-keyword">return</span> __irq_domain_add(of_node, <span class="hljs-number">0</span>, max_irq, max_irq, ops, host_data);
 }
 </code></pre></div></code></pre>
-<p><strong>linear</strong>：就是一个 lookup table。hwirq 当 index，<code>linear_revmap[hwirq]</code> 直接取出 virq。代价是 controller 编码 hwirq 要守两条——不能太大，排列最好紧密。中间留空洞，表里就一片空 entry。</p>
+<p><strong>linear</strong>：就是一个 lookup table。hwirq 当 index，<code>linear_revmap[hwirq]</code> 直接取出 virq。代价是 controller 编码 hwirq 要守两条：不能太大，排列最好紧密。中间留空洞，表里就一片空 entry。</p>
 <p><strong>radix tree</strong>：hwirq 当 lookup key，在树里检索出 <code>struct irq_data</code>，再取 <code>irq</code>。线性表装不下就上这个。素材给的实情：内核里用 radix tree map 的只有 powerPC 和 MIPS 的硬件平台。</p>
-<p><strong>no map</strong>：有些 controller 够横，hwirq 不是物理连线决定的，能用寄存器配。PowerPC 的 MPIC（Multi-Processor Interrupt Controller）就是。这种情况不用查表——直接把 IRQ number 写进 HW interrupt ID 配置寄存器，配出来的 hwirq 就是 IRQ number，映射本身不存在。</p>
+<p><strong>no map</strong>：有些 controller 够横，hwirq 不是物理连线决定的，能用寄存器配。PowerPC 的 MPIC（Multi-Processor Interrupt Controller）就是。这种情况不用查表，直接把 IRQ number 写进 HW interrupt ID 配置寄存器，配出来的 hwirq 就是 IRQ number，映射本身不存在。</p>
 <p>legacy 单列，因为它顺手把映射建了：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">struct</span> irq_domain *<span class="hljs-title function_">irq_domain_add_legacy</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device_node *of_node,
                      <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> size,
@@ -524,7 +524,7 @@
                       <span class="hljs-type">irq_hw_number_t</span> hwirq_base, <span class="hljs-type">int</span> count)</span>;
 <span class="hljs-keyword">extern</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> <span class="hljs-title function_">irq_create_of_mapping</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> of_phandle_args *irq_data)</span>;
 </code></pre></div></code></pre>
-<p><strong><code>irq_create_mapping</code></strong>：给 domain 和 hwirq，返回动态分配的 IRQ number。调用者必须知道 hwirq。这对普通驱动是反直觉的——hwirq 本该对驱动不可见。特例是 GPIO 型中断：hwirq 和 GPIO 编号有固定关系，驱动知道自己用哪个 GPIO，也就知道了 hwirq。</p>
+<p><strong><code>irq_create_mapping</code></strong>：给 domain 和 hwirq，返回动态分配的 IRQ number。调用者必须知道 hwirq。这对普通驱动是反直觉的，hwirq 本该对驱动不可见。特例是 GPIO 型中断：hwirq 和 GPIO 编号有固定关系，驱动知道自己用哪个 GPIO，也就知道了 hwirq。</p>
 <p><strong><code>irq_create_strict_mappings</code></strong>：一次给一组 hwirq 建映射，virq 从 <code>irq_base</code> 起，hwirq 从 <code>hwirq_base</code> 起，一一对齐。</p>
 <p><strong><code>irq_create_of_mapping</code></strong>：名字里的 of 是 open firmware，走 Device Tree 建映射，普通外设驱动走这条。device node 里已经写了够多的中断信息，驱动初始化时调 <code>irq_of_parse_and_map</code> 把 <code>interrupts</code> 和 <code>interrupt-parent</code> 解析掉并建好映射：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> <span class="hljs-title function_">irq_of_parse_and_map</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device_node *dev, <span class="hljs-type">int</span> index)</span>
@@ -539,12 +539,11 @@
 <p>用 DT 的普通驱动标准写法就两步：<code>irq_of_parse_and_map</code> 拿 IRQ number，<code>request_threaded_irq</code> 申请 handler。</p>
 <p><strong><code>irq_create_direct_mapping</code></strong>：给 no map 的 controller 用，把 virq 直接当 hwirq 写进硬件。素材原话「这里不再赘述」，本篇不编。</p>
 <h2 id="八mapping-db-的建立时机" tabindex="-1">八、Mapping DB 的建立时机 <a class="header-anchor" href="#八mapping-db-的建立时机"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<h2 id="八mapping-db-的建立时机-1" tabindex="-1">八、Mapping DB 的建立时机 <a class="header-anchor" href="#八mapping-db-的建立时机-1"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>整个系统的 mapping DB 是一层层垒起来的，四步：</p>
 <ol>
-<li>DTS 描述中断拓扑——哪些 controller、哪个外设挂哪个 controller、用哪个 hwirq。bootloader 把 DTB 交给内核。</li>
+<li>DTS 描述中断拓扑：哪些 controller、哪个外设挂哪个 controller、用哪个 hwirq。bootloader 把 DTB 交给内核。</li>
 <li>Device Tree 初始化，形成全系统 device node 树，包含所有和中断拓扑相关的 node。</li>
-<li>machine driver 初始化时调 <code>of_irq_init</code>，扫描所有 interrupt controller 的 node，挑匹配的 driver 去初始化。顺序有要求：先 root，再 first level、second level，最后叶子。过程中 controller driver 往系统里加 irq domain，有些顺手把映射建了。第 3 步的顺序不是洁癖——子 controller 要注册到父 controller 上，父的 domain 没就位，子的 <code>interrupt-parent</code> 就解不出来。</li>
+<li>machine driver 初始化时调 <code>of_irq_init</code>，扫描所有 interrupt controller 的 node，挑匹配的 driver 去初始化。顺序有要求：先 root，再 first level、second level，最后叶子。过程中 controller driver 往系统里加 irq domain，有些顺手把映射建了。第 3 步的顺序不是洁癖，子 controller 要注册到父 controller 上，父的 domain 没就位，子的 <code>interrupt-parent</code> 就解不出来。</li>
 <li>各外设驱动初始化时按需建映射。</li>
 </ol>
 <h2 id="九中断控制器的初始化注册-domain" tabindex="-1">九、中断控制器的初始化：注册 domain <a class="header-anchor" href="#九中断控制器的初始化注册-domain"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -725,8 +724,8 @@ gic-&gt;domain = irq_domain_add_legacy(node, gic_irqs, irq_base,
 <td>OF 核心，切分 <code>interrupts</code></td>
 </tr>
 </tbody>
-</table></div><p>对外设：<code>interrupt-parent</code> 说这根线物理上接到哪个 controller，<code>interrupts</code> 说细节——hwirq（由 <code>interrupt-parent</code> 指的那个 controller 解析）、触发类型等。对 controller：<code>interrupt-controller</code> 是空属性，有它就行；<code>#interrupt-cells</code> 说这个 controller 用几个 cell 描述一个 request line，一个 cell 就是一个 32-bit 单元，每个 cell 什么含义由 controller 自己定。非 root 的 controller 还有第三组——它自己也是挂在别的 controller 上的中断源，所以也要写 <code>interrupts</code> 和 <code>interrupt-parent</code>。</p>
-<p><code>#interrupt-cells</code> 决定 <code>of_phandle_args.args_count</code>，也就决定 <code>xlate</code> 收到几个 cell。GIC 常见是 3 个——SPI/PPI/SGI 类型、编号、触发方式。不同 controller 的 cell 数不一样，3 个只是 GIC 的口径。</p>
+</table></div><p>对外设：<code>interrupt-parent</code> 说这根线物理上接到哪个 controller，<code>interrupts</code> 说细节：hwirq（由 <code>interrupt-parent</code> 指的那个 controller 解析）、触发类型等。对 controller：<code>interrupt-controller</code> 是空属性，有它就行；<code>#interrupt-cells</code> 说这个 controller 用几个 cell 描述一个 request line，一个 cell 就是一个 32-bit 单元，每个 cell 什么含义由 controller 自己定。非 root 的 controller 还有第三组：它自己也是挂在别的 controller 上的中断源，所以也要写 <code>interrupts</code> 和 <code>interrupt-parent</code>。</p>
+<p><code>#interrupt-cells</code> 决定 <code>of_phandle_args.args_count</code>，也就决定 <code>xlate</code> 收到几个 cell。GIC 常见是 3 个：SPI/PPI/SGI 类型、编号、触发方式。不同 controller 的 cell 数不一样，3 个只是 GIC 的口径。</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">intc:</span> <span class="hljs-title class_">interrupt-controller@f1000000</span> <span class="hljs-punctuation">{</span>
     <span class="hljs-attr">compatible</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;arm,cortex-a9-gic&quot;</span><span class="hljs-punctuation">;</span>
     <span class="hljs-attr">interrupt-controller</span><span class="hljs-punctuation">;</span>
@@ -763,10 +762,10 @@ desc-&gt;action 链表 → specific handler  ← 驱动注册的那个
   在里头把「读寄存器 → irq_find_mapping → handle_irq」对子 domain 重走一遍）
 </code></pre></div></code></pre>
 <p>级联时第 4 步不能直接调该 IRQ 的 specific handler。这个 hwirq 属于父 controller，它对应的 IRQ 是子 controller 挂上来的那根线，中断到底谁产生的，得去子 controller 再问一遍。</p>
-<p>二阶级联：A 是 root，B 挂在 A 的 13 号 HW interrupt ID 上。B 初始化干两件事——作为中断控制器初始化自己（建 domain、建映射），作为 A 上的普通中断源用 <code>irq_set_chained_handler</code> 注册 13 号 IRQ 的 handler。于是第 4 步调到的是 B 的 handler，里头把 (1)~(4) 再走一遍：A 上 hwirq=13 翻成 virq=X、进 <code>gic_handle_cascade_irq</code>，在那里读 B 的寄存器得 hwirq=5，再用 B 的 domain 翻成 virq=Y，落到 Y 的 specific handler。级联线上父 controller 那根 IRQ 挂的是 chained handler，不是驱动注册的 action——这就是 <code>__irq_set_handler</code> 的 <code>is_chained</code> 参数存在的理由，第十五节还会碰到。</p>
+<p>二阶级联：A 是 root，B 挂在 A 的 13 号 HW interrupt ID 上。B 初始化干两件事：作为中断控制器初始化自己（建 domain、建映射），作为 A 上的普通中断源用 <code>irq_set_chained_handler</code> 注册 13 号 IRQ 的 handler。于是第 4 步调到的是 B 的 handler，里头把 (1)~(4) 再走一遍：A 上 hwirq=13 翻成 virq=X、进 <code>gic_handle_cascade_irq</code>，在那里读 B 的寄存器得 hwirq=5，再用 B 的 domain 翻成 virq=Y，落到 Y 的 specific handler。级联线上父 controller 那根 IRQ 挂的是 chained handler，不是驱动注册的 action，这就是 <code>__irq_set_handler</code> 的 <code>is_chained</code> 参数存在的理由，第十五节还会碰到。</p>
 <h2 id="十三gic-driver-初始化在这一链路里的位置" tabindex="-1">十三、GIC driver 初始化在这一链路里的位置 <a class="header-anchor" href="#十三gic-driver-初始化在这一链路里的位置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>GIC 在链路里同时扮演两个角色：它既当得起别人的父，也当得起别人的子。</p>
-<p><strong>root GIC</strong>：第九节拆过——<code>hwirq_base = 16</code>，砍掉 0~15 的 IPI，<code>irq_alloc_descs</code> 申请 IRQ，<code>irq_domain_add_legacy</code> 注册 domain 并一次建完映射。它的 <code>parent</code> 参数是 NULL，<code>gic_of_init</code> 不会走级联那段代码。</p>
+<p><strong>root GIC</strong>：第九节拆过：<code>hwirq_base = 16</code>，砍掉 0~15 的 IPI，<code>irq_alloc_descs</code> 申请 IRQ，<code>irq_domain_add_legacy</code> 注册 domain 并一次建完映射。它的 <code>parent</code> 参数是 NULL，<code>gic_of_init</code> 不会走级联那段代码。</p>
 <p><strong>second GIC</strong>：同一个 <code>gic_init_bases</code>，参数不同。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>hwirq_base = 32;
 gic_irqs   = 系统支持的所有中断数目 - 32;
@@ -825,7 +824,7 @@ root GIC 最后一个 IRQ 号 + 2  &lt;------------------&gt; 33 号 HW interrup
 </tbody>
 </table></div><h2 id="十四中断描述符struct-irq_desc" tabindex="-1">十四、中断描述符：struct irq_desc <a class="header-anchor" href="#十四中断描述符struct-irq_desc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>HW ID 翻译完得到 IRQ number，之后一切围绕这个 number 找描述符。每个外设 IRQ 一个 <code>struct irq_desc</code>，叫中断描述符。全系统的集合叫中断描述符 DB。发生中断后先拿 HW interrupt ID，经 irq domain 翻成 IRQ number，再取描述符，调它的 high level irq-events handler。</p>
-<p>high level handler 干两件事：一是调底层 irq chip driver 的 mask / ack 等 callback 做 interrupt flow control；二是调该描述符 action 链表里的 specific handler。第二件不一定执行，看描述符当前状态。flow control 是软硬一起完成的——软件设标志位按标志位处理，硬件那边 mask / unmask 控制器。</p>
+<p>high level handler 干两件事：一是调底层 irq chip driver 的 mask / ack 等 callback 做 interrupt flow control；二是调该描述符 action 链表里的 specific handler。第二件不一定执行，看描述符当前状态。flow control 是软硬一起完成的，软件设标志位按标志位处理，硬件那边 mask / unmask 控制器。</p>
 <p>老实现是一张静态表，irq number 当 index，描述符挨着排，<code>NR_IRQS</code> 是该平台 IRQ 最大数目，有几个 request line 就有几个描述符：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irq_desc</span> <span class="hljs-title">irq_desc</span>[<span class="hljs-title">NR_IRQS</span>] __<span class="hljs-title">cacheline_aligned_in_smp</span> =</span> {
     [<span class="hljs-number">0</span> ... NR_IRQS<span class="hljs-number">-1</span>] = {
@@ -923,7 +922,7 @@ root GIC 最后一个 IRQ 号 + 2  &lt;------------------&gt; 33 号 HW interrup
 </tr>
 </tbody>
 </table></div><p><code>istate</code> 是个宏：<code>#define istate core_internal_state__do_not_mess_with_it</code>。</p>
-<p>high level handler 按两个维度分工——中断控制器的类型、IRQ trigger type——分成四个常见实现：</p>
+<p>high level handler 按两个维度分工（中断控制器的类型、IRQ trigger type）分成四个常见实现：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>handler</th>
@@ -948,7 +947,7 @@ root GIC 最后一个 IRQ 号 + 2  &lt;------------------&gt; 33 号 HW interrup
 <td>需要 EOI 的控制器（GIC 属这一类）</td>
 </tr>
 </tbody>
-</table></div><p><code>handle_irq</code> 默认值是 <code>handle_bad_irq</code>，静态表初始化填的就是它。四个 handler 的内部流程另有专篇。描述符 DB 初始化分两条路——静态表版本逐个 entry 走一遍，radix tree 版本按 <code>arch_probe_nr_irqs</code> 预分配一批（开了 <code>CONFIG_SPARSE_IRQ</code> 也照样预分配）：</p>
+</table></div><p><code>handle_irq</code> 默认值是 <code>handle_bad_irq</code>，静态表初始化填的就是它。四个 handler 的内部流程另有专篇。描述符 DB 初始化分两条路：静态表版本逐个 entry 走一遍，radix tree 版本按 <code>arch_probe_nr_irqs</code> 预分配一批（开了 <code>CONFIG_SPARSE_IRQ</code> 也照样预分配）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 静态表版：desc_set_defaults 设默认值，handle_irq 落成 handle_bad_irq */</span>
 <span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; ARRAY_SIZE(irq_desc); i++) {
     desc[i].kstat_irqs = alloc_percpu(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>);
@@ -1090,8 +1089,8 @@ initcnt = arch_probe_nr_irqs();
 <li><strong>开关 local CPU 的中断</strong>。UP 下关了 CPU 中断就关了一切，永远不会被抢占。SMP 下没有「关全局中断」这回事，只能关当前 CPU 的。</li>
 <li><strong>控制 interrupt controller，关掉某个 IRQ number 对应的中断</strong>。准确说法是 mask / unmask 一个 IRQ。</li>
 </ol>
-<p>进入 high level handler 时，CPU 中断已经是关的——硬件进 IRQ processor mode 时就设好了。</p>
-<p>外设的 specific handler 在旧内核（2.6.35 之前）分 slow 和 fast 两类。<code>request_irq</code> 时给 fast handler 传 <code>IRQF_DISABLED</code>，保证整个处理过程关 CPU 中断——它快，关了不影响性能。磁盘这类 handler 慢，全程关中断性能会掉。于是 slow handler 从 high level handler 切进 specific handler 时，按 <code>IRQF_DISABLED</code> 决定要不要开中断：</p>
+<p>进入 high level handler 时，CPU 中断已经是关的，硬件进 IRQ processor mode 时就设好了。</p>
+<p>外设的 specific handler 在旧内核（2.6.35 之前）分 slow 和 fast 两类。<code>request_irq</code> 时给 fast handler 传 <code>IRQF_DISABLED</code>，保证整个处理过程关 CPU 中断，它快，关了不影响性能。磁盘这类 handler 慢，全程关中断性能会掉。于是 slow handler 从 high level handler 切进 specific handler 时，按 <code>IRQF_DISABLED</code> 决定要不要开中断：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">handle_IRQ_event</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> irq, <span class="hljs-keyword">struct</span> irqaction *action)</span>
 {
     ……
@@ -1101,7 +1100,7 @@ initcnt = arch_probe_nr_irqs();
 }
 </code></pre></div></code></pre>
 <p>没设 <code>IRQF_DISABLED</code>（slow handler）就打开本 CPU 中断。这份代码来自 2.6.23。</p>
-<p>到 3.14，<code>IRQF_DISABLED</code> 已经废弃。条件两头都变了：硬件上 CPU 越来越快，原来的 slow handler 也能很快跑完；软件上 bottom half 机制更完备。回头看 slow handler 这个设计——每个 handler 都该迅速执行完返回中断现场，为什么允许慢？允许任意中断打断 slow handler，嵌套会加深，对内核栈是考验。新内核里 specific handler 全程关 CPU 中断。</p>
+<p>到 3.14，<code>IRQF_DISABLED</code> 已经废弃。条件两头都变了：硬件上 CPU 越来越快，原来的 slow handler 也能很快跑完；软件上 bottom half 机制更完备。回头看 slow handler 这个设计：每个 handler 都该迅速执行完返回中断现场，为什么允许慢？允许任意中断打断 slow handler，嵌套会加深，对内核栈是考验。新内核里 specific handler 全程关 CPU 中断。</p>
 <p>上面是 CPU 中断那层。另一层是某个 IRQ 的 enable / disable，由 <code>depth</code> 管：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1149,7 +1148,7 @@ initcnt = arch_probe_nr_irqs();
 };
 </code></pre></div></code></pre>
 <p>它是描述符里「和底层硬件打交道」的那一坨，独立打包的原因是 irq chip 的 callback 都拿 <code>struct irq_data *</code> 当参数，有了它就不用把整个 <code>struct irq_desc</code> 传进去。</p>
-<p><code>node</code> 记描述符内存落在哪个 memory node。NUMA 系统里不同 node 的内存访问速度不同，某个 IRQ 固定由某个 CPU 处理时，描述符该分配在近的那个 node 上。<code>msi_desc</code> 是 MSI（Message Signaled Interrupts）相关——中断有两种形态：一种 signal 线直接连，电平或边缘触发；另一种基于消息，就是 MSI。本篇不展开。</p>
+<p><code>node</code> 记描述符内存落在哪个 memory node。NUMA 系统里不同 node 的内存访问速度不同，某个 IRQ 固定由某个 CPU 处理时，描述符该分配在近的那个 node 上。<code>msi_desc</code> 是 MSI（Message Signaled Interrupts）相关，中断有两种形态：一种 signal 线直接连，电平或边缘触发；另一种基于消息，就是 MSI。本篇不展开。</p>
 <p>三者分工：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1310,8 +1309,6 @@ desc-&gt;irq_data.chip-&gt;irq_xxx()  → 摸硬件
                     <a class="toc-item toc-lv2" href="#七为-irq-domain-创建映射" data-toc-target="七为-irq-domain-创建映射">七、为 irq domain 创建映射</a>
                     
                     <a class="toc-item toc-lv2" href="#八mapping-db-的建立时机" data-toc-target="八mapping-db-的建立时机">八、Mapping DB 的建立时机</a>
-                    
-                    <a class="toc-item toc-lv2" href="#八mapping-db-的建立时机-1" data-toc-target="八mapping-db-的建立时机-1">八、Mapping DB 的建立时机</a>
                     
                     <a class="toc-item toc-lv2" href="#九中断控制器的初始化注册-domain" data-toc-target="九中断控制器的初始化注册-domain">九、中断控制器的初始化：注册 domain</a>
                     

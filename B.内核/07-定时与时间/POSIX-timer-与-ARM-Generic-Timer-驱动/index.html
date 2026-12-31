@@ -259,7 +259,7 @@
 <td>向 <code>_sigev_un._tid</code> 指定的线程发信号</td>
 </tr>
 </tbody>
-</table></div><p><code>SIGEV_THREAD</code> 内核根本不认识。glibc 的 <code>timer_create</code> 在用户态把它翻译成专用 realtime 信号加线程池回调,进内核时 <code>sigev_notify</code> 是 <code>SIGEV_SIGNAL</code>。所以第十章之后讨论内核路径时它不再出现。</p>
+</table></div><p><code>SIGEV_THREAD</code> 内核根本不认识。glibc 的 <code>timer_create</code> 在用户态把它翻译成 <code>sigev_notify = SIGEV_SIGNAL | SIGEV_THREAD_ID</code>、<code>sigev_signo = SIGTIMER</code>,目标是 glibc 自己建的一个 helper 线程;helper 收到信号后再起一个 detached 线程去跑回调。所以第十章之后讨论内核路径时它不再出现。</p>
 <p>和老的 <code>setitimer</code> 比,POSIX timer 解决了四个硬伤:每进程只能 3 个 timer、设定即覆盖、信号不可改、mask 期间多次超期只回调一次拿不到计数。最后那条就是 overrun 的由来,第八章看内核怎么用两个字段记它。</p>
 <hr>
 <h2 id="二如何标识一个-timertimer_t-与-k_itimer" tabindex="-1">二、如何标识一个 timer：timer_t 与 k_itimer <a class="header-anchor" href="#二如何标识一个-timertimer_t-与-k_itimer"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -527,7 +527,7 @@
        .timer_del = common_timer_del, .timer_get = common_timer_get */</span>
 };
 </code></pre></div></code></pre>
-<p>十个回调分两组:前四个管「时间本身」,后五个管「timer 生命周期」,<code>nsleep</code> 管睡眠。timer 相关只要五个,syscall 层不关心底层是 hrtimer 还是 cpu_timer 还是 alarm,一律 <code>kc-&gt;timer_xxx(timr, ...)</code>。</p>
+<p>十个回调分三组:前四个管「时间本身」,<code>nsleep</code>/<code>nsleep_restart</code> 管睡眠,最后四个(<code>timer_create</code>、<code>timer_set</code>、<code>timer_del</code>、<code>timer_get</code>)管「timer 生命周期」。syscall 层不关心底层是 hrtimer 还是 cpu_timer 还是 alarm,一律 <code>kc-&gt;timer_xxx(timr, ...)</code>。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>这两层的分工一句话:**`k_clock` 是策略,`k_itimer` 是状态。** 系统调用写一次,`kc-&gt;` 一跳,五种 timer 各走各的。
 </code></pre></div></code></pre>
 <hr>
@@ -723,7 +723,7 @@ retry:
     <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p><code>copy_to_user</code> 放在 <code>unlock_timer</code> 之后,因为 copy 会睡眠(page fault 要拿 mmap 锁)。<code>clockid_to_kclock()</code> 用 <code>WARN_ON_ONCE</code> 而不是直接返回错误:走到这里说明内核自己出了 bug(<code>it_clock</code> 是内核写进去的),但用户态不该因此崩,所以还是给 <code>-EINVAL</code>。</p>
+<p><code>copy_to_user</code> 放在 <code>unlock_timer</code> 之后,因为 copy 会睡眠(page fault 要拿 mmap 锁)。这里用 <code>WARN_ON_ONCE(!kc || !kc-&gt;timer_get)</code>:走到这步还查不到 <code>k_clock</code> 说明内核自己出了 bug(<code>it_clock</code> 是内核写进去的),但用户态不该因此崩,所以还是给 <code>-EINVAL</code>。</p>
 <h3 id="2common_timer_get剩余时间怎么算" tabindex="-1">2、common_timer_get：剩余时间怎么算 <a class="header-anchor" href="#2common_timer_get剩余时间怎么算"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">common_timer_get</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> k_itimer *timr, <span class="hljs-keyword">struct</span> itimerspec *cur_setting)</span>
 {
@@ -784,26 +784,33 @@ retry:
 
 retry_delete:
     timer = lock_timer(timer_id, &amp;flags);
+    <span class="hljs-keyword">if</span> (!timer)
+        <span class="hljs-keyword">return</span> -EINVAL;
 
-    <span class="hljs-keyword">if</span> (timer-&gt;it_sigev_notify == (SIGEV_THREAD_ID | SIGEV_SIGNAL)) {
-        <span class="hljs-comment">/* 目标线程已死,借机清理 */</span>
+    <span class="hljs-keyword">if</span> (timer_delete_hook(timer) == TIMER_RETRY) {
         unlock_timer(timer, flags);
         <span class="hljs-keyword">goto</span> retry_delete;
     }
-    do_timer_delete(timer);           <span class="hljs-comment">/* kc-&gt;timer_del + 摘表 */</span>
+
+    spin_lock(&amp;current-&gt;sighand-&gt;siglock);
+    list_del(&amp;timer-&gt;<span class="hljs-built_in">list</span>);
+    spin_unlock(&amp;current-&gt;sighand-&gt;siglock);
+    timer-&gt;it_signal = <span class="hljs-literal">NULL</span>;
+
     unlock_timer(timer, flags);
+    release_posix_timer(timer, IT_ID_SET);
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>do_timer_delete()</code> 要做完五件事:</p>
+<p>一次 <code>timer_delete</code> 要做完五件事(3.10 里没有单独的 <code>do_timer_delete</code>,前两件在 syscall 里,后三件在 <code>release_posix_timer()</code> 里):</p>
 <ol>
-<li><code>kc-&gt;timer_del(timer)</code>,对 real time clock 是 <code>hrtimer_cancel()</code> 把高精度 timer 摘出红黑树(3.10 的 <code>common_timer_del</code> 就是把 <code>hrtimer_cancel</code> 包了一层)。</li>
+<li><code>kc-&gt;timer_del(timer)</code> 经 <code>timer_delete_hook()</code> 调用;对 real time clock 是 <code>common_timer_del()</code>:先把 <code>it.real.interval.tv64</code> 置 0,再 <code>hrtimer_try_to_cancel()</code> 把高精度 timer 摘出红黑树,回调正在跑就返回 <code>TIMER_RETRY</code>。</li>
 <li>从 <code>signal-&gt;posix_timers</code> 链上 <code>list_del</code>。</li>
-<li>从 <code>posix_timers_hashtable</code> 上 <code>hlist_del</code>。</li>
-<li><code>it_signal = NULL</code>,<code>it_pid</code> 或 <code>it_process</code> 用 <code>put_pid</code>/<code>put_task_struct</code> 放引用。</li>
-<li>对象不能立刻 <code>kmem_cache_free</code>。到期回调在 hrtimer 软中断里跑,此刻正拿 <code>container_of</code> 指着这具尸体。所以走 <code>call_rcu(&amp;timer-&gt;it.rcu, itimer_free)</code>,那个 <code>rcu</code> 成员复用 <code>it</code> union 的空间。进程退出时的批量清理(<code>exit_itimers</code>)同理。</li>
+<li>从 <code>posix_timers_hashtable</code> 上 <code>hlist_del_rcu</code>。</li>
+<li><code>it_signal = NULL</code>,用 <code>put_pid</code> 放 <code>it_pid</code> 的引用,<code>sigqueue_free</code> 放回预分配的 <code>sigq</code>。</li>
+<li>对象不能立刻 <code>kmem_cache_free</code>。到期回调在 hrtimer 软中断里跑,此刻正拿 <code>container_of</code> 指着这具尸体。所以走 <code>call_rcu(&amp;timer-&gt;it.rcu, k_itimer_rcu_free)</code>,那个 <code>rcu</code> 成员复用 <code>it</code> union 的空间。进程退出时的批量清理(<code>exit_itimers</code> → <code>itimer_delete</code>)同理。</li>
 </ol>
-<p><code>SIGEV_THREAD_ID | SIGEV_SIGNAL</code> 那个分支值得说:目标线程已经 exit 时,<code>sighand</code>/<code>signal</code> 这套结构在解体,继续往下走会踩空。内核的做法是放锁重来,重来时 <code>lock_timer</code> 会查到一个已被标脏的 timer 并顺手回收。这是 3.10 的形态,4.x 之后这块有调整,未验证。</p>
+<p><code>TIMER_RETRY</code> 那个分支值得说:<code>hrtimer_try_to_cancel()</code> 撞上正在执行的回调会返回负值,<code>common_timer_del()</code> 把它翻成 <code>TIMER_RETRY</code>,syscall 放锁再 <code>goto retry_delete</code>,直到取消成功。拆链靠的是 <code>timer-&gt;it_signal = NULL</code>:并发的 <code>lock_timer()</code> 拿到锁后会核对 <code>it_signal == current-&gt;signal</code>,对不上就放锁返回 NULL。</p>
 <hr>
 <h2 id="九timer-的回调到期之后发生什么" tabindex="-1">九、timer 的回调：到期之后发生什么 <a class="header-anchor" href="#九timer-的回调到期之后发生什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1posix_timer_fn" tabindex="-1">1、posix_timer_fn <a class="header-anchor" href="#1posix_timer_fn"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1046,10 +1053,10 @@ retry_delete:
     <span class="hljs-type">ktime_t</span>                     _softexpires;
     <span class="hljs-keyword">enum</span> <span class="hljs-title function_">hrtimer_restart</span>      <span class="hljs-params">(*function)</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> hrtimer *)</span>;
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hrtimer_clock_base</span>   *<span class="hljs-title">base</span>;</span>
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span>               state;
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>               state;       <span class="hljs-comment">/* 3.10 是 unsigned long */</span>
 };
 </code></pre></div></code></pre>
-<p>三个字段撑起全部语义。<code>node</code> 是红黑树里的位置,键是 <code>node.expires</code>(硬到期时间)。<code>_softexpires</code> 是<strong>软</strong>到期时间,二者可以不等:<code>expires &gt; _softexpires</code> 时,timer 在 <code>_softexpires</code> 之后、<code>expires</code> 之前的任意时刻被触发都不算错,这是给合并唤醒留的窗口,<code>hrtimer_start_range_ns()</code> 才有这个参数,<code>hrtimer_start()</code> 传 0 表示两者相等。<code>state</code> 低几位是状态位(<code>HRTIMER_STATE_INACTIVE</code> / <code>ENQUEUED</code> / <code>CALLBACK</code> / <code>MIGRATING</code> / <code>PINNED</code>),高位是 base 索引,<code>hrtimer_active()</code> 一行就能判完。</p>
+<p>三个字段撑起全部语义。<code>node</code> 是红黑树里的位置,键是 <code>node.expires</code>(硬到期时间)。<code>_softexpires</code> 是<strong>软</strong>到期时间,二者可以不等:<code>expires &gt; _softexpires</code> 时,timer 在 <code>_softexpires</code> 之后、<code>expires</code> 之前的任意时刻被触发都不算错,这是给合并唤醒留的窗口,<code>hrtimer_start_range_ns()</code> 才有这个参数,<code>hrtimer_start()</code> 传 0 表示两者相等。<code>state</code> 是状态位(3.10 里是 <code>HRTIMER_STATE_INACTIVE</code> 0x00、<code>ENQUEUED</code> 0x01、<code>CALLBACK</code> 0x02、<code>MIGRATE</code> 0x04,没有 PINNED,也没有高位存 base 索引),<code>hrtimer_active()</code> 就是一句 <code>state != HRTIMER_STATE_INACTIVE</code>。</p>
 <p>POSIX timer 用的 hrtimer 通过 <code>hrtimer_init(&amp;timr-&gt;it.real.timer, timr-&gt;it_clock, mode)</code> 初始化,位置在 <code>k_itimer.it.real.timer</code>。<strong>它不是独立分配的对象,是 <code>k_itimer</code> 的成员</strong>,所以 <code>timer_delete</code> 不能随手 <code>free</code>,第八章那条 RCU 路径就是为此。</p>
 <h3 id="2从设个时间到硬件知道" tabindex="-1">2、从「设个时间」到「硬件知道」 <a class="header-anchor" href="#2从设个时间到硬件知道"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>hrtimer_start_range_ns(timer, tim, delta_ns, mode)
@@ -1111,34 +1118,35 @@ retry_delete:
 <hr>
 <h2 id="十二hrtimer-的组织per-cpu-红黑树补写" tabindex="-1">十二、hrtimer 的组织：per-CPU 红黑树（补写） <a class="header-anchor" href="#十二hrtimer-的组织per-cpu-红黑树补写"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1两级结构" tabindex="-1">1、两级结构 <a class="header-anchor" href="#1两级结构"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.x / 4.x 通用形状,clock_base 数目在 4.8 前后有变动 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.10 形态(4 个 clock base);4.x 之后字段有增删 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hrtimer_clock_base</span> {</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hrtimer_cpu_base</span>  *<span class="hljs-title">cpu_base</span>;</span>
     <span class="hljs-type">int</span>                       index;       <span class="hljs-comment">/* HRTIMER_BASE_* */</span>
     <span class="hljs-type">clockid_t</span>                 clockid;
-    <span class="hljs-type">seqcount_t</span>                seq;
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timerqueue_head</span>    <span class="hljs-title">active</span>;</span>      <span class="hljs-comment">/* 红黑树根 + 最左缓存 */</span>
+    <span class="hljs-type">ktime_t</span>                   resolution;
     <span class="hljs-type">ktime_t</span>                   (*get_time)(<span class="hljs-type">void</span>);
+    <span class="hljs-type">ktime_t</span>                   softirq_time;
     <span class="hljs-type">ktime_t</span>                   offset;
 };
 
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hrtimer_cpu_base</span> {</span>
     <span class="hljs-type">raw_spinlock_t</span>            lock;
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              cpu;
     <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              active_bases;  <span class="hljs-comment">/* 哪些 base 非空,位图 */</span>
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              clock_was_set_seq;
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              hres_active : <span class="hljs-number">1</span>;
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              in_hrtirq : <span class="hljs-number">1</span>;
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              hang_detected : <span class="hljs-number">1</span>;
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              clock_was_set;
+<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_HIGH_RES_TIMERS</span>
     <span class="hljs-type">ktime_t</span>                   expires_next;
-    <span class="hljs-type">int</span>                       nr_events;
-    <span class="hljs-type">int</span>                       nr_retries;
-    <span class="hljs-type">int</span>                       nr_hangs;
-    <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>              max_hang_time;
+    <span class="hljs-type">int</span>                       hres_active;
+    <span class="hljs-type">int</span>                       hang_detected;
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>             nr_events;
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>             nr_retries;
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>             nr_hangs;
+    <span class="hljs-type">ktime_t</span>                   max_hang_time;
+<span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hrtimer_clock_base</span> <span class="hljs-title">clock_base</span>[<span class="hljs-title">HRTIMER_MAX_CLOCK_BASES</span>];</span>
 };
 
-<span class="hljs-type">static</span> <span class="hljs-title function_">DEFINE_PER_CPU</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> hrtimer_cpu_base, hrtimer_bases)</span>;
+DEFINE_PER_CPU(<span class="hljs-keyword">struct</span> hrtimer_cpu_base, hrtimer_bases);
 </code></pre></div></code></pre>
 <p>一个 CPU 一个 <code>hrtimer_cpu_base</code>,里面再按 base 类型分几棵树。每个 base 一棵红黑树,<code>active</code> 是 <code>timerqueue_head</code>,除了树根还缓存最左节点——取「最早到期」是 O(1),插删是 O(log n)。</p>
 <h3 id="2为什么必须有-active_bases" tabindex="-1">2、为什么必须有 <code>active_bases</code> <a class="header-anchor" href="#2为什么必须有-active_bases"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1151,7 +1159,7 @@ retry_delete:
 </code></pre></div></code></pre>
 <p>空树占的空间是零,跳过的成本是一条 <code>and</code> 加一条分支。系统里绝大多数 hrtimer 挂在 <code>MONOTONIC</code>,<code>TAI</code> 常年为空,位图让这个不对等变得免费。</p>
 <h3 id="3offset-的用处" tabindex="-1">3、<code>offset</code> 的用处 <a class="header-anchor" href="#3offset-的用处"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>REALTIME</code> 和 <code>TAI</code> 这两个 base 的 <code>offset</code> 不是零,指向 <code>MONOTONIC</code>。理由:<code>settimeofday</code> 一改墙上时间,如果直接把 <code>REALTIME</code> 树上所有 key 重算一遍,代价是 O(n) 且要持锁很久。改成在 base 上记一个偏移量,所有 key 一个动作就整体位移。时间被调整那一下还要 <code>hrtimer_clock_was_set()</code> 把 <code>expires_next</code> 全置失效,让每颗 CPU 重新编程——否则硬件比较值还停在旧时间轴上。</p>
+<p><code>REALTIME</code> 和 <code>TAI</code> 这两个 base 的 <code>offset</code> 不是零,指向 <code>MONOTONIC</code>。理由:<code>settimeofday</code> 一改墙上时间,如果直接把 <code>REALTIME</code> 树上所有 key 重算一遍,代价是 O(n) 且要持锁很久。改成在 base 上记一个偏移量,所有 key 一个动作就整体位移。时间被调整那一下还要走 <code>clock_was_set()</code>:它 <code>on_each_cpu(retrigger_next_event, ...)</code>,每颗核重算 <code>base-&gt;offset</code>,再 <code>hrtimer_force_reprogram()</code> 强制重新编程——否则硬件比较值还停在旧时间轴上。</p>
 <h3 id="4timerqueue_node-与红黑树--最左缓存" tabindex="-1">4、<code>timerqueue_node</code> 与「红黑树 + 最左缓存」 <a class="header-anchor" href="#4timerqueue_node-与红黑树--最左缓存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>hrtimer</code> 的 <code>node</code> 类型是 <code>struct timerqueue_node { struct rb_node node; ktime_t expires; }</code>,红黑树用 <code>expires</code> 当键。<code>timerqueue_head</code> 除了 <code>rb_root</code> 还带 <code>rb_leftmost</code>。<code>timerqueue_add()</code> 维护 <code>rb_leftmost</code> 的时机只有一种:新节点的键比当前最左还小。</p>
 <p>这套实现在内核里出现三次:CFS 调度器的 <code>tasks_timeline</code>、高精度定时器、timerqueue。同一个模式反复出现,是因为它匹配的正是「有序 + 频繁插删 + 频繁取最小」这个负载。</p>
@@ -1238,10 +1246,10 @@ raw_spin_lock_irq(&amp;base-&gt;cpu_base-&gt;lock);
     HRTIMER_RESTART,     <span class="hljs-comment">/* 重新入队,用当前 node.expires */</span>
 };
 </code></pre></div></code></pre>
-<p><code>__run_hrtimer()</code> 拿到返回值后:<code>NORESTART</code> 什么都不做,<code>state</code> 清回 <code>INACTIVE</code>;<code>RESTART</code> 要检查 <code>timer-&gt;state &amp; HRTIMER_STATE_ENQUEUED</code> 并确认 <code>expires</code> 已被推进——如果回调里没调过 <code>hrtimer_forward()</code>,<code>expires</code> 还停在刚才那个过期点,直接重新入队会和当前时间一起再次过期,形成死循环。所以那个检查是硬性的,不通过就报错且不重新入队。</p>
+<p><code>__run_hrtimer()</code> 拿到返回值后:<code>NORESTART</code> 什么都不做,最后把 <code>state</code> 里的 <code>CALLBACK</code> 位清掉;<code>RESTART</code> 走 <code>enqueue_hrtimer(timer, base)</code> 重新入树,入之前只有一条 <code>BUG_ON(timer-&gt;state != HRTIMER_STATE_CALLBACK)</code>——查的是状态位没被回调改坏,不检查 <code>expires</code> 是否推进。所以回调自己得先 <code>hrtimer_forward()</code> 把到期点推到 now 之后,否则会立刻再到期,3.10 在这里没有兜底。</p>
 <p>POSIX timer 的 <code>posix_timer_fn</code> 默认返回 <code>HRTIMER_NORESTART</code>,第九章已解释周期由 <code>dequeue_signal</code> 那条路推。正因如此,POSIX timer 永远不踩这个坑——它压根不在这条路上重入队。</p>
 <h3 id="5取消与重编" tabindex="-1">5、取消与重编 <a class="header-anchor" href="#5取消与重编"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>hrtimer_cancel()</code> 的语义是「保证回调已经跑完」:先 <code>hrtimer_try_to_cancel()</code>,失败(说明 <code>CALLBACK</code> 位置位、回调正在别的 CPU 或本 CPU 的软中断里跑)就 <code>wait_for_hrtimer()</code> 等。<code>hrtimer_try_to_cancel()</code> 反过来只试一次。第六章 <code>common_timer_set</code> 用的是后者,所以才有 <code>TIMER_RETRY</code> 这条重试路径——<code>timer_settime</code> 不睡眠等回调,而是让 syscall 层重来。取消之后如果摘掉的是树上最左节点,必须 <code>hrtimer_reprogram()</code> 重新编程硬件,否则硬件还会在那个已经不存在的到期点上来一次中断。</p>
+<p><code>hrtimer_cancel()</code> 的语义是「保证回调已经跑完」:循环调 <code>hrtimer_try_to_cancel()</code>,返回负值(说明 <code>CALLBACK</code> 位置位、回调正在执行)就 <code>cpu_relax()</code> 自旋重试。<code>hrtimer_try_to_cancel()</code> 反过来只试一次。第六章 <code>common_timer_set</code> 用的是后者,所以才有 <code>TIMER_RETRY</code> 这条重试路径——<code>timer_settime</code> 不睡眠等回调,而是让 syscall 层重来。取消时如果摘掉的是树上最左节点,<code>__remove_hrtimer()</code> 里会调 <code>hrtimer_force_reprogram()</code> 重新编程硬件,否则硬件还会在那个已经不存在的到期点上来一次中断。</p>
 <hr>
 <h2 id="十四为什么-posix-timer-最终落在-hrtimer-上" tabindex="-1">十四、为什么 POSIX timer 最终落在 hrtimer 上 <a class="header-anchor" href="#十四为什么-posix-timer-最终落在-hrtimer-上"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把前面十三章拼起来,答案由三个约束推出来。</p>
@@ -1367,7 +1375,7 @@ posix_timer_fn → send_sigqueue → 挂 pending + TIF_SIGPENDING
 </table></div><p>几点必须说清。</p>
 <p><strong><code>CNTPCT</code> 与 <code>CNTVCT</code> 的关系。</strong> 没有 security extension 和 virtualization extension 的系统上,二者就是同一个值。有虚拟化时,hypervisor 通过 <code>CNTVOFF</code> 给 virtual counter 加偏移,让 guest 看到的时间轴从它自己的起点算起。驱动里读 counter 的默认选择是 virtual(<code>arch_counter_get_cntvct()</code>),因为 host 和 guest 都能读它。</p>
 <p><strong><code>CNTP_CVAL</code> 是绝对比较值,不是倒计时。</strong> 语义是「counter 追平这个值就触发」,写进去的必须比当前 counter 大。<code>CNTP_TVAL</code> 才是相对量:写 1000 表示「1000 个 tick 之后触发」,硬件内部换算成 <code>CVAL = CNTPCT + 1000</code>。用 <code>TVAL</code> 的好处是不用先读 counter 再加,省一次寄存器访问,而且不会因为读 counter 和写 CVAL 之间的延迟引入误差。</p>
-<p><strong><code>CNTPCT</code> 是 64 位且单调递增,但不是「永不上翻」。</strong> 驱动注册 clocksource 时给的是 <code>CLOCKSOURCE_MASK(56)</code>,按 56 位算。为什么不是 64:56 位 @ 24MHz 约 87 年,已超过「系统不重启」的实操寿命;而且取 56 位让 mult/shift 的计算落在 <code>u32 * u32</code> 的安全范围内,不必走 128 位中间结果。<code>sched_clock_register(arch_timer_read_counter, 56, arch_timer_rate)</code> 里的 56 是同一个数。</p>
+<p><strong><code>CNTPCT</code> 是 64 位且单调递增,但不是「永不上翻」。</strong> 驱动注册 clocksource 时给的是 <code>CLOCKSOURCE_MASK(56)</code>,按 56 位算。为什么不是 64:56 位 @ 24MHz 约 87 年,已超过「系统不重启」的实操寿命;而且取 56 位让 cycle 到 ns 的 mult/shift 换算在 64 位整数里有余量,不用处理 64 位回绕。<code>sched_clock_register(arch_timer_read_counter, 56, arch_timer_rate)</code> 里的 56 是同一个数。</p>
 <p><strong>控制寄存器三位。</strong> <code>ENABLE</code>(该 timer 是否工作)、<code>IMASK</code>(输出信号是否被屏蔽)、<code>ISTATUS</code>(当前是否已到期,只读)。<code>set_next_event</code> 完成后要把 <code>ENABLE</code> 置 1、<code>IMASK</code> 清 0,否则比较值追平了也没有中断。</p>
 <p><strong>中断号是 PPI。</strong> 每个 CPU 的 timer 中断只送达自己那颗核,所以是 PPI 而不是 SPI。Cortex A15 的 PPI 编号在 DT 里是 13/14/11/10 四个(见第十八章的 RK3288 节点),分别对应 secure physical / non-secure physical / virtual / hyp physical timer。</p>
 <hr>
@@ -1554,39 +1562,57 @@ CLOCKSOURCE_OF_DECLARE(armv7_arch_timer_mem, <span class="hljs-string">&quot;arm
 <p>(b)往控制台打 banner。(c)注册 clocksource / timecounter / sched_clock,第十九章细说。(d)注册 delay timer(忙等待那个),给 <code>udelay</code> 用。</p>
 <h3 id="7set_next_event真写寄存器的地方" tabindex="-1">7、set_next_event：真写寄存器的地方 <a class="header-anchor" href="#7set_next_event真写寄存器的地方"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>__arch_timer_setup()</code> 给 <code>clock_event_device</code> 填的回调里,和硬件强相关的是这几个:</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.14 语义,函数名以原文为准 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.14 原文 */</span>
+<span class="hljs-type">static</span> __always_inline <span class="hljs-type">void</span> <span class="hljs-title function_">set_next_event</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">int</span> access, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> evt,
+                                           <span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
+{
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> ctrl;
+
+    ctrl = arch_timer_reg_read(access, ARCH_TIMER_REG_CTRL, clk);
+    ctrl |= ARCH_TIMER_CTRL_ENABLE;
+    ctrl &amp;= ~ARCH_TIMER_CTRL_IT_MASK;
+    arch_timer_reg_write(access, ARCH_TIMER_REG_TVAL, evt, clk);
+    arch_timer_reg_write(access, ARCH_TIMER_REG_CTRL, ctrl, clk);
+}
+
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">arch_timer_set_next_event_phys</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> evt,
                                           <span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
 {
-    arch_timer_reg_write_cp15(ARCH_TIMER_PHYS_ACCESS, ARCH_TIMER_REG_TVAL, evt);
+    set_next_event(ARCH_TIMER_PHYS_ACCESS, evt, clk);
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">arch_timer_set_next_event_virt</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> evt,
                                           <span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
 {
-    arch_timer_reg_write_cp15(ARCH_TIMER_VIRT_ACCESS, ARCH_TIMER_REG_TVAL, evt);
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-
-<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">arch_timer_stop</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
-{
-    pr_debug(<span class="hljs-string">&quot;arch_timer_teardown disable IRQ%d cpu #%d\n&quot;</span>, clk-&gt;irq, smp_processor_id());
-    arch_timer_set_ctl(clk, ARCH_TIMER_REG_CTRL, <span class="hljs-number">0</span>);   <span class="hljs-comment">/* ENABLE=0, IMASK=1 */</span>
-}
-
-<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">arch_timer_set_oneshot</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
-{
-    arch_timer_set_ctl(clk, ARCH_TIMER_REG_CTRL, ARCH_TIMER_CTRL_IT_MASK);
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-
-<span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">arch_timer_shutdown</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
-{
-    arch_timer_stop(clk);
+    set_next_event(ARCH_TIMER_VIRT_ACCESS, evt, clk);
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
+<p><code>set_mode</code> 回调（3.14 没有 <code>arch_timer_set_oneshot</code>/<code>arch_timer_shutdown</code> 这类 <code>set_state_*</code> 接口，它们是后来内核才有的）：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> __always_inline <span class="hljs-type">void</span> <span class="hljs-title function_">timer_set_mode</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">int</span> access, <span class="hljs-type">int</span> mode,
+                                           <span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
+{
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> ctrl;
+    <span class="hljs-keyword">switch</span> (mode) {
+    <span class="hljs-keyword">case</span> CLOCK_EVT_MODE_UNUSED:
+    <span class="hljs-keyword">case</span> CLOCK_EVT_MODE_SHUTDOWN:
+        ctrl = arch_timer_reg_read(access, ARCH_TIMER_REG_CTRL, clk);
+        ctrl &amp;= ~ARCH_TIMER_CTRL_ENABLE;
+        arch_timer_reg_write(access, ARCH_TIMER_REG_CTRL, ctrl, clk);
+        <span class="hljs-keyword">break</span>;
+    <span class="hljs-keyword">default</span>:
+        <span class="hljs-keyword">break</span>;
+    }
+}
+
+<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">arch_timer_set_mode_virt</span><span class="hljs-params">(<span class="hljs-keyword">enum</span> clock_event_mode mode,
+                                     <span class="hljs-keyword">struct</span> clock_event_device *clk)</span>
+{
+    timer_set_mode(ARCH_TIMER_VIRT_ACCESS, mode, clk);
+}
+</code></pre></div></code></pre>
+<p><code>set_next_event</code> 里读 CTRL、置 ENABLE、清 IMASK，再写 TVAL 回 CTRL，三步一个都不能少；停用时 <code>set_mode</code> 只清 ENABLE，IMASK 位保持原样。</p>
 <p>版本差异:3.14 的 <code>set_next_event</code> 写的是 <strong><code>TVAL</code>(相对值)</strong>,参数 <code>evt</code> 是「还有多少个 counter tick」。较新的内核改成写 <code>CVAL</code>,由驱动自己做 <code>now = arch_timer_read_counter(); CVAL = now + evt</code>,把「读 counter + 加 + 写」放在一次,精度和一致性更好。哪个版本切换的,未验证。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 语义示意 */</span>
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">arch_timer_reg_write_cp15</span><span class="hljs-params">(<span class="hljs-type">int</span> access, <span class="hljs-keyword">enum</span> arch_timer_reg reg, u32 val)</span>
@@ -1767,38 +1793,59 @@ CLOCKSOURCE_OF_DECLARE(armv7_arch_timer_mem, <span class="hljs-string">&quot;arm
 }
 </code></pre></div></code></pre>
 <p><code>__arch_timer_setup()</code> 里给 <code>clk</code> 填的关键字段:</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 语义示意 */</span>
-clk-&gt;name           = <span class="hljs-string">&quot;arch_timer&quot;</span>;
-clk-&gt;rating         = <span class="hljs-number">400</span>;
-clk-&gt;cpumask        = cpumask_of(smp_processor_id());  <span class="hljs-comment">/* per-CPU */</span>
-clk-&gt;irq            = ppi;
-clk-&gt;set_next_event = arch_timer_set_next_event_virt 或 _phys;
-clk-&gt;set_state_shutdown / set_state_periodic / set_state_oneshot = ...;
-clk-&gt;features       = CLOCK_EVT_FEAT_ONESHOT;          <span class="hljs-comment">/* 3.14 形态 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.14 __arch_timer_setup() 里 CP15 分支的关键字段 */</span>
+clk-&gt;features = CLOCK_EVT_FEAT_ONESHOT;
+clk-&gt;features |= CLOCK_EVT_FEAT_C3STOP;
+clk-&gt;name     = <span class="hljs-string">&quot;arch_sys_timer&quot;</span>;
+clk-&gt;rating   = <span class="hljs-number">450</span>;
+clk-&gt;cpumask  = cpumask_of(smp_processor_id());  <span class="hljs-comment">/* per-CPU */</span>
+<span class="hljs-keyword">if</span> (arch_timer_use_virtual) {
+    clk-&gt;irq = arch_timer_ppi[VIRT_PPI];
+    clk-&gt;set_mode = arch_timer_set_mode_virt;
+    clk-&gt;set_next_event = arch_timer_set_next_event_virt;
+} <span class="hljs-keyword">else</span> {
+    clk-&gt;irq = arch_timer_ppi[PHYS_SECURE_PPI];
+    clk-&gt;set_mode = arch_timer_set_mode_phys;
+    clk-&gt;set_next_event = arch_timer_set_next_event_phys;
+}
+clk-&gt;set_mode(CLOCK_EVT_MODE_SHUTDOWN, clk);
 clockevents_config_and_register(clk, arch_timer_rate, <span class="hljs-number">0xf</span>, <span class="hljs-number">0x7fffffff</span>);
 </code></pre></div></code></pre>
-<p>四个字段决定它能干什么:<code>cpumask</code> 只含自己那颗核,tick 层会把它当 local tick device 的候选(第(十二)篇);<code>features</code> 带 <code>CLOCK_EVT_FEAT_ONESHOT</code>,具备进高精度模式的前提,第十三章那个 <code>hrtimer_interrupt</code> 才会被装上;<code>set_next_event</code> 的参数是「多少个 counter tick 之后」,和第十六章 <code>TVAL</code> 语义一致;<code>clockevents_config_and_register</code> 的 <code>0xf</code> 是 min delta,<code>0x7fffffff</code> 是 max delta。</p>
+<p>CP15 这份的 <code>name</code> 是 <code>arch_sys_timer</code>、<code>rating</code> 450、还带 <code>CLOCK_EVT_FEAT_C3STOP</code>;MMIO 那份才是 <code>arch_mem_timer</code>、rating 400。四个字段决定它能干什么:<code>cpumask</code> 只含自己那颗核,tick 层会把它当 local tick device 的候选(第(十二)篇);<code>features</code> 带 <code>CLOCK_EVT_FEAT_ONESHOT</code>,具备进高精度模式的前提,第十三章那个 <code>hrtimer_interrupt</code> 才会被装上;<code>set_next_event</code> 的参数是「多少个 counter tick 之后」,和第十六章 <code>TVAL</code> 语义一致;<code>clockevents_config_and_register</code> 的 <code>0xf</code> 是 min delta,<code>0x7fffffff</code> 是 max delta。</p>
 <p><strong>每核注册一次。</strong> BSP 在 <code>arch_timer_register()</code> 里直接调 <code>arch_timer_setup()</code>,其余核在 CPU up 的 notifier 里调。这就是第二十二章那条链路里「每颗核都有自己的 clockevent」的来源。注册之后,tick 层的 <code>tick_check_new_device()</code> 检查它是否比当前的更好(one shot 优先、rating 高优先),决定是否换掉。</p>
 <hr>
 <h2 id="二十arm-timer-的中断处理" tabindex="-1">二十、ARM timer 的中断处理 <a class="header-anchor" href="#二十arm-timer-的中断处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<h3 id="1handler-只有三步" tabindex="-1">1、handler 只有三步 <a class="header-anchor" href="#1handler-只有三步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="1handler查状态屏蔽转发" tabindex="-1">1、handler：查状态、屏蔽、转发 <a class="header-anchor" href="#1handler查状态屏蔽转发"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">arch_timer_handler_virt</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
 {
-    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clock_event_device</span> *<span class="hljs-title">evt</span> =</span> this_cpu_ptr(arch_timer_evt);
+    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clock_event_device</span> *<span class="hljs-title">evt</span> =</span> dev_id;
 
-    evt-&gt;event_handler(evt);
-    <span class="hljs-keyword">return</span> IRQ_HANDLED;
+    <span class="hljs-keyword">return</span> timer_handler(ARCH_TIMER_VIRT_ACCESS, evt);
 }
 
 <span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">arch_timer_handler_phys</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
 {
-    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clock_event_device</span> *<span class="hljs-title">evt</span> =</span> this_cpu_ptr(arch_timer_evt);
+    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">clock_event_device</span> *<span class="hljs-title">evt</span> =</span> dev_id;
 
-    evt-&gt;event_handler(evt);
-    <span class="hljs-keyword">return</span> IRQ_HANDLED;
+    <span class="hljs-keyword">return</span> timer_handler(ARCH_TIMER_PHYS_ACCESS, evt);
+}
+
+<span class="hljs-type">static</span> __always_inline <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">timer_handler</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">int</span> access,
+                                                <span class="hljs-keyword">struct</span> clock_event_device *evt)</span>
+{
+    <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> ctrl;
+
+    ctrl = arch_timer_reg_read(access, ARCH_TIMER_REG_CTRL, evt);
+    <span class="hljs-keyword">if</span> (ctrl &amp; ARCH_TIMER_CTRL_IT_STAT) {
+        ctrl |= ARCH_TIMER_CTRL_IT_MASK;
+        arch_timer_reg_write(access, ARCH_TIMER_REG_CTRL, ctrl, evt);
+        evt-&gt;event_handler(evt);
+        <span class="hljs-keyword">return</span> IRQ_HANDLED;
+    }
+    <span class="hljs-keyword">return</span> IRQ_NONE;
 }
 </code></pre></div></code></pre>
-<p><code>this_cpu_ptr(arch_timer_evt)</code> 不是随便取的:PPI 只送到本核,handler 当然要拿本核 context。这也解释了第十九章为什么用 <code>alloc_percpu</code>。</p>
+<p><code>dev_id</code> 就是 <code>request_percpu_irq()</code> 注册时传的 per-CPU 指针,由 per-CPU IRQ 分发代码取本核的那份。PPI 只送到本核,handler 拿到的自然是本核 context,这也解释了第十九章为什么用 <code>alloc_percpu</code>。handler 本身只做三件事:读 CTRL 看 <code>ISTATUS</code>、置 <code>IT_MASK</code> 屏蔽输出、调 <code>event_handler</code>。</p>
 <p><code>event_handler</code> 是谁,取决于当前 tick device 的模式:</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1843,9 +1890,7 @@ clockevents_config_and_register(clk, arch_timer_rate, <span class="hljs-number">
 </code></pre></div></code></pre>
 <p><code>CLOCK_EVT_MODE_ONESHOT</code> 下每次中断都得重编,<code>hrtimer_interrupt</code> 里的 <code>tick_program_event(expires_next, 0)</code> 同理。<strong>漏一次 reprogram,系统就再也不会 tick</strong>——所以第十三章那个「重试三轮」的循环是保命的,不是可选的优化。</p>
 <h3 id="3arch_timer_stop-与-imask" tabindex="-1">3、arch_timer_stop 与 IMASK <a class="header-anchor" href="#3arch_timer_stop-与-imask"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>arch_timer_set_ctl(clk, ARCH_TIMER_REG_CTRL, <span class="hljs-number">0</span>);
-</code></pre></div></code></pre>
-<p>写 0 意味着 <code>ENABLE=0</code>、<code>IMASK=1</code>。两个都关,是因为不同的硬件实现上只关一个会留下边界情况(比如比较值已经追平、pending 的输出信号还挂在那儿)。<code>arch_timer_set_oneshot()</code> 里写 <code>ARCH_TIMER_CTRL_IT_MASK</code> 而不清 <code>ENABLE</code>,是「先屏蔽输出、等 <code>set_next_event</code> 写好再放开」的两段式——否则写 <code>TVAL</code>/<code>CVAL</code> 那一瞬,旧比较值早已过期会立刻误触发。</p>
+<p>3.14 的停用路径是 <code>clk-&gt;set_mode(CLOCK_EVT_MODE_UNUSED/SHUTDOWN, clk)</code> → <code>timer_set_mode()</code>:读回 CTRL,只清 <code>ENABLE</code> 位,<code>IMASK</code> 保持原样。屏蔽输出靠 <code>set_next_event()</code> 开头那几步:先读 CTRL、置 <code>ENABLE</code>、清 <code>IMASK</code>,再写 <code>TVAL</code>,最后写回 CTRL。顺序反过来(先写 TVAL 后清 IMASK),那一瞬旧比较值早已过期会立刻误触发。<code>arch_timer_set_oneshot</code>/<code>arch_timer_shutdown</code> 是后来内核 <code>set_state_*</code> 接口的形态,3.14 里没有。</p>
 <h3 id="4中断到-handler-之间" tabindex="-1">4、中断到 handler 之间 <a class="header-anchor" href="#4中断到-handler-之间"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>从 GIC 拉高 PPI 到 <code>arch_timer_handler_virt</code> 被调用,中间是通用 ARM 中断入口:异常向量 → 保存现场 → <code>gic_handle_irq()</code> → <code>handle_domain_irq()</code> → per-CPU IRQ 描述符 → <code>generic_handle_irq()</code>。这一段属于中断子系统,不展开。只留一句实用的:<code>arch_timer_register()</code> 用 <code>request_percpu_irq</code>,<code>enable</code> 要在每颗核上分别做(<code>enable_percpu_irq</code>)。少 enable 一颗核,那颗核就永远不会 tick,表现为「某个 CPU 上时间不动、nohz 统计怪异」,查起来很费时间。</p>
 <hr>
@@ -2260,7 +2305,7 @@ irq 返回 → 检查 TIF_SIGPENDING
                     
                     <a class="toc-item toc-lv2" href="#二十arm-timer-的中断处理" data-toc-target="二十arm-timer-的中断处理">二十、ARM timer 的中断处理</a>
                     
-                    <a class="toc-item toc-lv3" href="#1handler-只有三步" data-toc-target="1handler-只有三步">1、handler 只有三步</a>
+                    <a class="toc-item toc-lv3" href="#1handler查状态屏蔽转发" data-toc-target="1handler查状态屏蔽转发">1、handler：查状态、屏蔽、转发</a>
                     
                     <a class="toc-item toc-lv3" href="#2中断之后必须重新编程" data-toc-target="2中断之后必须重新编程">2、中断之后必须重新编程</a>
                     

@@ -686,7 +686,7 @@ speaker-test -D hw:0,0 -c 2 -t pink -l 0
 paplay --device=alsa_output.pci-0000_00_1f.3.analog-stereo test.wav
 paplay --raw --rate=48000 --format=s16le --channels=2 stream.pcm
 </code></pre></div></code></pre>
-<p>sink 名格式是 <code>alsa_output.&lt;总线路径&gt;.&lt;profile&gt;</code>，<code>analog-stereo</code> 是模拟立体声，<code>hdmi-stereo</code> 是 HDMI，<code>iec958-stereo</code> 是光纤。格式支持比 <code>aplay</code> 宽：WAV、FLAC、Ogg Vorbis、MP3 都行，解码交给 libsndfile 和 gstreamer 插件，省掉一次转码。</p>
+<p>sink 名格式是 <code>alsa_output.&lt;总线路径&gt;.&lt;profile&gt;</code>，<code>analog-stereo</code> 是模拟立体声，<code>hdmi-stereo</code> 是 HDMI，<code>iec958-stereo</code> 是光纤。格式支持比 <code>aplay</code> 宽：WAV 之外 FLAC、Ogg Vorbis 也能直接放，解码全靠 libsndfile——FLAC、Vorbis 要它带对应编码库，MP3 要 libsndfile 1.1 以上，旧发行版的 paplay 可能吃不动 MP3。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>参数</th>
@@ -761,7 +761,7 @@ GST_AUDIO_SINK=alsasink gst-play-1.0 wind.mp3
 GST_AUDIO_SINK=pulsesink gst-play-1.0 wind.mp3
 </code></pre></div></code></pre>
 <p>它走 GStreamer 的 autoaudiosink，会自动挑一个可用 sink，PulseAudio 或 ALSA 直连都有。要固定出口就设 <code>GST_AUDIO_SINK</code>。</p>
-<p>自己写程序时，Qt 这条路最短：<code>.pro</code> 里加 <code>QT += multimedia</code>，<code>QSound::play(&quot;./wind.mp3&quot;)</code> 一行出声。要控制进度、暂停、切流就用 <code>QMediaPlayer</code>，<code>player-&gt;setMedia(QUrl::fromLocalFile(filePath))</code> 之后 <code>player-&gt;play()</code>。低延迟音效走 <code>QSoundEffect</code>，原始数据流走 <code>QAudioOutput</code>。它们底下仍然落在 ALSA 或 PulseAudio 上，设备选择还是本篇那套规则。</p>
+<p>自己写程序时，Qt 这条路最短：<code>.pro</code> 里加 <code>QT += multimedia</code>，<code>QSound::play(&quot;./wind.wav&quot;)</code> 一行出声。注意 <code>QSound</code> 只认 WAV，MP3 得先转码（Qt 6 已移除 <code>QSound</code>，改用 <code>QSoundEffect</code>，它同样只吃 WAV）。要控制进度、暂停、切流就用 <code>QMediaPlayer</code>，<code>player-&gt;setMedia(QUrl::fromLocalFile(filePath))</code> 之后 <code>player-&gt;play()</code>。低延迟音效走 <code>QSoundEffect</code>，原始数据流走 <code>QAudioOutput</code>。它们底下仍然落在 ALSA 或 PulseAudio 上，设备选择还是本篇那套规则。</p>
 <p>同一个播放器用 GStreamer 的 <code>GstPlay</code> 接口写，<code>gst_play_new()</code> 建实例，<code>g_object_set</code> 设 <code>uri</code>，<code>gst_play_play()</code> 起播，<code>position-updated</code>、<code>state-changed</code>、<code>end-of-stream</code>、<code>error</code> 这些信号驱动状态机，音量用 <code>g_object_set</code> 改 <code>volume</code> 属性（0.0 到 10.0）。命令行上对应 <code>gst-play-1.0</code>，参数是 <code>--volume</code>、<code>--shuffle</code>、<code>--loop</code>、<code>--interactive</code>、<code>--playlist</code>。</p>
 <h2 id="六录制音频arecord-与-parecord" tabindex="-1">六、录制音频：arecord 与 parecord <a class="header-anchor" href="#六录制音频arecord-与-parecord"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>录制和播放是同一套接口的反方向，参数几乎对偶。录 5 秒 48k 双声道：</p>
@@ -830,16 +830,16 @@ soxi out.wav
 <td>全部控件 / 选声卡</td>
 </tr>
 <tr>
-<td><code>F7</code> / <code>F9</code></td>
-<td>减 / 加音量（也支持方向键）</td>
+<td>上/下方向键，或 <code>+</code> / <code>-</code></td>
+<td>减 / 加音量</td>
 </tr>
 <tr>
 <td><code>M</code></td>
 <td>静音切换</td>
 </tr>
 <tr>
-<td><code>Esc</code> / <code>F10</code></td>
-<td>退出</td>
+<td><code>Esc</code></td>
+<td>退出（部分终端要按两次）</td>
 </tr>
 </tbody>
 </table></div><p>通道显示 <code>MM</code> 就是静音，<code>00</code> 是打开且为零，<code>OO</code> 是打开且非零。看到 <code>MM</code> 先按 <code>M</code>。<code>alsamixer</code> 改完立即写进声卡 control，不需要保存，重启也保留（由 <code>alsactl</code> 负责）。</p>
@@ -940,7 +940,7 @@ systemctl status alsa-restore.service
 pactl <span class="hljs-built_in">stat</span>
 </code></pre></div></code></pre>
 <p><code>info</code> 给出 server 名、默认 sink/source、cookie 路径。<code>stat</code> 是统计：当前流数、内存块、采样缓存。排查「延迟突然变高」时 <code>stat</code> 里的 <code>Sample Cache</code> 有参考价值。</p>
-<p>列对象都用 <code>short</code> 模式，只打编号、名字、驱动、状态四列，适合 <code>grep</code> 和脚本：</p>
+<p>列对象都用 <code>short</code> 模式，只打编号、名字、驱动、采样格式、状态五列，适合 <code>grep</code> 和脚本：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>pactl list short sinks
 pactl list short sources
 pactl list short sink-inputs
@@ -1069,8 +1069,8 @@ pactl set-default-sink alsa_output.pci-0000_00_1f.3.hdmi-stereo
 wpctl status
 wpctl set-default 42
 </code></pre></div></code></pre>
-<p>改完对<strong>新的</strong>流生效，已在播的流不会自动搬，<code>move-sink-input</code> 那段就是补这一步，它的第二个参数可以是 sink 名也可以是编号。<code>wpctl set-default</code> 接节点编号，<code>wpctl inspect 42</code> 能看完整属性。</p>
-<p><code>set-default</code> 接的是节点编号，来自 <code>wpctl status</code> 里 sink 前面的数字。<code>wpctl inspect 42</code> 能看完整属性。</p>
+<p>改完对<strong>新的</strong>流生效，已在播的流不会自动搬，<code>move-sink-input</code> 那段就是补这一步，它的第二个参数可以是 sink 名也可以是编号。</p>
+<p><code>set-default</code> 接的是节点编号，来自 <code>wpctl status</code> 里 sink 前面的数字，<code>wpctl inspect 42</code> 能看完整属性。</p>
 <p>不走混音服务时，切换就是改 <code>-D</code>：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>aplay -D hw:1,0 music.wav
 aplay -D hw:0,3 music.wav

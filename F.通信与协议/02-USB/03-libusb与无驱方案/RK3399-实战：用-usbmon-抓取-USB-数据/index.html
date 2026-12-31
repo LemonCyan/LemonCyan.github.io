@@ -408,15 +408,15 @@ coresize  holders  initsize  initstate  notes  refcnt  sections  srcversion  tai
 </tr>
 <tr>
 <td><code>u</code></td>
-<td>文本格式，给人看的</td>
-</tr>
-<tr>
-<td><code>s</code></td>
-<td>二进制格式，给 Wireshark 这类工具看的</td>
+<td>现在的文本格式（4.19 的 <code>mon_text.c</code> 里是 <code>mon_text_read_u</code>），比 <code>t</code> 多总线号、interval、ISO 描述符等字段</td>
 </tr>
 <tr>
 <td><code>t</code></td>
-<td>二进制格式的另一种变体，带更多元数据</td>
+<td>老文本格式（<code>mon_text_read_t</code>），2.6.21 起已弃用，字段更少</td>
+</tr>
+<tr>
+<td><code>s</code></td>
+<td>二进制格式（<code>/dev/usbmonN</code> 那套 ABI 的 debugfs 入口），给 libpcap/tcpdump 用；Wireshark 读的是它存出的 pcap</td>
 </tr>
 </tbody>
 </table></div><p>这块板子有 6 条 USB 总线，所以编号 1~6。<code>0u</code> 是「全部总线的文本视图」，调试时最常用。</p>
@@ -540,7 +540,7 @@ $ wireshark usb.pcap
 <p>整行的列布局：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>URB标签            时间戳      事件类型  地址字段    URB状态字段  数据长度  数据标签  数据流
 </code></pre></div></code></pre>
-<p>七列空格分隔。前四列位置固定，五到七列在 <code>S</code> 记录里会缺席。逐列拆。</p>
+<p>八列空格分隔。前四列位置固定；第五列随传输类型变形；第六、七列 S 和 C 都有；第八列数据流只在数据标签为 <code>=</code> 时出现，<code>&lt;</code>、<code>&gt;</code> 这些标签表示没抓到数据。逐列拆。</p>
 <h3 id="第一列urb-标签" tabindex="-1">第一列：URB 标签 <a class="header-anchor" href="#第一列urb-标签"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>ffffffc0c88dab00</code> 是 <code>struct urb</code> 在内核空间的地址。它的作用是区分不同的 URB：<strong>同一个地址的 <code>S</code> 和 <code>C</code> 是一条传输的两头</strong>，这是配对唯一的依据，第六章专门讲。长度和系统位数相同，64 位系统上 8 字节、16 个十六进制字符。板子是 aarch64，所以全是 <code>ffffffc0</code> 开头，那是内核空间地址的高位。</p>
 <h3 id="第二列时间戳" tabindex="-1">第二列：时间戳 <a class="header-anchor" href="#第二列时间戳"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -638,7 +638,7 @@ $ wireshark usb.pcap
 <h3 id="第五列urb-状态字段" tabindex="-1">第五列：URB 状态字段 <a class="header-anchor" href="#第五列urb-状态字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>最复杂的一列，因为它随传输类型变形。两种大形态：</p>
 <ul>
-<li><code>S</code> 记录上的控制传输，这一列是字母 <code>s</code> 后面跟八个十六进制数字。<code>s</code> 不是 status，是 setup，后面跟的是建立阶段主机发出的 8 字节 SETUP 包。</li>
+<li><code>S</code> 记录上的控制传输，这一列是字母 <code>s</code> 后面跟 SETUP 包。<code>s</code> 不是 status，是 setup；4.19 的文本接口按 <code>&quot; s %02x %02x %04x %04x %04x&quot;</code> 打印，共 5 组，形如 <code>s 80 06 0100 0000 0040</code>。</li>
 <li>其他所有情况，这一列是一串数字，冒号分隔，依次是 URB status、interval、start frame、error count。</li>
 </ul>
 <p>各部分是否出现，取决于传输类型：</p>
@@ -713,7 +713,7 @@ $ wireshark usb.pcap
 <td>设备<strong>实际</strong>读或写的长度，即 <code>urb-&gt;actual_length</code></td>
 </tr>
 </tbody>
-</table></div><p>设备不一定满足全部请求。请求 52、只回 32，两条记录就是 52 和 32。此时 <code>C</code> 的数据区只有 32 字节真实内容，后面的补零是格式化输出。这一点在第九章解析多点报文时会再撞上。</p>
+</table></div><p>设备不一定满足全部请求。请求 52、只回 32，两条记录的长度字段就是 52 和 32（<code>C</code> 上是 <code>actual_length</code>）。注意文本接口的数据区另有一个独立的 32 字节上限，和第六列的长度不是一回事，这一点在第九章解析多点报文时会撞上。</p>
 <h3 id="第七列数据标签" tabindex="-1">第七列：数据标签 <a class="header-anchor" href="#第七列数据标签"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -755,7 +755,7 @@ ffffffc0c88dab00 1925775309 C Ii:1:004:2 0:1 52 = 01010075 09080930 ...
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>01010075 09080930 00000000 00000000 00000000 00000000 00000000 00000000
 </code></pre></div></code></pre>
 <p>分组只是排版，字节序不变。<code>01010075</code> 是四个字节 <code>01 01 00 75</code>，接着 <code>09080930</code> 是 <code>09 08 09 30</code>，按顺序连成一串。</p>
-<p>解析时按位拆，不能按字节对齐。这点在第九章拆触摸点坐标时最要命。数据区实际显示的字节数小于等于第六列的长度值。</p>
+<p>解析时按位拆，不能按字节对齐。这点在第九章拆触摸点坐标时最要命。注意 4.19 的文本接口只抓前 <code>DATA_MAX</code>（32）字节：<code>mon_text_get_data()</code> 里 <code>if (len &gt;= DATA_MAX) len = DATA_MAX</code>。所以第六列写 52 的记录，<code>=</code> 后面最多也只有 32 字节；要拿全量得走二进制接口（<code>1s</code> 或 <code>tcpdump -w</code> 存 pcap）。数据区实际显示的字节数小于等于第六列的长度值，也最多 32。</p>
 <h3 id="一列一表速查" tabindex="-1">一列一表速查 <a class="header-anchor" href="#一列一表速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -926,18 +926,17 @@ C: 1925787174
 </tbody>
 </table></div><p>usbmon 里这三段合并成两条记录：<code>S</code> 和 <code>C</code>。包层有五六个事务，URB 层只有两条。</p>
 <h3 id="s-记录里的那个-s" tabindex="-1"><code>S</code> 记录里的那个 <code>s</code> <a class="header-anchor" href="#s-记录里的那个-s"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>普通 URB 的状态字段是数字。控制传输的 <code>S</code> 记录例外，它是字母 <code>s</code> 后面跟 8 个字节的十六进制：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0c88dab00 1925763683 S Ci:1:004:0 s 80 06 00 01 00 00 40 00
+<p>普通 URB 的状态字段是数字。控制传输的 <code>S</code> 记录例外，它是字母 <code>s</code> 后面跟建立阶段那 8 个字节的 SETUP 包。4.19 的 <code>mon_text.c</code> 按 5 组十六进制打印（<code>&quot; s %02x %02x %04x %04x %04x&quot;</code>）：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0c88dab00 1925763683 S Ci:1:004:0 s 80 06 0100 0000 0040
 </code></pre></div></code></pre>
-<p><code>s</code> 后面那 8 个字节就是建立阶段的 SETUP 包，格式固定：</p>
+<p>后五组是 SETUP 包的格式：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>bmRequestType(1) + bRequest(1) + wValue(2) + wIndex(2) + wLength(2)
 </code></pre></div></code></pre>
-<p>拆 <code>80 06 00 01 00 00 40 00</code>：</p>
+<p>拆 <code>80 06 0100 0000 0040</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
-<th>字节</th>
-<th>值</th>
+<th>打印值</th>
 <th>含义</th>
 </tr>
 </thead>
@@ -945,35 +944,30 @@ C: 1925787174
 <tr>
 <td>bmRequestType</td>
 <td><code>80</code></td>
-<td>0x80</td>
-<td>IN，标准请求，接收者是设备</td>
+<td>0x80：IN，标准请求，接收者是设备</td>
 </tr>
 <tr>
 <td>bRequest</td>
 <td><code>06</code></td>
-<td>0x06</td>
-<td>GET_DESCRIPTOR</td>
+<td>0x06：GET_DESCRIPTOR</td>
 </tr>
 <tr>
 <td>wValue</td>
-<td><code>00 01</code></td>
-<td>0x0100</td>
-<td>高字节 1 = 设备描述符，低字节 0 = 索引</td>
+<td><code>0100</code></td>
+<td>0x0100：高字节 1 = 设备描述符类型，低字节 0 = 索引</td>
 </tr>
 <tr>
 <td>wIndex</td>
-<td><code>00 00</code></td>
-<td>0</td>
+<td><code>0000</code></td>
 <td>语言 ID 或接口号，设备描述符这里无意义</td>
 </tr>
 <tr>
 <td>wLength</td>
-<td><code>40 00</code></td>
-<td>64</td>
-<td>最多读 64 字节</td>
+<td><code>0040</code></td>
+<td>64，最多读 64 字节</td>
 </tr>
 </tbody>
-</table></div><p>注意字节序。<code>wValue</code> 是 16 位小端，<code>00 01</code> 读作 0x0100，不是 0x0001。判断描述符类型看高字节 <code>01</code>。读反了就会把「读设备描述符」误认成「读配置描述符」。</p>
+</table></div><p>注意打印宽度：<code>%02x</code> 是单字节，<code>%04x</code> 是两字节的主机值（源码里已经是 <code>(setup[3] &lt;&lt; 8) | setup[2]</code> 算好的）。别把一个 16 位字段当成两个字节再倒一遍。判断描述符类型看 <code>wValue</code> 的高字节 <code>01</code>，读反了就会把「读设备描述符」误认成「读配置描述符」。</p>
 <h3 id="bmrequesttype-的三个字段" tabindex="-1">bmRequestType 的三个字段 <a class="header-anchor" href="#bmrequesttype-的三个字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>一个字节拆三段，这是读懂控制传输的钥匙：</p>
 <div class="table-wrap"><table><thead>
@@ -1003,10 +997,10 @@ C: 1925787174
 </table></div><p>常见组合：<code>0x80</code> 是 IN + 标准 + 设备；<code>0x81</code> 是 IN + 标准 + 接口；<code>0xA1</code> 是 IN + 类 + 接口；<code>0x21</code> 是 OUT + 类 + 接口；<code>0xC0</code> 是 IN + 厂商 + 设备。</p>
 <p>HID 设备读报告描述符用 <code>0x81</code>，因为描述符挂在接口上，不在设备上。报告描述符挂在接口上而不是设备上，靠的就是 bit4:0 等于 1。</p>
 <h3 id="c-记录怎么看结果" tabindex="-1"><code>C</code> 记录怎么看结果 <a class="header-anchor" href="#c-记录怎么看结果"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>C</code> 记录的状态字段回到普通数字形态，只含 URB status：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0c88dab00 1925775309 C Ci:1:004:0 0:1 64 = 12 01 00 02 00 00 00 40 86 1a e3 e5 ...
+<p><code>C</code> 记录的状态字段回到普通数字形态，只含 URB status（控制、批量都不打印 interval）：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0c88dab00 1925775309 C Ci:1:004:0 0 64 = 12 01 00 02 00 00 00 40 86 1a e3 e5 ...
 </code></pre></div></code></pre>
-<p><code>0:1</code> 里的 <code>0</code> 是成功。数据区就是 64 字节设备描述符，<code>12 01</code> 开头，<code>12</code> 是 <code>bLength</code>，<code>01</code> 是 <code>bDescriptorType</code>。</p>
+<p>这里的 <code>0</code> 是成功。数据区就是设备描述符，<code>12 01</code> 开头，<code>12</code> 是 <code>bLength</code>，<code>01</code> 是 <code>bDescriptorType</code>；文本接口只显示前 32 字节，所以上面省略号不是完整 64 字节。</p>
 <p>任一阶段失败，整个 URB 失败。控制传输的状态码：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1268,8 +1262,8 @@ ffffffc0c88dab00 1925787301 S Ii:1:004:2 -115:1 52 &lt;
 </tr>
 <tr>
 <td><code>-2</code></td>
-<td>设备已断开</td>
-<td>检查线是否掉了</td>
+<td>被取消（<code>usb_kill_urb</code> 等）</td>
+<td>看驱动是否主动取消，或设备是否已移除</td>
 </tr>
 </tbody>
 </table></div><p><code>-71</code> 和 <code>-84</code> 是硬件层信号，软件改不了。usbmon 能看到错误码，但看不到错误发生在哪个包上，那得上协议分析仪。</p>
@@ -1603,7 +1597,7 @@ bit1:0 = bSize (2 位)
 <p>边抓边点屏幕。单点触摸的记录：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0c88dab00 1925775309 C Ii:1:004:2 0:1 52 = 01010075 09080930 00000000 00000000 00000000 00000000 00000000 00000000
 </code></pre></div></code></pre>
-<p>只取 <code>=</code> 后面的 52 字节，逐字节拆：</p>
+<p>只取 <code>=</code> 后面的数据（文本接口最多显示 32 字节），逐字节拆：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字节</th>
@@ -1707,11 +1701,11 @@ bit1:0 = bSize (2 位)
 </tr>
 </tbody>
 </table></div><p>触点 1：TipSwitch <code>01</code> 按下，ContactID <code>00</code>，X = <code>3d 02</code> = 0x023d = 573，Y = <code>d5 05</code> = 0x05d5 = 1493，Width = 48。触点 2：TipSwitch <code>01</code> 按下，ContactID <code>01</code>，X = <code>e1 03</code> = 0x03e1 = 993，Y = <code>5d 03</code> = 0x035d = 861，Width 同样 48。两个触点的 ContactID 不同，这是跟踪多点的依据：同一个手指移动时编号不变，抬起再按下会换新编号。</p>
-<h3 id="第五步只剩-32-字节" tabindex="-1">第五步：只剩 32 字节 <a class="header-anchor" href="#第五步只剩-32-字节"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="第五步文本只显示了-32-字节" tabindex="-1">第五步：文本只显示了 32 字节 <a class="header-anchor" href="#第五步文本只显示了-32-字节"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>三个触摸点：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ffffffc0f087c700 796434242 C Ii:1:004:2 0:1 52 = 01010019 09910630 00010166 043b0b30 000102cc 076e0730 00000000 00000000
 </code></pre></div></code></pre>
-<p>长度字段写 52，但实际数据只有 8 组 × 4 字节 = 32 字节。</p>
+<p>长度字段写 52（这是 <code>C</code> 的 actual_length），但 <code>=</code> 后面只有 8 组 × 4 字节 = 32 字节——这是 mon_text.c 里 <code>DATA_MAX = 32</code> 的显示上限，不是设备只回了 32 字节。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>起始</th>
@@ -1749,41 +1743,12 @@ bit1:0 = bSize (2 位)
 </table></div><p>触点 1：X = <code>19 09</code> = 0x0919 = 2329，Y = <code>91 06</code> = 0x0691 = 1681。
 触点 2：X = <code>66 04</code> = 0x0466 = 1126，Y = <code>3b 0b</code> = 0x0b3b = 2875。
 触点 3：X = <code>cc 07</code> = 0x07cc = 1996，Y = <code>6e 07</code> = 0x076e = 1902。</p>
-<p>第 4 组之后没数据了，触点 5、6 和 ScanTime、ContactCount 全缺。</p>
-<p>这块屏的实际行为就是如此：只上报 4 个触摸点的数据，尽管描述符声明了 6 个。长度 52 是驱动请求的，实际回 32 是设备决定的。</p>
+<p>第 4 组之后没内容了，触点 5、6 和 ScanTime、ContactCount 都不在这 32 字节里——它们在后面的字节里，被文本接口截掉了。</p>
+<p>所以这条日志不能证明设备没上报 6 个点。要看全 52 字节，得走 <code>1s</code> 二进制接口配 libpcap/Wireshark，或者自己写程序读 <code>/dev/usbmon*</code>。</p>
 <h3 id="32-字节意味着什么" tabindex="-1">32 字节意味着什么 <a class="header-anchor" href="#32-字节意味着什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>两种解释得靠实验区分：设备固件只支持 4 点，描述符是抄来的模板没改；或者设备按需裁短。实测三次不同手指数，长度分别是 52（1 点）、52（2 点）、32（3 点）。1 点和 2 点都回了完整的 52 字节，说明不是按需裁短，而是超过某个阈值才裁。根源在固件，抓包只能把它记下来。</p>
-<p>带来一条硬经验：<strong>按实际字节数切，不要按描述符声明的长度切</strong>。解析代码里写死 52，遇到 32 就会读越界，读出来的是内存残留值，看起来像坐标，实际是垃圾。</p>
-<p>保守的切法是：字节 1 开始每 8 字节一个触点，能切出几组就解几个，多出来的当填充丢掉。</p>
-<div class="table-wrap"><table><thead>
-<tr>
-<th>实际长度</th>
-<th>能解的点数</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>52</td>
-<td>6</td>
-</tr>
-<tr>
-<td>33~51</td>
-<td>4（实测只出现 32 和 52 两档）</td>
-</tr>
-<tr>
-<td>25~32</td>
-<td>3~4</td>
-</tr>
-<tr>
-<td>17~24</td>
-<td>2</td>
-</tr>
-<tr>
-<td>9~16</td>
-<td>1</td>
-</tr>
-</tbody>
-</table></div><p>换一块同型号但固件版本不同的屏，这些值就会变，代码不该依赖观测结果。</p>
+<p>这 32 个字节是 <code>mon_text_get_data()</code> 截断的结果：<code>DATA_MAX</code> 是 32，<code>ep-&gt;length</code>（第六列的 actual_length 或请求长度）再大也只拷前 32 字节。所以它既不能说明固件只支持 4 点，也不能说明设备裁短了报文；要看第 5、6 个触点、ScanTime、ContactCount，只能抓二进制接口。</p>
+<p>带来一条硬经验：<strong>文本接口的 <code>=</code> 后面只有前 32 字节，别拿它当完整报文去解析</strong>。要解析完整 52 字节报告，走 <code>1s</code>（libpcap/tcpdump -w 存 pcap 给 Wireshark）或直接读 <code>/dev/usbmonN</code>；按文本输出硬写 52 字节解析，会读到根本不存在的字节。</p>
+<p>文本输出下能确认的只有：字节 1 起每 8 字节一个触点，前 32 字节覆盖触点 1~3 的完整 8 字节，以及触点 4 的前 7 字节（少 Width 的最后一个字节）。设备到底回多少字节，看第六列 <code>C</code> 的 actual_length。</p>
 <h3 id="完整交互的时间线" tabindex="-1">完整交互的时间线 <a class="header-anchor" href="#完整交互的时间线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>把一次「手指按下 → 抬起」的日志按时间排出来：</p>
 <div class="table-wrap"><table><thead>
@@ -1913,7 +1878,7 @@ ffffffc0c88dab00 1925822163 C Ii:1:004:2 0:1 52 = 01000075 09080930 00000000 000
 </ul>
 <p>区分「正常等待」和「真卡死」的方法是看同设备的其他 URB 还在不在滚动：别的 URB 正常、只有这一条不动，就是卡死。</p>
 <h3 id="数据长度对不上" tabindex="-1">数据长度对不上 <a class="header-anchor" href="#数据长度对不上"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>S</code> 请求 52，<code>C</code> 实际 32，不一定是错误。判断依据在设备特性：</p>
+<p><code>S</code> 请求 52、<code>C</code> 长度字段是 32，不一定是错误。判断依据在设备特性：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>情况</th>
@@ -1924,7 +1889,7 @@ ffffffc0c88dab00 1925822163 C Ii:1:004:2 0:1 52 = 01000075 09080930 00000000 000
 <tbody>
 <tr>
 <td>设备只回部分</td>
-<td>反复出现同样的 32</td>
+<td><code>C</code> 的长度字段确实小于 <code>S</code> 的请求长度</td>
 <td>设备行为，正常</td>
 </tr>
 <tr>
@@ -1943,7 +1908,7 @@ ffffffc0c88dab00 1925822163 C Ii:1:004:2 0:1 52 = 01000075 09080930 00000000 000
 <td>异常，检查驱动缓冲区</td>
 </tr>
 </tbody>
-</table></div><p>触摸屏那个 32 字节属于第一类，由设备固件决定，可以不管。</p>
+</table></div><p>上面触摸屏那几行日志里 <code>C</code> 的长度字段仍是 52，只是文本接口只显示了 32 字节数据，不属于这一类。</p>
 <h3 id="状态码不是-0" tabindex="-1">状态码不是 0 <a class="header-anchor" href="#状态码不是-0"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>C</code> 记录的状态字段是负数，直接对照 errno：</p>
 <div class="table-wrap"><table><thead>
@@ -1982,8 +1947,8 @@ ffffffc0c88dab00 1925822163 C Ii:1:004:2 0:1 52 = 01000075 09080930 00000000 000
 <tr>
 <td><code>-2</code></td>
 <td>ENOENT</td>
-<td>端点不存在</td>
-<td>端点地址填错了</td>
+<td>URB 被取消（kill/unlink）</td>
+<td>看谁取消了 URB，不是端点地址错</td>
 </tr>
 <tr>
 <td><code>-75</code></td>
@@ -2023,7 +1988,7 @@ root@SOM-RK3399v2:/# grep <span class="hljs-string">&quot;Ci:1:00&quot;</span> /
 <tbody>
 <tr>
 <td>读设备描述符</td>
-<td>只有一条 <code>s 80 06 00 01</code> 的 <code>S</code>，无 <code>C</code></td>
+<td>只有一条 <code>s 80 06 0100</code> 开头的 <code>S</code>，无 <code>C</code></td>
 <td>设备没响应，或供电不足</td>
 </tr>
 <tr>
@@ -2050,9 +2015,9 @@ root@SOM-RK3399v2:/# grep <span class="hljs-string">&quot;Ci:1:00&quot;</span> /
 <li><strong>字节序搞反了吗</strong>。16 位字段是小端，<code>75 09</code> 是 0x0975 不是 0x7509。</li>
 <li><strong>按位还是按字节</strong>。1 位的 TipSwitch 和 8 位的 ContactID 混在一起时，偏移算错一位全错。</li>
 <li><strong>有没有报告 ID</strong>。描述符里定义了 Report ID，数据第一个字节就是 ID；没定义，第一个字节就是数据。</li>
-<li><strong>长度没检查</strong>。实际 32 字节却按 52 解析，后面全是垃圾。</li>
+<li><strong>长度没检查</strong>。<code>1u</code> 文本输出只有 32 字节，按 52 字节硬解析就会读到不存在的数据；要解析完整报文请走 <code>1s</code> 二进制接口。</li>
 </ol>
-<p>第 5 条是最常见的坑，实际 32 字节却按 52 解析，后面全是垃圾。</p>
+<p>第 5 条是最常见的坑：把 <code>1u</code> 的文本输出当完整报文，往往只解到前几个触点。</p>
 <h3 id="高频率下丢记录" tabindex="-1">高频率下丢记录 <a class="header-anchor" href="#高频率下丢记录"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>日志里 <code>S</code> 和 <code>C</code> 数量对不上，缺的总是较早的那些。这是 usbmon 的环形缓冲区满了：缓冲区大小固定，写入速度超过读取速度就会覆盖，而 <code>cat</code> 到终端是最慢的读法。</p>
 <div class="table-wrap"><table><thead>
@@ -2258,8 +2223,8 @@ root@SOM-RK3399v2:/# grep <span class="hljs-string">&quot;Ci:1:00&quot;</span> /
 <td>分组只是排版，实际是连续字节流</td>
 </tr>
 <tr>
-<td>按描述符声明的 52 字节硬解析</td>
-<td>按实际长度切，32 字节时只能解 4 个点</td>
+<td>按描述符声明的 52 字节硬解析 <code>1u</code> 文本</td>
+<td><code>1u</code> 的 <code>=</code> 后最多 32 字节（<code>DATA_MAX</code>）；完整报文走 <code>1s</code> 二进制接口，按第六列 actual_length 或二进制数据的实际长度切</td>
 </tr>
 <tr>
 <td>把报告 ID 当第一个触点数据</td>
@@ -2271,11 +2236,11 @@ root@SOM-RK3399v2:/# grep <span class="hljs-string">&quot;Ci:1:00&quot;</span> /
 </tr>
 <tr>
 <td><code>S</code> 记录里的 <code>s 80 06 ...</code> 当成状态码</td>
-<td><code>s</code> 是 setup，后面 8 字节是 SETUP 包</td>
+<td><code>s</code> 是 setup，后面 5 组是 SETUP 包的 8 个字节</td>
 </tr>
 <tr>
 <td><code>wValue</code> 的字节序读反</td>
-<td><code>00 01</code> 是 0x0100，描述符类型看高字节</td>
+<td>4.19 的文本输出已按主机值打印 <code>wValue</code>（<code>0100</code>），别当两个字节再倒一次；描述符类型看高字节</td>
 </tr>
 </tbody>
 </table></div><h3 id="时间类" tabindex="-1">时间类 <a class="header-anchor" href="#时间类"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2508,7 +2473,7 @@ root@SOM-RK3399v2:/# grep <span class="hljs-string">&quot;Ci:1:00&quot;</span> /
                     
                     <a class="toc-item toc-lv3" href="#第四步两个触摸点" data-toc-target="第四步两个触摸点">第四步：两个触摸点</a>
                     
-                    <a class="toc-item toc-lv3" href="#第五步只剩-32-字节" data-toc-target="第五步只剩-32-字节">第五步：只剩 32 字节</a>
+                    <a class="toc-item toc-lv3" href="#第五步文本只显示了-32-字节" data-toc-target="第五步文本只显示了-32-字节">第五步：文本只显示了 32 字节</a>
                     
                     <a class="toc-item toc-lv3" href="#32-字节意味着什么" data-toc-target="32-字节意味着什么">32 字节意味着什么</a>
                     

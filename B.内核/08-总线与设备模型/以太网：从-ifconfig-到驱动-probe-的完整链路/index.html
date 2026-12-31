@@ -499,7 +499,7 @@ ifconfig → ioctl(fd, SIOCSIFFLAGS, &amp;ifr)
 	<span class="hljs-keyword">return</span> err;
 }
 </code></pre></div></code></pre>
-<p><code>sock-&gt;ops</code> 是 <code>struct proto_ops</code>，<code>AF_INET</code> 的 <code>SOCK_DGRAM</code> socket 挂的是 <code>inet_dgram_ops</code>，它的 <code>.ioctl</code> 就是 <code>inet_ioctl()</code>（原文说「回调的是 <code>inet_ioctl</code>」，路径 <code>net/ipv4/af_inet.c</code>；具体是 <code>inet_dgram_ops</code> 还是 <code>inet_stream_ops</code> 由 socket 类型决定，<code>ifconfig</code> 用 dgram，未逐一验证两者都指向 <code>inet_ioctl</code>）。</p>
+<p><code>sock-&gt;ops</code> 是 <code>struct proto_ops</code>，<code>AF_INET</code> 的 <code>SOCK_DGRAM</code> socket 挂的是 <code>inet_dgram_ops</code>，它的 <code>.ioctl</code> 就是 <code>inet_ioctl()</code>（路径 <code>net/ipv4/af_inet.c</code>）；<code>inet_stream_ops</code> 的 <code>.ioctl</code> 也是同一个 <code>inet_ioctl</code>。</p>
 <p><code>inet_ioctl()</code> 是一张 switch 表，把命令分给三个不同的处理者：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>	<span class="hljs-keyword">switch</span> (cmd) {
 	<span class="hljs-keyword">case</span> SIOCGSTAMP:
@@ -630,7 +630,7 @@ ifconfig → ioctl(fd, SIOCSIFFLAGS, &amp;ifr)
 				    IFF_ALLMULTI));
 </code></pre></div></code></pre>
 <p>第一组是「用户说什么就是什么」，第二组是「保留原值」。你要是把 <code>IFF_UP</code> 写进请求里，它也不会被这行代码置上，真正的置位在 <code>__dev_open()</code> 成功之后那一行 <code>dev-&gt;flags |= IFF_UP;</code>。</p>
-<p>这里有个容易想错的点：<code>ifconfig eth0 up</code> 传的 <code>ifr_flags</code> 不是「只有 IFF_UP」，而是 <code>ifconfig</code> 当前认为这个接口应有的全部 flag。所以 <code>ifconfig</code> 内部对 <code>flags</code> 的拼装逻辑会直接影响内核看到什么。原文未展开这块，这里也不编。</p>
+<p>这里有个容易想错的点：<code>ifconfig eth0 up</code> 传的 <code>ifr_flags</code> 往往是它当前认为这个接口应有的全部 flag，不只是 <code>IFF_UP</code>。所以 <code>ifconfig</code> 内部对 <code>flags</code> 的拼装逻辑会直接影响内核看到什么。原文未展开这块，这里也不编。</p>
 <h2 id="六dev_open-与-ndo_open-的分工" tabindex="-1">六、dev_open 与 ndo_open 的分工 <a class="header-anchor" href="#六dev_open-与-ndo_open-的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>dev_change_flags()</code> 只是一层壳：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">dev_change_flags</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *dev, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> flags)</span>
@@ -1074,7 +1074,7 @@ EXPORT_SYMBOL(mdio_bus_type);
 <p>补充另一条 <code>-ENODEV</code> 的路，也就是第一章提到、实栈里没出现的那条。<code>ifconfig</code> 的另外一些命令（比如 <code>SIOCSIFMTU</code>、<code>SIOCSIFADDR</code>）走的是 <code>dev_ioctl()</code>：</p>
 <p><code>dev_ioctl()</code> 的路径是：先 <code>dev_load()</code> 按需 <code>request_module()</code> 加载驱动，再按 <code>ifr_name</code> 查 <code>dev</code>，然后进 <code>dev_ifsioc()</code> 走 <code>SIOCSIFFLAGS</code> 之外的分支。拿不到 <code>dev</code> 时同样返回 <code>-ENODEV</code>。所以看到 <code>-19</code>，第一件事要看报错命令是哪个 ioctl：<code>SIOCSIFFLAGS</code> 走 <code>devinet_ioctl()</code>，其他多半走 <code>dev_ioctl()</code>，两条路的 <code>-19</code> 含义不同。原文只处理了前者，后者本文标为「未逐行验证」。</p>
 <h2 id="十为什么错误会在最底层才暴露" tabindex="-1">十、为什么错误会在最底层才暴露 <a class="header-anchor" href="#十为什么错误会在最底层才暴露"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这个问题比错误本身有价值。<code>-19</code> 没有在 <code>devinet_ioctl()</code>、<code>dev_change_flags()</code>、<code>__dev_open()</code> 这几层被拦下来，而是一路穿到驱动最深处才出现，原因有四条，缺一不可：</p>
+<p>这个问题比错误本身有价值。<code>-19</code> 一路穿到驱动最深处才出现，没有在 <code>devinet_ioctl()</code>、<code>dev_change_flags()</code>、<code>__dev_open()</code> 这几层被拦下来，原因有四条，缺一不可：</p>
 <ol>
 <li>接口本身是<strong>注册好了的</strong>。<code>register_netdev()</code> 跑完了，<code>net_device</code> 在全局表里，<code>devinet_ioctl()</code> 能按名字查到它，<code>__dev_open()</code> 的 <code>netif_device_present()</code> 也为真。设备在，只是它背后的硬件不通。</li>
 <li><code>IFF_UP</code> 的检查在 <code>__dev_open()</code> 里只是「有没有 <code>ndo_open</code>」，有就调。协议栈不验硬件状态。</li>
@@ -1135,7 +1135,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <p>用 printk 能让故障机变好，原理就是拖时间：<code>printk</code> 走串口，一行几十微秒到几毫秒，加在不同的位置，凑出的延迟不同，所以「有时好有时坏」。这个现象本身是时序问题的强证据，不是玄学。</p>
 <p>修法有三条，按侵入性从低到高：</p>
 <ul>
-<li>DTS 加 <code>phy-reset-duration</code> / <code>phy-reset-gpios</code> 之类属性，让框架自己等（具体属性名随内核版本变化，未验证）。</li>
+<li>DTS 加 <code>phy-reset-duration</code> / <code>phy-reset-gpios</code> 属性，让 <code>fec_reset_phy()</code> 自己按配置拉脚、等够时间（linux-4.4 的 <code>fec_reset_phy()</code> 读的就是这两个属性）。</li>
 <li>驱动里 <code>fec_reset_phy()</code> 之后补 <code>msleep(150)</code>，简单粗暴，能过认证。</li>
 <li>硬件上把复位脚的 RC 加大，或者干脆改成上电复位，软件不参与。</li>
 </ul>
@@ -1178,15 +1178,17 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <p>这套「靠延迟碰运气」的代码根本不该存在。正确的写法是显式等待复位时序，别让 MAC 地址来源影响 PHY 访问。这是本文对原文的一点批评。</p>
 <h2 id="十一网络设备的注册register_netdev" tabindex="-1">十一、网络设备的注册：register_netdev <a class="header-anchor" href="#十一网络设备的注册register_netdev"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>问题转向 probe 之后，第一站是 <code>register_netdev()</code>。它让 <code>net_device</code> 出现在全局表里，这是 <code>ifconfig eth0</code> 能按名字找到它的前提。</p>
-<p>原文没贴 <code>register_netdev()</code> 的展开，这里按通用结构列一遍，其余标未验证：</p>
+<p>原文没贴 <code>register_netdev()</code> 的展开，这里按 linux-4.4 的 <code>net/core/dev.c</code> 列一遍：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>register_netdev(ndev)
- -&gt; register_netdevice(ndev)          拿 RTNL
-     -&gt; dev-&gt;netdev_ops-&gt;ndo_init()   一次，失败则注册失败
+ -&gt; rtnl_lock()
+ -&gt; register_netdevice(ndev)
      -&gt; dev_get_valid_name()          定名字
+     -&gt; dev-&gt;netdev_ops-&gt;ndo_init()   一次，失败则注册失败
      -&gt; dev_new_index()               分配 ifindex
+     -&gt; call_netdevice_notifiers(NETDEV_POST_INIT)
      -&gt; netdev_register_kobject()     在 sysfs 里建 /sys/class/net/eth0
-     -&gt; call_netdevice_notifiers(NETDEV_REGISTER)
      -&gt; list_netdevice()              挂进全局设备表
+     -&gt; call_netdevice_notifiers(NETDEV_REGISTER)
  -&gt; rtnl_unlock()
 </code></pre></div></code></pre>
 <p>三个必须记住的点：</p>
@@ -1214,7 +1216,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 	<span class="hljs-keyword">return</span> (<span class="hljs-type">char</span> *)dev + ALIGN(<span class="hljs-keyword">sizeof</span>(<span class="hljs-keyword">struct</span> net_device), NETDEV_ALIGN);
 }
 </code></pre></div></code></pre>
-<p><code>NETDEV_ALIGN</code> 的对齐保证 <code>fep</code> 的起始地址满足 DMA 和缓存行要求。这就是为什么驱动可以把 <code>fep</code> 当 <code>ndev</code> 的附属物随意取用，而不用管释放：一块 <code>kfree()</code> 一起走。</p>
+<p><code>NETDEV_ALIGN</code>（32 字节）的对齐保证 <code>fep</code> 的起始地址按网络设备的约定对齐。这就是为什么驱动可以把 <code>fep</code> 当 <code>ndev</code> 的附属物随意取用，而不用管释放：一块 <code>kfree()</code> 一起走。</p>
 <p><code>SET_NETDEV_DEV(ndev, &amp;pdev-&gt;dev)</code> 是本章最容易被忽略、但对设备模型最要紧的一行：它把 <code>net_device</code> 内嵌的 <code>struct device</code> 的 parent 指向 platform device。于是 <code>/sys/class/net/eth0/device</code> 能链回 <code>/sys/devices/.../2188000.ethernet</code>，<code>pm_runtime_get_sync(ndev-&gt;dev.parent)</code> 能拿到 platform device 做电源管理，<code>devm_*</code> 分配的资源也和 <code>net_device</code> 的上层设备是同一个。没有这一行，网卡在 sysfs 里就是孤儿，电源管理和热插拔全断。</p>
 <p>分配完立刻 <code>netdev_priv()</code> 取 <code>fep</code>，然后把 <code>pdev</code> 存的 quirks、队列数、<code>netdev</code> 反向指针填进去：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>	of_id = of_match_device(fec_dt_ids, &amp;pdev-&gt;dev);
@@ -1229,7 +1231,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <p><code>fep-&gt;quirks</code> 是从 DTS 的 <code>compatible</code> 匹配出的 <code>driver_data</code> 来的，后面整个 probe 到处在查这个位图（<code>FEC_QUIRK_HAS_GBIT</code>、<code>FEC_QUIRK_HAS_CSUM</code>、<code>FEC_QUIRK_ENET_MAC</code>……）。一句话：<strong>同一个驱动源码，不同 SoC 靠 quirks 位图分流</strong>。这是 Freescale 这类「一个驱动管一个家族」的写法，代价是几十个 <code>if (fep-&gt;quirks &amp; ...)</code>。</p>
 <p><code>net_device</code> 的完整初始化散在两个函数里：<code>fec_probe()</code> 负责设备模型那一半（分配、parent、drvdata），<code>fec_enet_init()</code> 负责网络栈那一半（ops、features、NAPI、buffer）。后面第十五、十六章拆。</p>
 <h2 id="十三设备模型视角net-设备挂在哪" tabindex="-1">十三、设备模型视角：net 设备挂在哪 <a class="header-anchor" href="#十三设备模型视角net-设备挂在哪"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>把网卡放进设备模型的坐标系，是本文和同批那两篇的接缝。一句话：<strong>网卡在设备模型里是「platform 设备 + 两个内嵌 device」，网络栈只认其中一个。</strong></p>
+<p>把网卡放进设备模型的坐标系，是本文和同批那两篇的接缝。<strong>网卡在设备模型里是「platform 设备 + 两个内嵌 device」，网络栈只认其中一个。</strong></p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>/sys/devices/soc0/2188000.ethernet/     platform_device 的 dev
 ├── net/eth0        -&gt; class/net/eth0        net_device 内嵌 dev（SET_NETDEV_DEV）
 ├── mdio/          mii_bus 内嵌 dev
@@ -1478,7 +1480,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <li><strong>步 15 必须在步 19 之前</strong>，而且中间要有足够的等待时间。这就是第十章的时序问题：<code>fec_reset_phy()</code> 拉完复位脚就立刻进 <code>fec_enet_mii_init()</code>，PHY 没缓过来。</li>
 <li><strong>步 21、步 22 必须在步 19 之后、步 23 之前</strong>。MDIO 要时钟，注册完就不需要了，所以关时钟放在最后。有人图省事关早了，probe 能过，<code>ifconfig up</code> 时 <code>fec_enet_clk_enable(ndev, true)</code> 会再开一次，看起来也能用，但 <code>phy_device</code> 已经建好了，不重扫，问题会以「PHY 参数不对」的形式延后出现。这条是本文的推断，标未验证。</li>
 </ul>
-<p><code>fec_reset_phy()</code> 具体怎么做，原文没贴源码。按 i.MX 系列的常见写法，它按 DTS 里的 <code>phy-reset-gpios</code> 和 <code>phy-reset-duration</code> 拉脚、等时间、放开，没有 GPIO 时靠 <code>fec_restart()</code> 里的 MAC 复位间接影响 PHY。确切实现未验证。</p>
+<p><code>fec_reset_phy()</code> 具体怎么做，原文没贴源码。linux-4.4 的实现是：从 DTS 读 <code>phy-reset-duration</code>（默认 1ms，超过 1000ms 也按 1ms）和 <code>phy-reset-gpios</code>，拉低、<code>msleep(msec)</code>、再拉高；取不到有效 GPIO 就直接返回，没有复位脚时靠 <code>fec_restart()</code> 里的 MAC 复位间接影响 PHY。这个版本里没有 <code>phy-reset-active-high</code> / <code>phy-reset-post-delay</code> 处理。</p>
 <h2 id="十六net_device_ops-的装配" tabindex="-1">十六、net_device_ops 的装配 <a class="header-anchor" href="#十六net_device_ops-的装配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>netdev_ops</code> 是网络栈和驱动之间的唯一接口表。它是在 <code>fec_enet_init()</code> 里挂上的：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>	ndev-&gt;watchdog_timeo = TX_TIMEOUT;
@@ -1714,8 +1716,8 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <td><code>of_mdiobus_register</code> 或驱动</td>
 </tr>
 <tr>
-<td><code>irq[]</code></td>
-<td><code>int *</code></td>
+<td><code>irq[PHY_MAX_ADDR]</code></td>
+<td><code>int</code> 数组</td>
 <td>每个地址对应的中断号</td>
 <td>驱动填 <code>PHY_POLL</code></td>
 </tr>
@@ -1748,7 +1750,12 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 </code></pre></div></code></pre>
 <p>这段原文有内部矛盾，得指出来：节点名写的是 <code>ethernet-phy@1</code>，但 <code>reg = &lt;0&gt;</code>。按 DTS 规范，节点名里的 <code>@1</code> 是 unit-address，必须和 <code>reg</code> 一致，不一致会被 dtc 报警告。真正生效的是 <code>reg = &lt;0&gt;</code>，所以日志里的地址是 <code>:00</code>，和实际行为对得上。节点名那个 <code>@1</code> 是笔误，本文以 <code>reg</code> 为准。</p>
 <p>软件层的注册链：</p>
-<p>最后一行 <code>phy_device_register()</code> 是整个问题的落点：<strong>只有它成功，<code>mdio_bus_type</code> 的 device 链表上才会出现那个 <code>of_node</code> 匹配得上的 <code>phy_device</code></strong>。<code>of_phy_find_device()</code> 找的就是这个链表。</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>of_mdiobus_register_phy()
+ -&gt; get_phy_device()            读 MII_PHYSID1/2，拼出 phy_id
+ -&gt; phy_device_create()         分配 struct phy_device，填 phy_id、addr
+ -&gt; phy_device_register()       登记到 phy_map[addr]，再 device_add() 挂上 mdio_bus_type
+</code></pre></div></code></pre>
+<p>最后一步 <code>phy_device_register()</code> 才是整个问题的落点：<strong>只有它成功，<code>mdio_bus_type</code> 的 device 链表上才会出现那个 <code>of_node</code> 匹配得上的 <code>phy_device</code></strong>。<code>of_phy_find_device()</code> 找的就是这个链表。</p>
 <p><code>fec_enet_mdio_read()</code> 是真正碰硬件的最后一层，只有几步：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">fec_enet_mdio_read</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> mii_bus *bus, <span class="hljs-type">int</span> mii_id, <span class="hljs-type">int</span> regnum)</span>
 {
@@ -1781,8 +1788,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <p>这是理解第十章故障的关键：<strong>MDIO 读超时时返回 <code>-ETIMEDOUT</code>，不返回 <code>-ENODEV</code></strong>。所以如果你在 <code>dmesg</code> 里看到 <code>MDIO read timeout</code>，那是时钟/供电/复位的问题，直接指向硬件时序。相反，如果 <code>dmesg</code> 里什么 MDIO 报错都没有，却仍然 <code>-ENODEV</code>，说明读是成功的，只是读回来的 <code>phy_id</code> 全是 F（见第二十章）。</p>
 <p><code>fec-&gt;miibus_up_failed</code>、<code>fep-&gt;mii_timeout</code> 这两个标志是给 <code>ndo_open</code> 失败后做二次判断用的，原文没展开。</p>
 <h2 id="二十phy-的发现与-phy_id-的获取" tabindex="-1">二十、PHY 的发现与 phy_id 的获取 <a class="header-anchor" href="#二十phy-的发现与-phy_id-的获取"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>注册 <code>phy_device</code> 前要先拿到 PHY 的 ID。<code>of_mdiobus_register_phy()</code> 里有两条路：</p>
-<p>两条路选一条：</p>
+<p>注册 <code>phy_device</code> 前要先拿到 PHY 的 ID。<code>of_mdiobus_register_phy()</code> 里有两条路，选一条：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>条件</th>
@@ -1905,8 +1911,7 @@ dmesg | grep -i fec        <span class="hljs-comment"># 没有 &quot;Freescale F
 <td>用户态</td>
 </tr>
 </tbody>
-</table></div><p>十一行，一行不跳。这就是「19 号错误」的完整来路。</p>
-<p>十二行，一行不跳。这就是「19 号错误」的完整来解释。原文第五篇把这段总结成一句「既然没有从寄存器中获取到 phy_id，因此 phy_device_create 也不会创建 phy_device」，方向对，中间少了两步（全 F 判据、<code>return 1</code> 跳过注册），这里补齐。</p>
+</table></div><p>十一行，一行不跳。这就是「19 号错误」的完整来路。原文第五篇把这段总结成一句「既然没有从寄存器中获取到 phy_id，因此 phy_device_create 也不会创建 phy_device」，方向对，中间少了两步（全 F 判据、<code>return 1</code> 跳过注册），这里补齐。</p>
 <p>对照实验，一条命令就能确认是不是这条链：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 用 mii-tool 或 ethtool 直接读 PHY 寄存器，绕开驱动</span>
 mii-tool -v eth0
@@ -1957,16 +1962,16 @@ mii-tool -v eth0
 </tr>
 </tbody>
 </table></div><p>第三条是常规路径。<code>phy_id_mask</code> 决定比较哪几位：高 5 位是 OUI 之外的厂商/型号编码，各家掩码不同，比如 <code>0x001fffff</code> 表示只比低 21 位。</p>
-<p>PHY 驱动的注册表，本环境用的是 Realtek RTL8201F：</p>
-<p>第二项就是 RTL8201F：<code>phy_id = 0x001cc816</code>，<code>mask = 0x001fffff</code>。日志里 <code>PHY driver [RTL8201F Fast Ethernet]</code> 的名字就来自这里。</p>
+<p>PHY 驱动的注册表在本环境里是 <code>drivers/net/phy/realtek.c</code> 的 <code>realtek_drvs[]</code>，RTL8201F 是第二项：<code>phy_id = 0x001cc816</code>，<code>phy_id_mask = 0x001fffff</code>。日志里 <code>PHY driver [RTL8201F Fast Ethernet]</code> 的名字就来自这里。</p>
 <p>这里有一处原文没说清、值得补充的地方：<code>0x001cc816</code> 和 <code>0x001cc912</code> 在 <code>0x001fffff</code> 掩码下<strong>不同</strong>（差在低 9 位），所以两者不会互相误匹配。但 <code>realtek_tbl[]</code> 少了 RTL8201CP 那一项（<code>0x00008201</code>），这个表是给模块自动加载用的别名表，缺一项只影响 <code>modprobe</code> 自动加载，不影响已经编进内核的 <code>realtek_drvs</code> 匹配。原文没解释这个区别。</p>
-<p>注册宏展开：</p>
-<p><code>phy_drivers_register()</code> 逐个注册，任何一个失败就回滚前面注册过的。这种「全成或全不成」的写法在驱动注册里是标配。</p>
-<p>匹配成功后总线调 <code>phy_probe()</code>，在它里面把两边接上：</p>
-<p><code>phydev-&gt;drv = phydrv</code> 这一行就是「PHY 设备」和「PHY 驱动」的绑定。之后 <code>fec_enet_mii_probe()</code> 末尾日志里的 <code>fep-&gt;phy_dev-&gt;drv-&gt;name</code> 才能打印出 <code>RTL8201F Fast Ethernet</code>。</p>
-<p>整套匹配流程图：</p>
-<p>两边的匹配是对称的：谁后到谁触发。<code>phy_driver_register()</code> 时遍历设备链表，<code>phy_device_register()</code> 时遍历驱动链表。这就是设备模型那套「双向触发」，同批《device、driver、bus、class》有完整推导。</p>
-<p><strong>这一章和第 19 号错误的关系：PHY 驱动没匹配上，报的不是 <code>-ENODEV</code>，而是别的东西。</strong> 两者要分开：</p>
+<p><code>module_phy_driver()</code> 宏展开后调用 <code>phy_drivers_register()</code>，逐个注册，任何一个失败就回滚前面注册过的。这种「全成或全不成」的写法在驱动注册里是标配。</p>
+<p>匹配成功后总线调 <code>phy_probe()</code>，在它里面把两边接上：<code>phydev-&gt;drv = phydrv</code>，再按驱动的 <code>features</code> 设置 <code>supported</code> / <code>advertising</code>。<code>phydev-&gt;drv = phydrv</code> 这一行就是「PHY 设备」和「PHY 驱动」的绑定，之后 <code>fec_enet_mii_probe()</code> 末尾日志里的 <code>fep-&gt;phy_dev-&gt;drv-&gt;name</code> 才能打印出 <code>RTL8201F Fast Ethernet</code>。</p>
+<p>整套匹配按谁后到谁触发：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>phy_device_register() 先注册 -&gt; device_add() -&gt; bus_for_each_drv(mdio_bus_type, ..., mdio_bus_match)
+phy_driver_register() 先注册 -&gt; driver_register() -&gt; bus_for_each_dev(mdio_bus_type, ..., mdio_bus_match)
+</code></pre></div></code></pre>
+<p>两边的匹配是对称的：谁后到谁触发。这就是设备模型那套「双向触发」，同批《device、driver、bus、class》有完整推导。</p>
+<p><strong>这一章和第 19 号错误的关系：PHY 驱动没匹配上，报的是别的东西，不是 <code>-ENODEV</code>。</strong> 两者要分开：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>现象</th>
@@ -2145,7 +2150,7 @@ mii-tool -v eth0
 </tr>
 </tbody>
 </table></div><p>两处最关键的断裂点：T6 到 T7 之间（<code>phy_device</code> 没注册成功，T17 永远不会来）、T15（<code>of_phy_connect</code> 返回 NULL，直接给 T18 一个 <code>-19</code>）。其余所有步骤，要么一路顺，要么在某一步整段回滚。</p>
-<p>这条时序和第一章那张总表可以对照看：表是静态的「谁调谁」，表是动态的「什么时候」。</p>
+<p>这条时序和第一章那张总表可以对照看：总表是静态的「谁调谁」，这条时序是动态的「什么时候」。</p>
 <h2 id="二十四怎么用这条链路去排查实际问题" tabindex="-1">二十四、怎么用这条链路去排查实际问题 <a class="header-anchor" href="#二十四怎么用这条链路去排查实际问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把这条链路当工具，不是当知识。以下五类问题都能直接落位。</p>
 <p><strong>一、<code>ifconfig eth0 up</code> 报 <code>No such device</code></strong></p>
@@ -2193,12 +2198,6 @@ mii-tool -v eth0
 <p><strong>五、<code>ethtool</code> 某命令不支持</strong></p>
 <p>不是内核 bug，是 <code>fec_enet_ethtool_ops</code> 里对应成员没实现。查十六那张表，缺哪个退哪个。</p>
 <p>排查口诀四句：见 <code>19</code> 先看 PHY 不看 MAC；见 <code>timeout</code> 先看时钟不看代码；见 <code>permitted</code> 先看权限不看驱动；见「能用但不对」先看 <code>adjust_link</code>。</p>
-<ul>
-<li>见 <code>19</code> 先看 PHY，不看 MAC。</li>
-<li>见 <code>timeout</code> 先看时钟，不看代码。</li>
-<li>见 <code>permitted</code> 先看权限，不看驱动。</li>
-<li>见「能用但不对」先看 <code>adjust_link</code>。</li>
-</ul>
 <h2 id="二十五易错点速查" tabindex="-1">二十五、易错点速查 <a class="header-anchor" href="#二十五易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>

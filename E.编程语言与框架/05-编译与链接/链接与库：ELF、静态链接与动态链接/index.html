@@ -273,7 +273,7 @@
       +----------------------+            +----------------------+
 </code></pre></div></code></pre>
 <p>一句话记住：<strong>静态链接器按链接视图读 ELF，动态链接器按执行视图读 ELF</strong>。</p>
-<p>链接视图可以没有段表（program header table），<code>.o</code> 就是这样；执行视图可以没有节表（section header table），<code>strip</code> 之后的可执行文件接近这样。两者共用同一个文件头。</p>
+<p>链接视图可以没有段表（program header table），<code>.o</code> 就是这样；执行视图可以没有节表（section header table），普通 <code>strip</code> 之后还不行（节表还在，只是删了符号与调试节），要用 <code>sstrip</code> 这类工具把节表也去掉才接近这样。两者共用同一个文件头。</p>
 <h3 id="1.-e_type四种文件类型" tabindex="-1">1. e_type：四种文件类型 <a class="header-anchor" href="#1.-e_type四种文件类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>文件头里第一个关键字段就是 <code>e_type</code>。</p>
 <div class="table-wrap"><table><thead>
@@ -762,7 +762,7 @@ objdump -D -h hello_world.o &gt; hello_world.txt
 <p>几个点值得停下来看：</p>
 <p><strong>第 0 项是空的。</strong> <code>NULL</code> 类型，所有字段为 0。这是规范要求的占位，好处是「第 0 号节」可以用来表示 <code>SHN_UNDEF</code> 这个特殊索引，符号表里未定义符号的 <code>Ndx</code> 就写 0。</p>
 <p><strong><code>AX</code> 和 <code>WA</code> 这些标记。</strong> <code>.text</code> 是 <code>AX</code>，占内存且可执行；<code>.data</code> 和 <code>.bss</code> 是 <code>WA</code>，占内存且可写；<code>.rodata</code> 是 <code>A</code>，占内存、只读。而 <code>.symtab</code>、<code>.strtab</code>、<code>.rel.text</code>、<code>.comment</code> 都没有 <code>A</code> 标记——它们和程序执行无关，纯粹服务链接器。</p>
-<p><strong><code>.bss</code> 的 <code>Size</code> 是 0，类型是 <code>NOBITS</code>。</strong> 未初始化的全局变量 <code>hello_world_bss</code> 在这个节里，但 <code>.o</code> 里一个字节都不占。<code>NOBITS</code> 的意思是「有大小、无内容」，装载时按 size 分配内存并清零。<code>.o</code> 阶段它的 size 甚至是 0，具体大小要等链接器数完所有输入才算得出来。</p>
+<p><strong><code>.bss</code> 的 <code>Size</code> 是 0，类型是 <code>NOBITS</code>。</strong> 这里的 <code>hello_world_bss</code> 还是 <code>COMMON</code> 符号（见下节），没进 <code>.bss</code>，所以 <code>.bss</code> 是空的；<code>NOBITS</code> 的意思是「有大小、无内容」，装载时按 size 分配内存并清零。开了 <code>-fno-common</code> 之后未初始化全局变量会直接进 <code>.bss</code>，<code>.o</code> 里的 <code>.bss</code> 就有大小了。</p>
 <p><strong><code>ES</code> 是 entry size。</strong> <code>.rel.text</code> 的 <code>ES</code> 是 8，因为内容是一条条 8 字节的重定位项；<code>.symtab</code> 的 <code>ES</code> 是 16。<code>.text</code> 的 <code>ES</code> 是 0，因为正文段不是数组。</p>
 <p><strong><code>.rodata</code> 的 size 是 16。</strong> 字符串 <code>&quot;hello world!\n&quot;</code> 只有 13 个字节，加结尾 <code>\0</code> 是 14。但 <code>Al</code> 那一列写着 4，这个节按 4 字节对齐，所以补到 16。</p>
 <p><strong><code>Lk</code> 和 <code>Inf</code> 两列是有含义的引用。</strong> <code>.symtab</code> 的 <code>Lk</code> 是 11，指向 11 号节 <code>.strtab</code>——符号名存在那里。<code>Inf</code> 是 12，表示 12 号之前的符号项都是 LOCAL 的。<code>.rel.text</code> 的 <code>Lk</code> 是 10，指向符号表；<code>Inf</code> 是 1，表示这堆重定位作用在 1 号节 <code>.text</code> 上。</p>
@@ -841,8 +841,8 @@ gcc a.o b.o -o app
 </tr>
 <tr>
 <td style="text-align:left"><code>UNIQUE</code></td>
-<td style="text-align:left">GNU 扩展，同一名字全程序一份</td>
-<td style="text-align:left"><code>-fno-common</code> 之后的 C++ 模板静态成员</td>
+<td style="text-align:left">GNU 扩展，动态链接器保证整个进程里同名的只有一个</td>
+<td style="text-align:left">C++ 的 inline 函数与模板静态数据（vague linkage）</td>
 </tr>
 </tbody>
 </table></div><p>LOCAL 符号有个容易误解的地方：<strong>函数内部的临时变量不是 LOCAL 符号，它们压根不在符号表里</strong>。栈上的东西编译期没有固定地址，链接器不需要知道。</p>
@@ -1251,7 +1251,7 @@ nm -a libmyhello.a        <span class="hljs-comment"># 列出所有符号</span>
 nm -s libmyhello.a        <span class="hljs-comment"># 连索引一起列</span>
 </code></pre></div></code></pre>
 <p><code>ar -t libgcc.a</code> 会打出一长串名字，全是 <code>.o</code>：<code>_divsi3.o</code>、<code>_udivsi3.o</code>、<code>_muldi3.o</code>……这些是编译器在目标 CPU 缺少对应指令时调用的辅助函数。</p>
-<p>举个实例。ARM 处理器没有整数除法指令，C 代码里写 <code>/</code> 时，编译器生成不了单条 <code>div</code>，于是改成调用库函数：</p>
+<p>举个实例。这份 CodeSourcery 工具链面向的 ARMv5TE 没有整数除法指令，C 代码里写 <code>/</code> 时，编译器生成不了单条 <code>div</code>，于是改成调用库函数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">div_test</span><span class="hljs-params">(<span class="hljs-type">int</span> a, <span class="hljs-type">int</span> b)</span>
 {
     <span class="hljs-keyword">return</span> a / b;
@@ -1425,7 +1425,7 @@ file hello
   GNU_STACK      0x000000 0x00000000 0x00000000 0x00000 0x00000 RW  0x4
 </code></pre></div></code></pre>
 <p>第一个 <code>LOAD</code> 的 <code>VirtAddr</code> 是 <strong>0</strong>。这就是 PIC 的直接证据：代码段没有固定加载地址，加载到哪都行。相比之下，静态可执行文件的 <code>VirtAddr</code> 是写死的 <code>0x8000</code>。</p>
-<p>第二个 <code>LOAD</code> 的 <code>VirtAddr</code> 是 <code>0x85c0</code>，不是 <code>0x5c0</code>。因为代码段按 <code>0x8000</code> 对齐，数据段得跟在后面；库被加载到基址 <code>X</code> 时，数据段的运行时地址就是 <code>X + 0x85c0</code>。代码段在物理内存里只有一份，被所有进程共享——各进程页表指向同一批物理页；数据段不行，每个进程一份私有副本（写时复制）。<code>DYNAMIC</code> 段没有 <code>LOAD</code> 标记，不占进程地址空间，它是给 <code>ld.so</code> 看的说明书。</p>
+<p>第二个 <code>LOAD</code> 的 <code>VirtAddr</code> 是 <code>0x85c0</code>，不是 <code>0x5c0</code>。因为代码段按 <code>0x8000</code> 对齐，数据段得跟在后面；库被加载到基址 <code>X</code> 时，数据段的运行时地址就是 <code>X + 0x85c0</code>。代码段在物理内存里只有一份，被所有进程共享——各进程页表指向同一批物理页；数据段不行，每个进程一份私有副本（写时复制）。<code>DYNAMIC</code> 段不是 <code>PT_LOAD</code>，但它的内容（<code>.dynamic</code>）就在上面那个 RW 数据段里，是给 <code>ld.so</code> 看的说明书。</p>
 <h3 id="3.-.dynamic给动态链接器的说明书" tabindex="-1">3. <code>.dynamic</code>：给动态链接器的说明书 <a class="header-anchor" href="#3.-.dynamic给动态链接器的说明书"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Dynamic section at offset 0x5cc contains 24 entries:
   Tag        Type                         Name/Value
@@ -1479,7 +1479,7 @@ file hello
 <td style="text-align:left">加载行为标志</td>
 </tr>
 </tbody>
-</table></div><p><code>NEEDED</code> 那一条说 <code>libfoo.so</code> 依赖 <code>libc.so.6</code>。有意思的是这个库的源码里一个 libc 函数都没调，为什么还依赖？因为 <code>crti.o</code>、<code>crtn.o</code> 参与了它的构建，<code>call_gmon_start</code> 这类函数是从那儿来的。用 <code>-v</code> 编译能看到这些 <code>crt*.o</code> 一个个被送到链接器手上。</p>
+</table></div><p><code>NEEDED</code> 那一条说 <code>libfoo.so</code> 依赖 <code>libc.so.6</code>。有意思的是这个库的源码里一个 libc 函数都没调，为什么还依赖？因为 gcc 链接共享库时默认把 <code>-lc</code> 传给链接器（<code>crti.o</code>/<code>crtn.o</code> 只是启动桩）。用 <code>-v</code> 能看到这些选项和 <code>crt*.o</code> 一起送到链接器手上；<code>-Wl,--as-needed</code> 可以把没用到的依赖去掉。</p>
 <p><code>INIT</code> 指向的 <code>.init</code> 段反汇编如下，中间那段空白留给库作者放自己的初始化代码：</p>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-number">00000460</span> &lt;_init&gt;:
  <span class="hljs-number">460</span>:    e52de004     <span class="hljs-keyword">str</span>    <span class="hljs-built_in">lr</span>, [<span class="hljs-built_in">sp</span>, #-<span class="hljs-number">4</span>]!
@@ -1572,6 +1572,7 @@ readelf -r foo.o
 00000044  00000f02 R_ARM_ABS32       00000004   yyy
 0000004c  00000c02 R_ARM_ABS32       00000000   xxx
 </code></pre></div></code></pre>
+<p>（输出里那条 <code>printf</code> 来自另一份带 <code>printf</code> 调用的 foo.c，这段源码只涉及 <code>xxx</code>、<code>yyy</code> 两条 <code>R_ARM_ABS32</code>。）</p>
 <p><code>R_ARM_ABS32</code> 要往代码里填一个 32 位绝对地址。反汇编看清怎么填的：</p>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>   <span class="hljs-number">8</span>:   e59f2034        <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r2</span>, [<span class="hljs-built_in">pc</span>, <span class="hljs-number">#52</span>]   <span class="hljs-comment">; 44 &lt;.text+0x44&gt;</span>
    c:   e59f3034        <span class="hljs-keyword">ldr</span>     <span class="hljs-built_in">r3</span>, [<span class="hljs-built_in">pc</span>, <span class="hljs-number">#52</span>]   <span class="hljs-comment">; 48</span>
@@ -1659,9 +1660,9 @@ readelf -r foo_pic.o
 <td style="text-align:left"><code>ET_DYN</code></td>
 </tr>
 <tr>
-<td style="text-align:left">限制</td>
+<td style="text-align:left">附带效果</td>
 <td style="text-align:left">无</td>
-<td style="text-align:left">可以被随机加载，攻击者猜不到代码在哪</td>
+<td style="text-align:left">可被随机加载，攻击者猜不到代码在哪</td>
 </tr>
 </tbody>
 </table></div><pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>gcc -fPIE -pie main.c -o app_secure
@@ -1808,7 +1809,7 @@ gcc -Wl,-z,now -o app main.c -lmyfunc
 </tbody>
 </table></div><p><strong>Linux 的 <code>ld.so</code> 不在当前目录找库</strong>。这和 Windows 优先找 EXE 同级目录的行为相反。<code>.so</code> 和程序放一起却跑不起来，原因就在这。</p>
 <h3 id="4.-rpath-与-runpath" tabindex="-1">4. RPATH 与 RUNPATH <a class="header-anchor" href="#4.-rpath-与-runpath"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>早期 <code>ld</code> 写的是 <code>DT_RPATH</code>，它比 <code>LD_LIBRARY_PATH</code> 优先级高，于是运维遇到难题：测试想用环境变量切到新版本 <code>.so</code> 覆盖，做不到。<code>DT_RUNPATH</code> 就是来修这个的，它排在 <code>LD_LIBRARY_PATH</code> 之后。加 <code>--enable-new-dtags</code> 之后，现代 <code>ld</code> 会两个都写，<code>ld.so</code> 看到 <code>RUNPATH</code> 就忽略 <code>RPATH</code>。</p>
+<p>早期 <code>ld</code> 写的是 <code>DT_RPATH</code>，它比 <code>LD_LIBRARY_PATH</code> 优先级高，于是运维遇到难题：测试想用环境变量切到新版本 <code>.so</code> 覆盖，做不到。<code>DT_RUNPATH</code> 就是来修这个的，它排在 <code>LD_LIBRARY_PATH</code> 之后。旧版 <code>ld</code> 加 <code>--enable-new-dtags</code> 会两个都写，较新的 binutils 改成只写 <code>DT_RUNPATH</code>；<code>ld.so</code> 看到 <code>RUNPATH</code> 就忽略 <code>RPATH</code>。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>readelf -d ./app | grep -E <span class="hljs-string">&#x27;(RPATH|RUNPATH)&#x27;</span>
 </code></pre></div></code></pre>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code> 0x000000000000000f (RPATH)              Library rpath: [/data/lib]
@@ -1818,7 +1819,7 @@ gcc -Wl,-z,now -o app main.c -lmyfunc
 <p>软件要装到客户机器的未知路径，又不能要求用户配环境变量，用 <code>$ORIGIN</code>：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>gcc -Wl,-rpath,<span class="hljs-string">&#x27;$ORIGIN/../lib&#x27;</span> -o bin/app src/main.c -Llib -lmyfunc
 </code></pre></div></code></pre>
-<p><code>$ORIGIN</code> 是 <code>ld.so</code> 的内置宏，代表<strong>可执行文件所在目录的绝对路径</strong>。程序装在 <code>/opt/myapp/bin</code>，库在 <code>/opt/myapp/lib</code>，<code>ld.so</code> 自动算出正确路径；整套目录搬到 <code>/home/user/myapp</code> 也不用改。注意必须加单引号，否则 shell 会把 <code>$ORIGIN</code> 当自己的变量展开成空串。</p>
+<p><code>$ORIGIN</code> 是 <code>ld.so</code> 的内置宏，代表<strong>当前对象（可执行文件或被加载的 .so）所在目录的绝对路径</strong>。程序装在 <code>/opt/myapp/bin</code>，库在 <code>/opt/myapp/lib</code>，<code>ld.so</code> 自动算出正确路径；整套目录搬到 <code>/home/user/myapp</code> 也不用改。注意必须加单引号，否则 shell 会把 <code>$ORIGIN</code> 当自己的变量展开成空串。</p>
 <h3 id="6.-看清搜索过程" tabindex="-1">6. 看清搜索过程 <a class="header-anchor" href="#6.-看清搜索过程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>strace -e trace=open,openat ./app
 LD_DEBUG=files ./app
@@ -2048,7 +2049,7 @@ __attribute__((visibility(<span class="hljs-string">&quot;hidden&quot;</span>)))
 
 <span class="hljs-type">void</span> <span class="hljs-title function_">do_work</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span> { custom_logger(<span class="hljs-string">&quot;running&quot;</span>); }
 </code></pre></div></code></pre>
-<p>库给一个默认实现，主程序如果定义了同名的强符号，链接器自动用主程序那份，库里的被丢弃。框架留钩子、驱动做硬件抽象、单元测试替换依赖，都用这一招。配合 <code>if (custom_logger)</code> 可以判断外部有没有提供实现——弱符号未定义时它的地址是 0。</p>
+<p>库给一个默认实现，主程序如果定义了同名的强符号，链接器自动用主程序那份，库里的被丢弃。框架留钩子、驱动做硬件抽象、单元测试替换依赖，都用这一招。如果只写 <code>extern void custom_logger(const char *msg) __attribute__((weak));</code> 而不给默认实现，可以用 <code>if (custom_logger)</code> 判断外部有没有提供实现，未定义的弱符号地址是 0。</p>
 <h3 id="3.-符号版本" tabindex="-1">3. 符号版本 <a class="header-anchor" href="#3.-符号版本"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>nm -D</code> 的输出里常见 <code>puts@@GLIBC_2.2.5</code> 这种带 <code>@</code> 的写法。<code>@</code> 后面是版本号，<code>@@</code> 表示默认版本，单个 <code>@</code> 表示兼容用的旧版本。libc 靠这个让同一个符号有多个 ABI 变体：老二进制找 <code>memcpy@GLIBC_2.2.5</code>，新二进制找 <code>memcpy@@GLIBC_2.14</code>，两套实现共存于一个 <code>libc.so.6</code> 里。这就是为什么二十年前编的程序在今天的系统上还能跑。</p>
 <p>自己写库也能用版本脚本控制：</p>
@@ -2194,7 +2195,7 @@ nm -D --defined-only libfoo.so
 <tbody>
 <tr>
 <td style="text-align:left"><code>-h</code> / <code>-x</code></td>
-<td style="text-align:left">节表摘要 / 所有头信息（等价 <code>-a -f -h -r -t</code>）</td>
+<td style="text-align:left">节表摘要 / 所有头信息（等价 <code>-a -f -h -p -r -t</code>）</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>-t</code> / <code>-T</code></td>
@@ -2255,7 +2256,7 @@ objdump -T libfoo.so | grep foo
 <h2 id="十六elf-的滥用解释器劫持与脱壳" tabindex="-1">十六、ELF 的滥用：解释器劫持与脱壳 <a class="header-anchor" href="#十六elf-的滥用解释器劫持与脱壳"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>知道结构之后，这些玩法都是自然推论。</p>
 <h3 id="1.-解释器劫持" tabindex="-1">1. 解释器劫持 <a class="header-anchor" href="#1.-解释器劫持"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>场景：目标机器把可写盘挂成 <code>noexec</code>，或者内核监控非系统路径的程序执行。</p>
+<p>场景：目标文件没有执行位，或者内核监控非系统路径的 <code>execve</code>。注意 <code>noexec</code> 挂载靠这招绕不过去：<code>ld.so</code> 映射正文段时仍会被 <code>mmap(PROT_EXEC)</code> 拒掉。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>gcc hello.c -o hello
 ./hello                     <span class="hljs-comment"># 正常</span>
 <span class="hljs-built_in">chmod</span> -x hello
@@ -2273,7 +2274,7 @@ objdump -T libfoo.so | grep foo
 <h3 id="2.-脱壳删符号与破坏节表" tabindex="-1">2. 脱壳：删符号与破坏节表 <a class="header-anchor" href="#2.-脱壳删符号与破坏节表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>strip ./app
 </code></pre></div></code></pre>
-<p><code>strip</code> 前后 <code>readelf -S</code> 对比，删掉的是 <code>.debug_aranges</code>、<code>.debug_info</code>、<code>.debug_abbrev</code>、<code>.debug_line</code>、<code>.debug_str</code>、<code>.symtab</code>、<code>.strtab</code>、<code>.shstrtab</code> 这八个节，节头数量从 35 掉到 28。删的全是没有 <code>ALLOC</code> 标记的节，程序照样跑——因为执行只依赖段表。</p>
+<p><code>strip</code> 前后 <code>readelf -S</code> 对比，删掉的是 <code>.debug_aranges</code>、<code>.debug_info</code>、<code>.debug_abbrev</code>、<code>.debug_line</code>、<code>.debug_str</code>、<code>.symtab</code>、<code>.strtab</code> 这七个节，节头数量从 35 掉到 28（<code>.shstrtab</code> 留着，节名还靠它）。删的全是没有 <code>ALLOC</code> 标记的节，程序照样跑，因为执行只依赖段表。</p>
 <p>再狠一点：既然节表对执行不是必需品，那就故意破坏它。IDA、Ghidra 这类工具构建视图时要读节信息，节表一坏，分析工具报错退出；逆向人员只能改用动态调试，把内存 dump 出来，再按段表还原。线索就在段和节的映射关系里：一个段包含多个节，节按内存权限和特征分布。有详细日志的程序，还能写脚本从日志里批量恢复符号名。</p>
 <h3 id="3.-fuzzing把函数抽出来单独跑" tabindex="-1">3. Fuzzing：把函数抽出来单独跑 <a class="header-anchor" href="#3.-fuzzing把函数抽出来单独跑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>分析 IoT 固件里的定制 <code>httpd</code>，想 fuzz 某个处理输入的函数。走网络请求变异效率太低，前面的解析路径也太长。ELF 给了另一条路：动态链接的可执行文件是 <code>ET_DYN</code>，和 <code>.so</code> 类型相同。</p>
@@ -2338,7 +2339,7 @@ objdump -T libfoo.so | grep foo
 <tr>
 <td style="text-align:left"><code>libfoo.so.1: cannot open ...</code> 但 <code>libfoo.so</code> 明明在</td>
 <td style="text-align:left">缺 Soname 软链</td>
-<td style="text-align:left"><code>ln -s libfoo.so.1 libfoo.so</code> 或 <code>ldconfig</code></td>
+<td style="text-align:left"><code>ln -s libfoo.so.1.2.3 libfoo.so.1</code>（再 <code>ln -s libfoo.so.1 libfoo.so</code> 供链接期用）或 <code>ldconfig</code></td>
 </tr>
 </tbody>
 </table></div><p>几条排查顺序，按这个走省时间：</p>

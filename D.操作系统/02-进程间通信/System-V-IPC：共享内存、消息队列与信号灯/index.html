@@ -501,7 +501,7 @@ ipcs -l | grep -i <span class="hljs-string">&quot;max seg size&quot;</span>     
 <td style="text-align:left"><code>IPC_CREAT</code> / <code>IPC_EXCL</code> 加权限位</td>
 </tr>
 </tbody>
-</table></div><p>两个细节：<code>size</code> 一般给页大小的整数倍，虽然内核会向上取整，但你自己按页对齐能让映射长度和实际容量严格一致，省得算偏移时出错。另外，对已存在的段再次 <code>shmget</code> 时传的 <code>size</code> 小于段容量，内核不报错，直接返回原 ID——所以「传小 size 想缩容」是行不通的。</p>
+</table></div><p>两个细节：<code>size</code> 一般给页大小的整数倍，虽然内核会向上取整，但你自己按页对齐能让映射长度和实际容量严格一致，省得算偏移时出错。对已存在的段再次 <code>shmget</code> 时传的 <code>size</code> 小于段容量，内核不报错，直接返回原 ID——所以「传小 size 想缩容」是行不通的。</p>
 <h3 id="shmat" tabindex="-1">shmat <a class="header-anchor" href="#shmat"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -846,13 +846,13 @@ msgrcv(msgid, &amp;pkt, <span class="hljs-keyword">sizeof</span>(pkt.mtext), <sp
 <p><code>mtype</code> 用进程号也是个常见套路：发送端把自己的 <code>getpid()</code> 填进 <code>mtype</code>，接收端从收到的消息里反查是谁发的。比在正文里塞 PID 更省事。</p>
 <h3 id="优先级用负-msgtyp-实现高档先出" tabindex="-1">优先级：用负 msgtyp 实现「高档先出」 <a class="header-anchor" href="#优先级用负-msgtyp-实现高档先出"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>严格说 System V 消息队列是<strong>按类型选，不按优先级排</strong>。但利用 <code>msgtyp &lt; 0</code> 的语义可以模拟优先级队列：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 发送端：优先级数字越小越紧急，用 10 - priority 映射成 mtype */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 发送端：优先级数字越小越紧急，直接用 priority 当 mtype */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> PRIO_HIGH   1</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> PRIO_NORMAL 5</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> PRIO_LOW    9</span>
 
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">msgbuf</span> <span class="hljs-title">msg</span>;</span>
-msg.mtype = <span class="hljs-number">10</span> - priority;     <span class="hljs-comment">/* 高优先级 → 大 mtype */</span>
+msg.mtype = priority;          <span class="hljs-comment">/* 高优先级 → 小 mtype */</span>
 
 <span class="hljs-comment">/* 接收端：取类型最小的一条 —— 也就是优先级最高的 */</span>
 msgrcv(msgid, &amp;msg, <span class="hljs-keyword">sizeof</span>(msg.mtext), <span class="hljs-number">-10</span>, <span class="hljs-number">0</span>);
@@ -1630,7 +1630,7 @@ ipcs -s | awk -v me=<span class="hljs-string">&quot;<span class="hljs-variable">
 </code></pre></div></code></pre>
 <p><code>NR&gt;3</code> 是跳过表头。不同发行版的表头行数不一样，跑之前先 <code>ipcs -m</code> 看一眼实际输出，确认行号。</p>
 <h3 id="容器里的注意点" tabindex="-1">容器里的注意点 <a class="header-anchor" href="#容器里的注意点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>容器重启后 <code>/proc/sysvipc</code> 是跟着内核命名空间走的。默认情况下 IPC 命名空间和宿主机共享，容器里的残留会污染宿主机。要隔离，启动时加 <code>--ipc=private</code>（Docker）或给 Pod 配独立的 IPC namespace。这也解释了一个常见困惑：「容器里 <code>ipcs</code> 看到一堆陌生 ID」——那些是别的容器留下的，因为共享了 IPC namespace。</p>
+<p>容器重启后 <code>/proc/sysvipc</code> 是跟着 IPC 命名空间走的。Docker 默认给每个容器一份独立的 IPC namespace（<code>--ipc=private</code> 就是默认值），Kubernetes 也是每个 Pod 一份，容器里的残留不会污染宿主机。要共享宿主机才用 <code>--ipc=host</code> 或 <code>hostIPC: true</code>。这也解释了一个常见困惑：「容器里 <code>ipcs</code> 看到一堆陌生 ID」——那多半是同一个 IPC namespace 里的其他进程留下的。</p>
 <h2 id="十七易错点速查" tabindex="-1">十七、易错点速查 <a class="header-anchor" href="#十七易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排。每条都是真实会碰到的。</p>
 <div class="table-wrap"><table><thead>
@@ -1743,7 +1743,7 @@ ipcs -s | awk -v me=<span class="hljs-string">&quot;<span class="hljs-variable">
 </tr>
 </tbody>
 </table></div><p>再补三条不和表格混的：</p>
-<p><code>semop</code> 的 <code>nsops</code> 传 0：合法但不做事，返回 0。有人用它当空转，没意义。</p>
+<p><code>semop</code> 的 <code>nsops</code> 传 0：返回 -1，<code>errno = EINVAL</code>（<code>nsops</code> 必须不小于 1）。有人拿它当空转，调不通。</p>
 <p><code>ipcrm</code> 用 key 删的时候，key 是十六进制，前面要带 <code>0x</code>，跟 <code>ipcs</code> 输出里 <code>key</code> 列一致。</p>
 <p><code>ipcs</code> 的 <code>nattch</code> 列在某些内核版本里统计包含已 <code>IPC_RMID</code> 但未释放的挂载，所以看到「段已删但 nattch 不为 0」不要慌，等挂载进程退出就好。</p>
 <h2 id="附内核里是怎么实现的" tabindex="-1">附：内核里是怎么实现的 <a class="header-anchor" href="#附内核里是怎么实现的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>

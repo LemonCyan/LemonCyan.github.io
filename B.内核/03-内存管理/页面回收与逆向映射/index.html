@@ -572,7 +572,7 @@ min   ──  分配路径自己动手（直接回收），可睡眠的分配在
     <span class="hljs-keyword">return</span> address;
 }
 </code></pre></div></code></pre>
-<p>读法：<code>page-&gt;index</code> 是该页在文件内的偏移（字节为单位）；<code>vma-&gt;vm_pgoff</code> 是该 VMA 映射到文件内的偏移（页为单位）；先统一到页单位，相减得到该页在这个 VMA 里的页偏移；乘页大小加 <code>vma-&gt;vm_start</code>，就是这个 page frame 对应的虚拟地址。拿到虚拟地址和地址空间（<code>vma-&gt;vm_mm</code>），顺着各级页表就能取出 pte，再交给 <code>try_to_unmap_one</code>。</p>
+<p>读法：<code>page-&gt;index</code> 是该页在文件内的偏移（页为单位）；<code>vma-&gt;vm_pgoff</code> 是该 VMA 映射到文件内的偏移（页为单位）；相减得到该页在这个 VMA 里的页偏移；乘页大小加 <code>vma-&gt;vm_start</code>，就是这个 page frame 对应的虚拟地址。拿到虚拟地址和地址空间（<code>vma-&gt;vm_mm</code>），顺着各级页表就能取出 pte，再交给 <code>try_to_unmap_one</code>。</p>
 <p>这条路换来了什么：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -671,7 +671,7 @@ min   ──  分配路径自己动手（直接回收），可睡眠的分配在
 <p>page 什么时候进这座大厦？两种情况，最后都落到「把这个 page 的 <code>mapping</code> 指向它所属进程的 AV」：父子都没有 page frame 时，<code>do_anonymous_page</code> 分配页，调 <code>page_add_new_anon_rmap</code> 建立页与 VMA 的关系；父子共享匿名页、发生 write fault 时，分配新页，同样调 <code>page_add_new_anon_rmap</code>，代码在 <code>do_wp_page</code>。</p>
 <p>这么绕的结构到底为什么？用一个例子回答：P 进程某个 VMA 里有两类页，有物理页的和还没分配物理页的，跟踪有物理页的 A 和没分配的 B；P fork 出 P1 和 P2；P1 fork 出 P12；P1 访问 A，分配 page frame 2；P12 访问 B，分配 page frame 3；P2 访问 B，分配 page frame 1；P2 fork 出 P21。</p>
 <p>看共享范围：指向 AV_P 的页（<code>mapping</code> 指向 P 的 AV），会被任意 level 的子进程 VMA 共享，所以 AV_P 必须包含其子进程、孙进程的所有 VMA。而 AV_P1 只需要包含 P1 的子进程、孙进程的 VMA，可以肯定父进程 P 和兄弟进程 P2 的 VMA 不该在里面。大厦的结构正好符合这个范围：每一层的 AV 覆盖自己的子树，向上通过 <code>parent</code> 可达、向下通过红黑树可达，横向的兄弟关系不在同一棵树上。对比旧机制——所有进程的 VMA 都在一条链表上，父子兄弟一锅端；新机制下，树的结构就是共享范围的边界。</p>
-<p>回收时用这套结构 unmap 一个页：从 <code>struct page</code> 的 <code>mapping</code> 找到 AV，遍历它的红黑树拿到所有与该页相关的 VMA，逐个调 <code>try_to_unmap_one</code>。回到开头那个长临界区：服务进程 A fork 了 999 个子进程，A 有一个 VMA、1000 个页。旧机制下每次 unmap 都要扫 1000 个 VMA；新机制下只有顶层 A 的 AV 里挂着 1000 个 VMA，其他子进程的 AV 里 VMA 数是 1，临界区长度大幅下降。一百万个页共享一个 <code>anon_vma</code> 的场景直接消失了。</p>
+<p>回收时用这套结构 unmap 一个页：从 <code>struct page</code> 的 <code>mapping</code> 找到 AV，遍历它的红黑树拿到所有与该页相关的 VMA，逐个调 <code>try_to_unmap_one</code>。回到开头那个长临界区：服务进程 A fork 了 999 个子进程，A 有一个 VMA、1000 个页。旧机制下每次 unmap 都要扫 1000 个 VMA；新机制下只有顶层 A 的 AV 里挂着 1000 个 VMA，其他子进程的 AV 里 VMA 数是 1，临界区长度从 1000 个 VMA 降到该 AV 子树里的 VMA 数。一百万个页共享一个 <code>anon_vma</code> 的场景直接消失了。</p>
 <p>两代方案摆在一起：</p>
 <div class="table-wrap"><table><thead>
 <tr>

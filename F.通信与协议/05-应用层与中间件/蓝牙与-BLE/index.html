@@ -1464,9 +1464,9 @@ PHY 发空口，等 ACK
 </tr>
 <tr>
 <td>Write Request</td>
-<td>0x06</td>
+<td>0x12</td>
 <td>Client → Server</td>
-<td>Write Response 0x07</td>
+<td>Write Response 0x13</td>
 <td>有确认</td>
 <td>写配置、命令</td>
 </tr>
@@ -1480,17 +1480,17 @@ PHY 发空口，等 ACK
 </tr>
 <tr>
 <td>Prepare Write Request</td>
-<td>0x12</td>
+<td>0x16</td>
 <td>Client → Server</td>
-<td>Prepare Write Response 0x13</td>
+<td>Prepare Write Response 0x17</td>
 <td>有确认</td>
 <td>长写分段</td>
 </tr>
 <tr>
 <td>Execute Write Request</td>
-<td>0x16</td>
+<td>0x18</td>
 <td>Client → Server</td>
-<td>Execute Write Response 0x17</td>
+<td>Execute Write Response 0x19</td>
 <td>有确认</td>
 <td>提交长写</td>
 </tr>
@@ -1524,7 +1524,7 @@ PHY 发空口，等 ACK
 <p>Read By Type 用来发现。给一个 UUID 和 handle 范围，服务端返回所有匹配的属性。服务发现就靠它。</p>
 <p>Read 的坑：</p>
 <ul>
-<li>读长属性要多次，每次 offset 从 0 开始算，不是从上次响应长度累加错。</li>
+<li>读长属性要多次，Read Blob 的 offset 要从上次读到的长度往后累加，每次都从 0 开始会原地打转。</li>
 <li>读权限和加密要求不满足，返回 0x02 或 0x05/0x0F。</li>
 <li>动态值在两次读之间变了，拼出来的数据不完整。长属性要加版本号或校验。</li>
 </ul>
@@ -1821,7 +1821,7 @@ LTK = f5(DHKey, Na, Nb, A1, A2)
 <tr>
 <td>Mode 2</td>
 <td>Level 1</td>
-<td>无签名</td>
+<td>未认证配对 + 数据签名</td>
 </tr>
 <tr>
 <td>Mode 2</td>
@@ -1862,12 +1862,12 @@ LTK = f5(DHKey, Na, Nb, A1, A2)
 <tr>
 <td>Random Static</td>
 <td>11</td>
-<td>随机静态地址，设备生命周期内可不变</td>
+<td>随机静态地址，每次上电可重新生成，上电期间不变</td>
 <td>否</td>
 </tr>
 <tr>
 <td>Random Private Resolvable</td>
-<td>10</td>
+<td>01</td>
 <td>可解析私有地址，用 IRK 生成</td>
 <td>是</td>
 </tr>
@@ -1879,7 +1879,7 @@ LTK = f5(DHKey, Na, Nb, A1, A2)
 </tr>
 <tr>
 <td>Reserved</td>
-<td>01</td>
+<td>10</td>
 <td>保留</td>
 <td>—</td>
 </tr>
@@ -1888,9 +1888,9 @@ LTK = f5(DHKey, Na, Nb, A1, A2)
 <p>随机静态地址高两位必须是 11。它可以在每次上电时变，但连接期间不能变。变了会对端找不到。</p>
 <h3 id="8.2-rpa" tabindex="-1">8.2 RPA <a class="header-anchor" href="#8.2-rpa"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>可解析私有地址的生成：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>prand = 24 位随机数，高两位设为 10
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>prand = 24 位随机数，最高两位固定为 01（地址类型位），其余 22 位随机
 hash = ah(IRK, prand)
-RPA = hash || prand
+RPA = prand || hash   /* prand 是地址高 24 位，hash 是低 24 位 */
 </code></pre></div></code></pre>
 <p><code>ah</code> 是 AES-128 加密函数，输入 IRK 和 prand，输出 24 位 hash。</p>
 <p>解析时，接收方用自己存的 IRK 对 prand 算 hash，和地址里的 hash 比对。对得上就是自己人。</p>
@@ -1946,9 +1946,9 @@ RPA = hash || prand
 <ol>
 <li>客户端发 Exchange MTU Request，带自己的接收 MTU。</li>
 <li>服务端回 Exchange MTU Response，带自己的接收 MTU。</li>
-<li>双方各方向取最小值。</li>
+<li>之后客户端→服务端按服务端的接收 MTU 算，服务端→客户端按客户端的接收 MTU 算。</li>
 </ol>
-<p>例子：客户端说 517，服务端说 247。客户端发服务端的数据最多 247-3=244 字节；服务端发客户端的数据最多 517-3=514 字节，但客户端实际只能收 247，所以还是 244。</p>
+<p>例子：客户端在 Request 里说自己的接收 MTU 是 517，服务端在 Response 里说自己的接收 MTU 是 247。于是客户端发服务端的数据最多 247-3=244 字节（受服务端接收能力限制）；服务端发客户端的数据最多 517-3=514 字节（受客户端接收能力限制）。两个方向的实际上限可以不一样。</p>
 <p>MTU 范围 23–517。超过 517 的值会被拒绝或截断。</p>
 <p>Android 可以请求 517，实际拿到的常见 247 或 517，看手机和协议栈。iOS 常见 185 左右，具体机型不同（未验证）。</p>
 <h3 id="9.2-dle" tabindex="-1">9.2 DLE <a class="header-anchor" href="#9.2-dle"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2032,7 +2032,7 @@ RPA = hash || prand
 </table></div><p>这些是理想值，不含射频启动、信道切换、控制器开销。</p>
 <h3 id="9.4-吞吐估算" tabindex="-1">9.4 吞吐估算 <a class="header-anchor" href="#9.4-吞吐估算"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>单连接、单向 notify 的理论吞吐：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>每包有效载荷 = MTU - 3
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>每包有效载荷 = min(MTU - 3, DLE 载荷 - 4 - 3)   # DLE 251 时上限 244 字节
 每事件包数 = floor(连接事件可用时间 / 每包往返时间)
 吞吐 = 每包有效载荷 × 每事件包数 / 连接间隔
 </code></pre></div></code></pre>
@@ -2089,7 +2089,7 @@ RPA = hash || prand
 <td>251</td>
 <td>2M</td>
 <td>7.5 ms</td>
-<td>约 2.6 Mbps</td>
+<td>约 1.56 Mbps（受 DLE 251 限制）</td>
 <td>1–1.4 Mbps</td>
 </tr>
 </tbody>

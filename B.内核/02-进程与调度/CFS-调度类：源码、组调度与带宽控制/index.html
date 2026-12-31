@@ -288,7 +288,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <ol>
 <li><code>curr</code> 是当前在跑的实体。2. <code>update_curr()</code> 先把父进程到此刻的执行时间折算进 vruntime，不更新抄来的就是旧值。3. 子进程从父进程的 vruntime 起步。4. <code>initial=1</code> 表示新建，要受罚。5. 减掉本队列的 <code>min_vruntime</code>，把绝对值换成相对值。</li>
 </ol>
-<p>第 5 步是全文最该记住的一处：</p>
+<p>第 5 步是全文最关键的一处：</p>
 <blockquote>
 <p>CPU0 的 <code>min_vruntime</code> 是 1000000，创建时算出 vruntime 为 1000500。但这进程唤醒后落到 CPU1，CPU1 的 <code>min_vruntime</code> 是 9000000。不做归一化，它一上来就白捡 800 万领先，会疯狂占 CPU。先减后加之后：1000500 − 1000000 + 9000000 = 9000500，位置正常。</p>
 </blockquote>
@@ -303,7 +303,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <ol>
 <li><code>&lt;= 0</code> 直接返回，防止时钟回跳把 vruntime 往回推。 2. <code>calc_delta_fair()</code> 折虚拟时间，实质是 <code>__calc_delta(delta, NICE_0_LOAD, &amp;se-&gt;load)</code>：权重越大折出来越小。 3. 推 <code>min_vruntime</code>。 4. 带宽控制的扣账入口。素材原文把这一句删了，导致第十七章讲的「时间从哪扣」在后文凭空出现（勘误 5）。</li>
 </ol>
-<p><code>update_min_vruntime()</code> 在三个候选中取最小：队列自身的 <code>min_vruntime</code>（初值）、当前运行实体的 vruntime（<code>curr</code> 非空且 <code>on_rq</code>）、树最左节点的 vruntime。最后一句 <code>cfs_rq-&gt;min_vruntime = max_vruntime(cfs_rq-&gt;min_vruntime, vruntime)</code> 保证单调不减——省了它，后面新建的任务会拿到过小的初值，等于集体作弊。</p>
+<p><code>update_min_vruntime()</code> 在三个候选中取最小：队列自身的 <code>min_vruntime</code>（初值）、当前运行实体的 vruntime（<code>curr</code> 非空且 <code>on_rq</code>）、树最左节点的 vruntime。最后一句 <code>cfs_rq-&gt;min_vruntime = max_vruntime(cfs_rq-&gt;min_vruntime, vruntime)</code> 保证单调不减：省了它，后面新建的任务会拿到过小的初值，等于集体作弊。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">if</span> (curr) { <span class="hljs-keyword">if</span> (curr-&gt;on_rq) vruntime = curr-&gt;vruntime; <span class="hljs-keyword">else</span> curr = <span class="hljs-literal">NULL</span>; }
     <span class="hljs-keyword">if</span> (leftmost) {                       <span class="hljs-comment">/* 树非空，取最左 */</span>
         se = rb_entry(leftmost, <span class="hljs-keyword">struct</span> sched_entity, run_node);
@@ -324,7 +324,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
     se-&gt;vruntime = max_vruntime(se-&gt;vruntime, vruntime);    <span class="hljs-comment">/* 3 */</span>
 </code></pre></div></code></pre>
 <ol>
-<li>加一个 <code>sched_vslice()</code>，等于先欠一整个虚拟时间片。vruntime 越小越先跑，加就是罚。 2. 唤醒给补偿，减掉一个 <code>sysctl_sched_latency</code>，开了 <code>GENTLE_FAIR_SLEEPERS</code> 只减一半。 3. 奖励不许超额。睡 1ms 不许奖 3ms——那它睡一觉还赚了 2ms。你睡 100ms，奖你 3ms，没问题。</li>
+<li>加一个 <code>sched_vslice()</code>，等于先欠一整个虚拟时间片。vruntime 越小越先跑，加就是罚。 2. 唤醒给补偿，减掉一个 <code>sysctl_sched_latency</code>，开了 <code>GENTLE_FAIR_SLEEPERS</code> 只减一半。 3. 奖励不许超额。睡 1ms 不许奖 3ms，那它睡一觉还赚了 2ms。你睡 100ms，奖你 3ms，没问题。</li>
 </ol>
 <h3 id="5罚多少sched_vslice-与-sched_slice" tabindex="-1">5、罚多少：sched_vslice 与 sched_slice <a class="header-anchor" href="#5罚多少sched_vslice-与-sched_slice"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> u64 <span class="hljs-title function_">sched_vslice</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> cfs_rq *cfs_rq, <span class="hljs-keyword">struct</span> sched_entity *se)</span>
@@ -346,7 +346,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <li>本层队列的权重和。</li>
 <li><code>__calc_delta()</code> 在这里算占比再乘周期。队列权重 3072、se 权重 1024、周期 6ms，这个实体拿 6 × 1024 / 3072 = 2ms。</li>
 </ol>
-<p><code>sched_vslice()</code> 外层再套 <code>calc_delta_fair()</code>，把实际时间片换成虚拟时间片——树是按 vruntime 排的，罚也得罚虚拟时间。</p>
+<p><code>sched_vslice()</code> 外层再套 <code>calc_delta_fair()</code>，把实际时间片换成虚拟时间片，树是按 vruntime 排的，罚也得罚虚拟时间。</p>
 <h2 id="三放置策略select_task_rq_fair-与-wake_affine" tabindex="-1">三、放置策略：select_task_rq_fair 与 wake_affine <a class="header-anchor" href="#三放置策略select_task_rq_fair-与-wake_affine"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>三篇素材都没展开任务放置，只在 <code>wake_up_new_task()</code> 里带了一句。本章按 4.18.0 <code>fair.c</code> 补齐。判定标准和拓扑在 ⑥ 篇，这里只讲到「CFS 这层拿到哪几个 CPU、怎么挑」。 <code>sd_flag</code> 三选一：<code>SD_BALANCE_WAKE</code>（唤醒）、<code>SD_BALANCE_FORK</code>、<code>SD_BALANCE_EXEC</code>。<code>wake_flags</code> 里 <code>WF_SYNC</code> 表示 waker 唤醒后自己就去睡了，<code>WF_FORK</code> 表示 fork 出来的首次唤醒。只会在「配了对应 flag 的 sched domain」里挑 CPU。<code>WF_SYNC</code> 是强提示：调用方马上阻塞，wakee 放到 waker 的 CPU 上不亏，两个进程交替跑还能共享 cache。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">if</span> (sd_flag &amp; SD_BALANCE_WAKE) {
@@ -371,7 +371,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
         <span class="hljs-keyword">if</span> (want_affine) current-&gt;recent_used_cpu = cpu;
     }
 </code></pre></div></code></pre>
-<p><code>want_affine</code> 三个条件缺一不可：<code>!wake_wide(p)</code>——一个 waker 扇出一堆 wakee 时不许往一个 CPU 堆，否则调度延迟炸；<code>!wake_cap(p, cpu, prev_cpu)</code>——小核算力塞不下这个大任务，别硬留；<code>cpumask_test_cpu(...)</code>——亲和性写死了就不折腾。</p>
+<p><code>want_affine</code> 三个条件缺一不可：<code>!wake_wide(p)</code> 表示一个 waker 扇出一堆 wakee 时不许往一个 CPU 堆，否则调度延迟炸；<code>!wake_cap(p, cpu, prev_cpu)</code> 表示小核算力塞不下这个大任务，别硬留；<code>cpumask_test_cpu(...)</code> 表示亲和性写死了就不折腾。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">if</span> (sched_feat(WA_IDLE)) target = wake_affine_idle(this_cpu, prev_cpu, sync);
     <span class="hljs-keyword">if</span> (sched_feat(WA_WEIGHT) &amp;&amp; target == nr_cpumask_bits)
         target = wake_affine_weight(sd, p, this_cpu, prev_cpu, sync);
@@ -418,7 +418,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
     <span class="hljs-keyword">if</span> (!se) add_nr_running(rq, <span class="hljs-number">1</span>);
 </code></pre></div></code></pre>
 <ol>
-<li>沿 <code>se-&gt;parent</code> 往上，每层都要入队；组调度关掉时一次循环。 2. <code>on_rq</code> 已经是 1 就不必再插——父链上只要有一层在队，上面都不用动。 3. <code>enqueue_entity()</code> 干实事。</li>
+<li>沿 <code>se-&gt;parent</code> 往上，每层都要入队；组调度关掉时一次循环。 2. <code>on_rq</code> 已经是 1 就不必再插：父链上只要有一层在队，上面都不用动。 3. <code>enqueue_entity()</code> 干实事。</li>
 </ol>
 <p>4.18 的真实版本更长：前面有 <code>util_est_enqueue()</code>，主循环里判 <code>cfs_rq_throttled()</code> 提前 break，后面还有第二个 for 刷 <code>update_load_avg(UPDATE_TG)</code> 和 <code>update_cfs_group()</code>。真代码里 <code>h_nr_running</code> 的维护分两段（勘误 8）。</p>
 <h3 id="2enqueue_entity-六步" tabindex="-1">2、enqueue_entity 六步 <a class="header-anchor" href="#2enqueue_entity-六步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -433,7 +433,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 </code></pre></div></code></pre>
 <ol>
 <li>顺手结掉当前实体的执行时间。</li>
-<li>「先减后加」的「加」。<code>renorm &amp;&amp; curr</code> 那次加必须在 <code>update_curr()</code> 之前——当前任务自己归一，得按旧基准算完这段账再改。</li>
+<li>「先减后加」的「加」。<code>renorm &amp;&amp; curr</code> 那次加必须在 <code>update_curr()</code> 之前：当前任务自己归一，得按旧基准算完这段账再改。</li>
 <li>更新队列：<code>load.weight</code> 加 se 权重，<code>nr_running</code> 加一。</li>
 <li>只有唤醒才补偿。新建进程第一次入队不走这里，惩罚已在 <code>task_fork_fair()</code> 做完。</li>
 <li>真插红黑树，键是 vruntime。6. 置 <code>on_rq</code>。</li>
@@ -477,7 +477,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <td><code>__sched_period()</code>、<code>check_preempt_tick()</code></td>
 </tr>
 </tbody>
-</table></div><p>出队是严格对称的反操作：<code>update_load_sub()</code> 减权重、<code>list_del_init()</code> 摘链、<code>nr_running--</code>。没花招，讲究对称——少配一句，<code>cfs_rq-&gt;load.weight</code> 就慢慢漂，算出的时间片全错。5.10 起第 2 步删掉了，根 <code>cfs_rq-&gt;load</code> 与 <code>rq-&gt;load</code> 合并（勘误 10）。</p>
+</table></div><p>出队是严格对称的反操作：<code>update_load_sub()</code> 减权重、<code>list_del_init()</code> 摘链、<code>nr_running--</code>。没花招，讲究对称：少配一句，<code>cfs_rq-&gt;load.weight</code> 就慢慢漂，算出的时间片全错。5.10 起第 2 步删掉了，根 <code>cfs_rq-&gt;load</code> 与 <code>rq-&gt;load</code> 合并（勘误 10）。</p>
 <h3 id="4dequeue_entity" tabindex="-1">4、dequeue_entity <a class="header-anchor" href="#4dequeue_entity"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    for_each_sched_entity(se) { cfs_rq = cfs_rq_of(se); dequeue_entity(cfs_rq, se, flags); }
     <span class="hljs-keyword">if</span> (!se) sub_nr_running(rq, <span class="hljs-number">1</span>);
@@ -498,7 +498,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <li>没用完的时间片还回全局池，带宽控制的一环（二十）。</li>
 <li><code>DEQUEUE_SAVE</code> 且没 <code>DEQUEUE_MOVE</code> 时不许推 <code>min_vruntime</code>：这种出队后面要原样插回去，一推就罚了它。</li>
 </ol>
-<p>4.18 的 <code>dequeue_task_fair()</code> 还有两处 break：<code>if (cfs_rq_throttled(cfs_rq)) break;</code>，以及 <code>if (cfs_rq-&gt;load.weight) { se = parent_entity(se); set_next_buddy(se); break; }</code>——本层还有别的实体，父层就不用摘，顺手立 <code>next buddy</code> 让 <code>pick_next_task</code> 优先从这棵子树挑。原文省略了。</p>
+<p>4.18 的 <code>dequeue_task_fair()</code> 还有两处 break：<code>if (cfs_rq_throttled(cfs_rq)) break;</code>，以及 <code>if (cfs_rq-&gt;load.weight) { se = parent_entity(se); set_next_buddy(se); break; }</code>：本层还有别的实体，父层就不用摘，顺手立 <code>next buddy</code> 让 <code>pick_next_task</code> 优先从这棵子树挑。原文省略了。</p>
 <h2 id="五choose_next_task最左节点与-pick_next_entity" tabindex="-1">五、choose_next_task：最左节点与 pick_next_entity <a class="header-anchor" href="#五choose_next_task最左节点与-pick_next_entity"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1__enqueue_entity-与-u64-溢出" tabindex="-1">1、__enqueue_entity 与 u64 溢出 <a class="header-anchor" href="#1__enqueue_entity-与-u64-溢出"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">while</span> (*link) {
@@ -512,7 +512,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 { <span class="hljs-keyword">return</span> (s64)(a-&gt;vruntime - b-&gt;vruntime) &lt; <span class="hljs-number">0</span>; }
 </code></pre></div></code></pre>
 <p><code>tasks_timeline</code> 是 <code>rb_root_cached</code>，多缓存一个最左节点。<code>leftmost</code> 就是告诉插入逻辑「要不要更新缓存」，<code>O(1)</code> 拿到最小值。</p>
-<p><code>entity_before()</code> 不直接比大小，而是先减再强转 <code>s64</code>，为的是让溢出不影响排序。<code>vruntime</code> 是 <code>u64</code>、单位 ns，<code>2^64</code> ns 约 584 年。素材原文这里写成「264ns」（丢了下标），后面还有「264 + 5」「264 − 2」这种式子，全是 <code>2^64</code> 被吃掉上标（勘误 2、3）。 原文的例子：<code>a</code> 的 vruntime 是 101、<code>b</code> 是 100，<code>entity_before()</code> 返回假。假设 <code>a</code> 溢出，实际值 <code>2^64 + 5</code>，存下来是 5；<code>b</code> 即将溢出，值是 <code>2^64 − 2</code>。无论 <code>a</code> 是 5 还是 <code>2^64 + 5</code>，减法结果当 <code>s64</code> 看都是正数，结论一致。要读懂得知道负数在机器里怎么表示：<code>5 − (2^64 − 2)</code> 在模 2^64 下等于 7，当 <code>s64</code> 就是 +7，说明 <code>a</code> 在 <code>b</code> 之后。模运算把「跨溢出点」自动处理了。<code>max_vruntime()</code> 用同一个套路。</p>
+<p><code>entity_before()</code> 不直接比大小，而是先减再强转 <code>s64</code>，为的是让溢出不影响排序。<code>vruntime</code> 是 <code>u64</code>、单位 ns，<code>2^64</code> ns 约 584 年。素材原文这里写成「264ns」（丢了下标），后面还有「264 + 5」「264 − 2」这种式子，全是 <code>2^64</code> 被吃掉上标（勘误 2、3）。 原文的例子：<code>a</code> 的 vruntime 是 101、<code>b</code> 是 100，<code>entity_before()</code> 返回假。假设 <code>a</code> 溢出，实际值 <code>2^64 + 5</code>，存下来是 5；<code>b</code> 即将溢出，值是 <code>2^64 − 2</code>。无论 <code>a</code> 是 5 还是 <code>2^64 + 5</code>，减法结果当 <code>s64</code> 看都是正数，结论一致。要读懂它得知道负数在机器里怎么表示：<code>5 − (2^64 − 2)</code> 在模 2^64 下等于 7，当 <code>s64</code> 就是 +7，说明 <code>a</code> 在 <code>b</code> 之后。模运算把「跨溢出点」自动处理了。<code>max_vruntime()</code> 用同一个套路。</p>
 <h3 id="2pick_next_entity先看最左再看三个-buddy" tabindex="-1">2、pick_next_entity：先看最左，再看三个 buddy <a class="header-anchor" href="#2pick_next_entity先看最左再看三个-buddy"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">if</span> (!left || (curr &amp;&amp; entity_before(curr, left))) left = curr;  <span class="hljs-comment">/* 当前还最小 */</span>
     se = left;
@@ -565,7 +565,7 @@ __schedule() -&gt; pick_next_task_fair() -&gt; put_prev_task_fair()       (五)
 <ol>
 <li><code>on_rq</code> 还在说明是被抢占（<code>deactivate_task()</code> 没走过），得先结账。主动睡眠的在 <code>deactivate_task()</code> 里已经 <code>update_curr()</code> 过，跳过。</li>
 <li>带宽控制的 throttle 闸门，十八章展开。</li>
-<li>被抢占的塞回红黑树——跟第 6 步「摘下来」呼应。4. 刷 PELT，均衡要用。5. <code>curr</code> 清空。</li>
+<li>被抢占的塞回红黑树，跟第 6 步「摘下来」呼应。4. 刷 PELT，均衡要用。5. <code>curr</code> 清空。</li>
 <li>从树上摘掉。正在跑的实体不在红黑树里，这是 CFS 的硬约定，所以每处都得把 <code>curr</code> 单独拿出来比。</li>
 <li>宣布「现在我是当前」。8. 更新 <code>exec_start</code>，给 <code>update_curr()</code> 算 <code>delta_exec</code> 打基点。9. 记快照，<code>check_preempt_tick()</code> 靠它算「本轮跑了多久」。</li>
 </ol>
@@ -596,7 +596,7 @@ idle:
     }
 </code></pre></div></code></pre>
 <ol>
-<li>同类，交给调度类自己判——自己的任务自己最清楚。 2. 跨类，比类优先级。<code>for_each_class</code> 从最高类往下走，先撞见新任务的类就说明它优先级更高。典型场景：CFS 上跑着，唤醒一个 RT 任务。</li>
+<li>同类，交给调度类自己判：自己的任务自己最清楚。 2. 跨类，比类优先级。<code>for_each_class</code> 从最高类往下走，先撞见新任务的类就说明它优先级更高。典型场景：CFS 上跑着，唤醒一个 RT 任务。</li>
 </ol>
 <p>入队那一次检查在 <code>wake_up_new_task()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    __set_task_cpu(p, select_task_rq(p, task_cpu(p), SD_BALANCE_FORK, <span class="hljs-number">0</span>));  <span class="hljs-comment">/* 1 */</span>
@@ -686,7 +686,7 @@ idle:
 <td>vruntime 落后太多</td>
 </tr>
 </tbody>
-</table></div><p>最后一步把虚拟时间和实际时间直接比。原文说「看着像 bug，查了提交记录，作者意图是让权重小的任务更容易被抢占」——这句照抄，提交记录没逐条核对（附录标注）。</p>
+</table></div><p>最后一步把虚拟时间和实际时间直接比。原文说「看着像 bug，查了提交记录，作者意图是让权重小的任务更容易被抢占」，这句照抄，提交记录没逐条核对（附录标注）。</p>
 <h3 id="4置位之后schedule-与-__schedule" tabindex="-1">4、置位之后：schedule() 与 __schedule() <a class="header-anchor" href="#4置位之后schedule-与-__schedule"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* schedule()：一次调用会连切好几轮 */</span>
     <span class="hljs-keyword">do</span> { preempt_disable(); __schedule(<span class="hljs-literal">false</span>); sched_preempt_enable_no_resched(); }
@@ -728,7 +728,7 @@ preempt:
     resched_curr(rq);  <span class="hljs-keyword">if</span> (!se-&gt;on_rq || curr == rq-&gt;idle) <span class="hljs-keyword">return</span>;
     <span class="hljs-keyword">if</span> (sched_feat(LAST_BUDDY) &amp;&amp; scale &amp;&amp; entity_is_task(se)) set_last_buddy(se);
 </code></pre></div></code></pre>
-<p>几处容易漏：<code>scale = nr_running &gt;= sched_nr_latency</code>（默认 8），任务超过 8 个才允许玩 buddy，人少时提名 buddy 容易造成明显不公平；<code>find_matching_se()</code> 解决层级问题——<code>se</code> 和 <code>pse</code> 深度不同，比的不是同一层的实体，得顺着 <code>parent</code> 爬到共同父节点下的兄弟再比，素材原文没有这段，直接把不同层的两个实体丢给 <code>wakeup_preempt_entity()</code>，逻辑是错的（勘误 7）；原文那段代码本身用了 <code>curr</code> 却没声明，编译不过（勘误 6）；<code>throttled_hierarchy()</code> 提前返回，防止已 throttle 的队列被误判。</p>
+<p>几处容易漏：<code>scale = nr_running &gt;= sched_nr_latency</code>（默认 8），任务超过 8 个才允许玩 buddy，人少时提名 buddy 容易造成明显不公平；<code>find_matching_se()</code> 解决层级问题：<code>se</code> 和 <code>pse</code> 深度不同，比的不是同一层的实体，得顺着 <code>parent</code> 爬到共同父节点下的兄弟再比，素材原文没有这段，直接把不同层的两个实体丢给 <code>wakeup_preempt_entity()</code>，逻辑是错的（勘误 7）；原文那段代码本身用了 <code>curr</code> 却没声明，编译不过（勘误 6）；<code>throttled_hierarchy()</code> 提前返回，防止已 throttle 的队列被误判。</p>
 <h3 id="2wakeup_preempt_entity-与-wakeup_gran" tabindex="-1">2、wakeup_preempt_entity 与 wakeup_gran <a class="header-anchor" href="#2wakeup_preempt_entity-与-wakeup_gran"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* wakeup_preempt_entity()：三种返回值 */</span>
     s64 gran, vdiff = curr-&gt;vruntime - se-&gt;vruntime;
@@ -749,7 +749,7 @@ preempt:
      wakeup_preempt_entity(curr, se3) =  1
 </code></pre></div></code></pre>
 <p>方向别搞反：<code>vdiff = curr-&gt;vruntime - se-&gt;vruntime</code>，vruntime 越小越该跑。</p>
-<p><code>sysctl_sched_wakeup_granularity</code> 默认 1ms（<code>1 msec * (1 + ilog(ncpus))</code>）。这是实际时间，得折成虚拟时间才能跟 vruntime 比。传进去的是 <code>se</code>（被唤醒者）而不是 <code>curr</code>，故意的。源码注释写得很直白：用 <code>se</code> 就是惩罚轻任务——<code>se</code> 权重小，折出来的 <code>gran</code> 大，门槛高，更难抢；<code>se</code> 权重大，门槛低，容易抢。 不设门槛，任何一次唤醒都触发抢占。一个短连接服务端每次收包都唤醒一次就抢一次，上下文切换能把吞吐吃掉一大半。1ms 把「有意义的领先」和「噪声级领先」分开了。代价是延迟：真有个高优先级任务醒了，它要等到领先超过 1ms 才能抢。这就是 <code>WF_SYNC</code> 和 buddy 存在的理由——同步唤醒走 <code>wake_affine</code> 直接落同一个 CPU，不用抢；提名 <code>next</code> buddy 让它在 <code>pick_next_entity()</code> 里被优先考虑，绕开 tick 的等待。5.10 的 <code>wakeup_gran()</code> 签名没变，但更早的 4.14 是 <code>wakeup_gran(curr, se)</code> 双参数，跨版本读代码留意调用点。</p>
+<p><code>sysctl_sched_wakeup_granularity</code> 默认 1ms（<code>1 msec * (1 + ilog(ncpus))</code>）。这是实际时间，得折成虚拟时间才能跟 vruntime 比。传进去的是 <code>se</code>（被唤醒者）而不是 <code>curr</code>，故意的。源码注释写得很直白：用 <code>se</code> 就是惩罚轻任务：<code>se</code> 权重小，折出来的 <code>gran</code> 大，门槛高，更难抢；<code>se</code> 权重大，门槛低，容易抢。 不设门槛，任何一次唤醒都触发抢占。一个短连接服务端每次收包都唤醒一次就抢一次，上下文切换能把吞吐吃掉一大半。1ms 把「有意义的领先」和「噪声级领先」分开了。代价是延迟：真有个高优先级任务醒了，它要等到领先超过 1ms 才能抢。这就是 <code>WF_SYNC</code> 和 buddy 存在的理由：同步唤醒走 <code>wake_affine</code> 直接落同一个 CPU，不用抢；提名 <code>next</code> buddy 让它在 <code>pick_next_entity()</code> 里被优先考虑，绕开 tick 的等待。5.10 的 <code>wakeup_gran()</code> 签名没变，但更早的 4.14 是 <code>wakeup_gran(curr, se)</code> 双参数，跨版本读代码留意调用点。</p>
 <h2 id="九组调度要解决的问题一个用户开-1000-个进程怎么办" tabindex="-1">九、组调度要解决的问题：一个用户开 1000 个进程怎么办 <a class="header-anchor" href="#九组调度要解决的问题一个用户开-1000-个进程怎么办"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个用户，A 跑 9 个进程，B 跑 1 个。CFS 按调度实体分时间、权重都一样，于是 A 拿 90%，B 拿 10%。A 再开进程，B 继续掉。</p>
 <div class="table-wrap"><table><thead>
@@ -771,7 +771,7 @@ preempt:
 <td>1%</td>
 </tr>
 </tbody>
-</table></div><p>这不是 CFS 的 bug，是它的语义：它保证「实体之间公平」，不保证「用户之间公平」。多用户机器上这个语义要命——一个用户开一堆进程就能把别人的 CPU 挤没。 组调度（Group Scheduling）把「用户组」也做成一个调度实体，让它参与顶层竞争：</p>
+</table></div><p>这不是 CFS 的 bug，是它的语义：它保证「实体之间公平」，不保证「用户之间公平」。多用户机器上这个语义要命：一个用户开一堆进程就能把别人的 CPU 挤没。 组调度（Group Scheduling）把「用户组」也做成一个调度实体，让它参与顶层竞争：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>层级</th>
@@ -796,7 +796,7 @@ preempt:
 <td>50%</td>
 </tr>
 </tbody>
-</table></div><p>A 再开 100 个进程，B 还是 50%，只是 A 组内每人分得更少。这才是管理员要的语义：<strong>按付钱的比例分，不按进程数分</strong>。 代价是结构体变多：每个 <code>task_group</code> 在每个 CPU 上各配一个 group se 和一个 group cfs_rq，层级越深、CPU 越多，数量越吓人。每层的 vruntime、min_vruntime、load.weight 都得单独维护，入队出队要沿父链走一遍——这就是前四章那些 <code>for_each_sched_entity()</code> 的来由。</p>
+</table></div><p>A 再开 100 个进程，B 还是 50%，只是 A 组内每人分得更少。这才是管理员要的语义：<strong>按付钱的比例分，不按进程数分</strong>。 代价是结构体变多：每个 <code>task_group</code> 在每个 CPU 上各配一个 group se 和一个 group cfs_rq，层级越深、CPU 越多，数量越吓人。每层的 vruntime、min_vruntime、load.weight 都得单独维护，入队出队要沿父链走一遍，这就是前四章那些 <code>for_each_sched_entity()</code> 的来由。</p>
 <h2 id="十task_group-与调度实体cfs_rq-的层级结构" tabindex="-1">十、task_group 与调度实体：cfs_rq 的层级结构 <a class="header-anchor" href="#十task_group-与调度实体cfs_rq-的层级结构"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">task_group</span> {</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">cgroup_subsys_state</span> <span class="hljs-title">css</span>;</span>
@@ -910,7 +910,7 @@ preempt:
 <td>A 在 CPU1 的 4 个进程</td>
 </tr>
 </tbody>
-</table></div><p>一个 group se 在父队列上只算一个实体，背后拖着几十个任务。所以「CPU0 上 group se A 拿到的 CPU 时间，等于它 group cfs_rq 里所有进程拿到的时间之和」——这句是组调度的核心账本。 <code>nr_running</code> 数本队列的实体、不含子队列，给 <code>__sched_period()</code> 和 <code>check_preempt_tick()</code> 用；<code>h_nr_running</code> 数本队列加所有子孙队列，给 throttle/unthrottle 和均衡用。原文 4 CPU 的例子：根 cfs_rq 上 9 个 task se + 1 个 group se，<code>nr_running = 10</code>，<code>h_nr_running = 19</code>（多的 9 个在 group cfs_rq 里）。</p>
+</table></div><p>一个 group se 在父队列上只算一个实体，背后拖着几十个任务。所以「CPU0 上 group se A 拿到的 CPU 时间，等于它 group cfs_rq 里所有进程拿到的时间之和」，这句是组调度的核心账本。 <code>nr_running</code> 数本队列的实体、不含子队列，给 <code>__sched_period()</code> 和 <code>check_preempt_tick()</code> 用；<code>h_nr_running</code> 数本队列加所有子孙队列，给 throttle/unthrottle 和均衡用。原文 4 CPU 的例子：根 cfs_rq 上 9 个 task se + 1 个 group se，<code>nr_running = 10</code>，<code>h_nr_running = 19</code>（多的 9 个在 group cfs_rq 里）。</p>
 <h2 id="十一组内的进程选择leaf_cfs_rq_list-与-vruntime-的传递" tabindex="-1">十一、组内的进程选择：leaf_cfs_rq_list 与 vruntime 的传递 <a class="header-anchor" href="#十一组内的进程选择leaf_cfs_rq_list-与-vruntime-的传递"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1递归下降" tabindex="-1">1、递归下降 <a class="header-anchor" href="#1递归下降"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>组调度版的 <code>pick_next_task_fair()</code> 不加东西，就把五·4 那个 <code>do-while</code> 转成真循环：</p>
@@ -944,7 +944,7 @@ preempt:
 <td>入队顺序的临时锚点，保证父总在子之后</td>
 </tr>
 </tbody>
-</table></div><p>入队时 <code>enqueue_entity()</code> 末尾有 <code>if (cfs_rq-&gt;nr_running == 1) list_add_leaf_cfs_rq(cfs_rq);</code>——队列从空变非空才挂链，出队到空时摘掉。这条链主要给 <code>update_blocked_averages()</code> 用：CPU 上没任务跑的组，它的 <code>load_avg</code> 不会自己衰减，得周期性扫一遍所有叶子 cfs_rq 才更新。没有这条链，就得遍历整棵组树。<code>list_add_leaf_cfs_rq()</code> 那段代码讲究在顺序：必须保证父在子的后面，否则自底向上刷负载时会用到父的旧值，<code>tmp_alone_branch</code> 就是干这个的锚点。</p>
+</table></div><p>入队时 <code>enqueue_entity()</code> 末尾有 <code>if (cfs_rq-&gt;nr_running == 1) list_add_leaf_cfs_rq(cfs_rq);</code>，队列从空变非空才挂链，出队到空时摘掉。这条链主要给 <code>update_blocked_averages()</code> 用：CPU 上没任务跑的组，它的 <code>load_avg</code> 不会自己衰减，得周期性扫一遍所有叶子 cfs_rq 才更新。没有这条链，就得遍历整棵组树。<code>list_add_leaf_cfs_rq()</code> 那段代码讲究在顺序：必须保证父在子的后面，否则自底向上刷负载时会用到父的旧值，<code>tmp_alone_branch</code> 就是干这个的锚点。</p>
 <h3 id="3vruntime-在层级间怎么传" tabindex="-1">3、vruntime 在层级间怎么传 <a class="header-anchor" href="#3vruntime-在层级间怎么传"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>最容易读糊的地方。核心一句：<strong>每层有自己的 <code>min_vruntime</code>，<code>se-&gt;vruntime</code> 是相对它所在 cfs_rq 的</strong>。</p>
 <div class="table-wrap"><table><thead>
@@ -971,7 +971,7 @@ preempt:
 <td>从 task se 一路到根 group se</td>
 </tr>
 </tbody>
-</table></div><p>任务从 CPU0 迁到 CPU1，task se 减自己的加新的；它还在组里，group se 也要在各层减一次加一次。少做一层，那层的排序就错位。<code>task_tick_fair()</code> 那层 <code>for_each_sched_entity()</code> 也是这个道理：任务在 leaf cfs_rq 上跑，它的 group se 也在上层占着执行权，两层 <code>entity_tick()</code> 都得跑——每层的 <code>update_cfs_group()</code> 要刷权重，每层的 <code>check_preempt_tick()</code> 要判超支。任何一层超支，整个任务都得下来。</p>
+</table></div><p>任务从 CPU0 迁到 CPU1，task se 减自己的加新的；它还在组里，group se 也要在各层减一次加一次。少做一层，那层的排序就错位。<code>task_tick_fair()</code> 那层 <code>for_each_sched_entity()</code> 也是这个道理：任务在 leaf cfs_rq 上跑，它的 group se 也在上层占着执行权，两层 <code>entity_tick()</code> 都得跑：每层的 <code>update_cfs_group()</code> 要刷权重，每层的 <code>check_preempt_tick()</code> 要判超支。任何一层超支，整个任务都得下来。</p>
 <h2 id="十二用户组的权重se-load.weight-从哪来" tabindex="-1">十二、用户组的权重：se-&gt;load.weight 从哪来 <a class="header-anchor" href="#十二用户组的权重se-load.weight-从哪来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1task-senice-查表" tabindex="-1">1、task se：nice 查表 <a class="header-anchor" href="#1task-senice-查表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>load.weight</code> 来自 <code>sched_prio_to_weight[]</code>，nice 0 是 1024，每降一个 nice 大约 ×1.25：</p>
@@ -1028,7 +1028,7 @@ preempt:
 <td>不超过 <code>shares</code></td>
 </tr>
 </tbody>
-</table></div><p>这是「最简单的方式」，按 <code>cfs_rq-&gt;load.weight</code> 的比例切。真代码不这么算——它用 <code>avg.load_avg</code>，十四章。为什么不能按 <code>load.weight</code> 切：它是瞬时值，一入队一出队就变。按它算比例就得遍历所有 CPU 的 group cfs_rq 求和，跨 CPU 访问同一个全局变量，锁竞争能把系统拖死。于是换成 <code>avg.load_avg</code>：变化慢、可近似、每个 CPU 本地维护。代价是边界条件下有瞬变，十四章公式 (5)~(6) 就是补这个洞的。</p>
+</table></div><p>这是「最简单的方式」，按 <code>cfs_rq-&gt;load.weight</code> 的比例切。真代码不这么算：它用 <code>avg.load_avg</code>，十四章。为什么不能按 <code>load.weight</code> 切：它是瞬时值，一入队一出队就变。按它算比例就得遍历所有 CPU 的 group cfs_rq 求和，跨 CPU 访问同一个全局变量，锁竞争能把系统拖死。于是换成 <code>avg.load_avg</code>：变化慢、可近似、每个 CPU 本地维护。代价是边界条件下有瞬变，十四章公式 (5)~(6) 就是补这个洞的。</p>
 <h2 id="十三sched_slice-与组内时间分配" tabindex="-1">十三、sched_slice 与组内时间分配 <a class="header-anchor" href="#十三sched_slice-与组内时间分配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>不考虑组调度时，<code>time = sched_period * se-&gt;load.weight / cfs_rq-&gt;load.weight</code>。单核、2 个权重 1024 的进程：周期默认 6ms，每人 6 × 1024 / 2048 = 3ms。一层组调度（<code>shares = 1024</code>，组内 2 个进程也都是 1024）就再乘一个比例：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>                           se-&gt;load.weight            gse-&gt;load.weight
@@ -1061,7 +1061,7 @@ time = sched_period * ------------------------- * ------------------------
 <td>1.5ms</td>
 </tr>
 </tbody>
-</table></div><p>再嵌一层组就再乘一个比例。这个连乘就是 <code>sched_slice()</code> 里 <code>for_each_sched_entity()</code> 循环干的事（代码见二·5，此处不重复）：按 <code>nr_running</code> 算周期，<code>!se-&gt;on_rq</code> 给「马上入队但还没进去」的实体补一位，然后每层乘一次 <code>se-&gt;load.weight / cfs_rq-&gt;load.weight</code>。 <code>!se-&gt;on_rq</code> 那个分支值得留意：实体还没进队列，权重不在 <code>cfs_rq-&gt;load.weight</code> 里，得临时补一个 <code>lw</code> 加进去算。不补分母偏小，算出的时间片偏大。<code>task_fork_fair()</code> → <code>place_entity()</code> → <code>sched_vslice()</code> → <code>sched_slice()</code> 这条路上正好是「还没入队」，所以每次 fork 都会走到。</p>
+</table></div><p>再嵌一层组就再乘一个比例。这个连乘就是 <code>sched_slice()</code> 里 <code>for_each_sched_entity()</code> 循环干的事（代码见二·5，此处不重复）：按 <code>nr_running</code> 算周期，<code>!se-&gt;on_rq</code> 给「马上入队但还没进去」的实体补一位，然后每层乘一次 <code>se-&gt;load.weight / cfs_rq-&gt;load.weight</code>。 <code>!se-&gt;on_rq</code> 那个分支要注意：实体还没进队列，权重不在 <code>cfs_rq-&gt;load.weight</code> 里，得临时补一个 <code>lw</code> 加进去算。不补分母偏小，算出的时间片偏大。<code>task_fork_fair()</code> → <code>place_entity()</code> → <code>sched_vslice()</code> → <code>sched_slice()</code> 这条路上正好是「还没入队」，所以每次 fork 都会走到。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> u64 __sched_period(<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> nr_running)
 {
     <span class="hljs-keyword">if</span> (unlikely(nr_running &gt; sched_nr_latency))
@@ -1097,7 +1097,7 @@ time = sched_period * ------------------------- * ------------------------
 </tbody>
 </table></div><p><code>get_update_sysctl_factor()</code> 里 <code>cpus = min(num_online_cpus(), 8)</code>，所以 8 核以上缩放因子固定 4（4.18，<code>SCHED_TUNABLESCALING_LOG</code>）。</p>
 <h2 id="十四update_cfs_group-与-calc_group_shares-的公式来源" tabindex="-1">十四、update_cfs_group 与 calc_group_shares 的公式来源 <a class="header-anchor" href="#十四update_cfs_group-与-calc_group_shares-的公式来源"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>三处调用：<code>enqueue_entity()</code>、<code>dequeue_entity()</code>、<code>entity_tick()</code>。含义一样——组内成员变了或负载变了，group se 在父队列上的权重得重算。</p>
+<p>三处调用：<code>enqueue_entity()</code>、<code>dequeue_entity()</code>、<code>entity_tick()</code>。含义一样：组内成员变了或负载变了，group se 在父队列上的权重得重算。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">cfs_rq</span> *<span class="hljs-title">gcfs_rq</span> =</span> group_cfs_rq(se);              <span class="hljs-comment">/* 1 */</span>
     <span class="hljs-keyword">if</span> (!gcfs_rq) <span class="hljs-keyword">return</span>;
     <span class="hljs-keyword">if</span> (throttled_hierarchy(gcfs_rq)) <span class="hljs-keyword">return</span>;                <span class="hljs-comment">/* 2 */</span>
@@ -1110,7 +1110,7 @@ time = sched_period * ------------------------- * ------------------------
     reweight_entity(cfs_rq_of(se), se, shares, runnable);   <span class="hljs-comment">/* 4 */</span>
 </code></pre></div></code></pre>
 <ol>
-<li>拿 group se 对应的 group cfs_rq。task se 直接返回，它没组。 2. 组被 throttle 了就不刷——原文没这条，是 4.18 真实代码（勘误 13）。被 throttle 的队列不动权重，免得解锁时账对不上。 3. 算新权重。4. <code>reweight_entity()</code> 落地。</li>
+<li>拿 group se 对应的 group cfs_rq。task se 直接返回，它没组。 2. 组被 throttle 了就不刷，原文没这条，是 4.18 真实代码（勘误 13）。被 throttle 的队列不动权重，免得解锁时账对不上。 3. 算新权重。4. <code>reweight_entity()</code> 落地。</li>
 </ol>
 <p><code>calc_group_runnable()</code> 算 <code>runnable_weight</code>（参与均衡、扣掉阻塞负载），<code>calc_group_shares()</code> 算 <code>load.weight</code>（参与时间片分配）。两个值，两套用途。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    tg_shares = READ_ONCE(tg-&gt;shares);  load = max(scale_load_down(cfs_rq-&gt;load.weight), cfs_rq-&gt;avg.load_avg);
@@ -1125,7 +1125,7 @@ ge-&gt;load.weight = -------------------------------------------------
                    tg-&gt;load_avg - grq-&gt;tg_load_avg_contrib + load
 load = max(grq-&gt;load.weight, grq-&gt;avg.load_avg)
 </code></pre></div></code></pre>
-<p><code>tg-&gt;load_avg</code> 是这个组所有 group cfs_rq 的负载贡献和。<code>grq-&gt;tg_load_avg_contrib</code> 是「本队列上次已计入的值」，减掉再加回当前 <code>load</code>，等于用差分更新绕过遍历所有 CPU。<code>clamp_t(...)</code> 卡上下界：<code>MIN_SHARES = 2</code>、<code>MAX_SHARES = 262144</code>，上界必须是 <code>tg_shares</code>——一个 CPU 上的 group se 不许拿到比整个组还多的权重。</p>
+<p><code>tg-&gt;load_avg</code> 是这个组所有 group cfs_rq 的负载贡献和。<code>grq-&gt;tg_load_avg_contrib</code> 是「本队列上次已计入的值」，减掉再加回当前 <code>load</code>，等于用差分更新绕过遍历所有 CPU。<code>clamp_t(...)</code> 卡上下界：<code>MIN_SHARES = 2</code>、<code>MAX_SHARES = 262144</code>，上界必须是 <code>tg_shares</code>：一个 CPU 上的 group se 不许拿到比整个组还多的权重。</p>
 <h3 id="公式怎么来的" tabindex="-1">公式怎么来的 <a class="header-anchor" href="#公式怎么来的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>起点是「按 load.weight 比例分」，分母是全局求和，跨 CPU 太贵，换成平均负载近似：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>                    tg-&gt;shares * grq-&gt;load.weight
@@ -1170,7 +1170,7 @@ ge-&gt;load.weight = -----------------------------                  (6)
 <td>近似但开销小</td>
 </tr>
 </tbody>
-</table></div><p>代码里 <code>load = max(scale_load_down(cfs_rq-&gt;load.weight), cfs_rq-&gt;avg.load_avg)</code> 对应 (6) 的 <code>max(...)</code>；<code>tg_weight -= tg_load_avg_contrib; tg_weight += load;</code> 对应 <code>tg-&gt;load_avg - grq-&gt;avg.load_avg + load</code>。 <code>tg-&gt;load_avg</code> 的差量更新在 <code>update_tg_load_avg()</code> 里，门限是 <code>tg_load_avg_contrib / 64</code>，不是固定值。原文举了「差值到 2000 才更新，<code>tg-&gt;load_avg</code> 依次变成 2000、4000」，那个 2000 只是示意，真实门限随 contrib 浮动（勘误 12）。<code>tg-&gt;load_avg</code> 是全局共享变量，多 CPU 同时写。靠差分更新把写频率压下来，代价是它只能是「近似」和——这正是 (3) 里那个 <code>~=</code> 的来源。</p>
+</table></div><p>代码里 <code>load = max(scale_load_down(cfs_rq-&gt;load.weight), cfs_rq-&gt;avg.load_avg)</code> 对应 (6) 的 <code>max(...)</code>；<code>tg_weight -= tg_load_avg_contrib; tg_weight += load;</code> 对应 <code>tg-&gt;load_avg - grq-&gt;avg.load_avg + load</code>。 <code>tg-&gt;load_avg</code> 的差量更新在 <code>update_tg_load_avg()</code> 里，门限是 <code>tg_load_avg_contrib / 64</code>，不是固定值。原文举了「差值到 2000 才更新，<code>tg-&gt;load_avg</code> 依次变成 2000、4000」，那个 2000 只是示意，真实门限随 contrib 浮动（勘误 12）。<code>tg-&gt;load_avg</code> 是全局共享变量，多 CPU 同时写。靠差分更新把写频率压下来，代价是它只能是「近似」和，这正是 (3) 里那个 <code>~=</code> 的来源。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-type">long</span> delta = cfs_rq-&gt;avg.load_avg - cfs_rq-&gt;tg_load_avg_contrib;  <span class="hljs-keyword">if</span> (cfs_rq-&gt;tg == &amp;root_task_group) <span class="hljs-keyword">return</span>;
     <span class="hljs-keyword">if</span> (force || <span class="hljs-built_in">abs</span>(delta) &gt; cfs_rq-&gt;tg_load_avg_contrib / <span class="hljs-number">64</span>) {
         atomic_long_add(delta, &amp;cfs_rq-&gt;tg-&gt;load_avg);
@@ -1179,7 +1179,7 @@ ge-&gt;load.weight = -----------------------------                  (6)
 </code></pre></div></code></pre>
 <p>原文结尾那段感慨留着：一堆近似加上参数调整，看到结果一头雾水很正常，看不懂时退回到功能刚加进去的那版代码，再顺着提交记录一笔一笔看。</p>
 <h2 id="十五带宽控制是什么quota--period--runtime" tabindex="-1">十五、带宽控制是什么：quota / period / runtime <a class="header-anchor" href="#十五带宽控制是什么quota--period--runtime"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>单进程系统把某个进程限到 50%，到点就停、CPU 空闲——看着没意义。两种场景是刚需：这个进程属于「只付了这么多 CPU 时间」的客户；或者要保证严格资源隔离，不许某个租户偶尔爆发把别人挤死。付多少钱享受多少服务，这就是带宽控制（CPU bandwidth control）的定位，只管 <code>SCHED_NORMAL</code> 类。要开这个功能需要 <code>CONFIG_FAIR_GROUP_SCHED</code> 和 <code>CONFIG_CFS_BANDWIDTH</code>。</p>
+<p>单进程系统把某个进程限到 50%，到点就停、CPU 空闲，看着没意义。两种场景是刚需：这个进程属于「只付了这么多 CPU 时间」的客户；或者要保证严格资源隔离，不许某个租户偶尔爆发把别人挤死。付多少钱享受多少服务，这就是带宽控制（CPU bandwidth control）的定位，只管 <code>SCHED_NORMAL</code> 类。要开这个功能需要 <code>CONFIG_FAIR_GROUP_SCHED</code> 和 <code>CONFIG_CFS_BANDWIDTH</code>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>词</th>
@@ -1336,7 +1336,7 @@ ge-&gt;load.weight = -----------------------------                  (6)
         resched_curr(rq_of(cfs_rq));                     <span class="hljs-comment">/* 4 */</span>
 </code></pre></div></code></pre>
 <ol>
-<li>跑多少扣多少，先扣再 expire：这段会跨 period 边界，得按旧 period 记账。 2. 还有剩就走人，绝大多数情况。3. 不够了找全局池要。 4. 要不到置 <code>TIF_NEED_RESCHED</code>。这里<strong>不</strong>做 throttle——throttle 要等调度发生、<code>put_prev_entity()</code> 里才做，因为此刻还拿着 rq 锁、任务还在 CPU 上跑。</li>
+<li>跑多少扣多少，先扣再 expire：这段会跨 period 边界，得按旧 period 记账。 2. 还有剩就走人，绝大多数情况。3. 不够了找全局池要。 4. 要不到置 <code>TIF_NEED_RESCHED</code>。这里<strong>不</strong>做 throttle：throttle 要等调度发生、<code>put_prev_entity()</code> 里才做，因为此刻还拿着 rq 锁、任务还在 CPU 上跑。</li>
 </ol>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    min_amount = sched_cfs_bandwidth_slice() - cfs_rq-&gt;runtime_remaining;  <span class="hljs-comment">/* 1 */</span>
     <span class="hljs-keyword">if</span> (cfs_b-&gt;quota == RUNTIME_INF)                        <span class="hljs-comment">/* 2 不限，要多少给多少 */</span>
@@ -1353,7 +1353,7 @@ ge-&gt;load.weight = -----------------------------                  (6)
     <span class="hljs-keyword">return</span> cfs_rq-&gt;runtime_remaining &gt; <span class="hljs-number">0</span>;                   <span class="hljs-comment">/* 6 到底申请到没有 */</span>
 </code></pre></div></code></pre>
 <ol>
-<li>申请量补到 <code>runtime_remaining</code> 回正即可，不是无脑要一整片。切片默认 5ms。 6. 返回「有没有申请到」。<code>runtime_remaining &gt; 0</code> 才算成功——补了一点还是负的，额度增加了但依然 <code>&lt;= 0</code>，返回 0。</li>
+<li>申请量补到 <code>runtime_remaining</code> 回正即可，不是无脑要一整片。切片默认 5ms。 6. 返回「有没有申请到」。<code>runtime_remaining &gt; 0</code> 才算成功：补了一点还是负的，额度增加了但依然 <code>&lt;= 0</code>，返回 0。</li>
 </ol>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1430,7 +1430,7 @@ ge-&gt;load.weight = -----------------------------                  (6)
 <p>顺着 <code>cfs_rq-&gt;tg</code> 往下遍历所有子组，对每个调 <code>tg_throttle_down()</code> 增 <code>throttle_count</code>。父组被限，子组自然也跑不了。</p>
 </li>
 <li>
-<p>从父队列红黑树摘掉。摘完 <code>pick_next_entity()</code> 顺着树往下钻就碰不到它——这是 throttle 的本质手段。</p>
+<p>从父队列红黑树摘掉。摘完 <code>pick_next_entity()</code> 顺着树往下钻就碰不到它，这是 throttle 的本质手段。</p>
 </li>
 <li>
 <p>父队列只剩它一个实体（<code>load.weight</code> 变 0）时，父层也得摘；某层还有别的实体，再往上就不能摘，那些人还要跑。</p>
@@ -1581,9 +1581,9 @@ next:
         <span class="hljs-keyword">if</span> (!remaining) <span class="hljs-keyword">break</span>;
     }
 </code></pre></div></code></pre>
-<p>补到正数才 unthrottle。补了还不够（欠太多）继续挂着，下个 period 再说。<code>remaining</code> 耗完就 break。公平性靠先来先得——被 throttle 早的排在链前面先拿到时间。不保证绝对公平，但保证不饿死。</p>
+<p>补到正数才 unthrottle。补了还不够（欠太多）继续挂着，下个 period 再说。<code>remaining</code> 耗完就 break。公平性靠先来先得：被 throttle 早的排在链前面先拿到时间。不保证绝对公平，但保证不饿死。</p>
 <h3 id="slack-timer把没用完的还回去" tabindex="-1">slack timer：把没用完的还回去 <a class="header-anchor" href="#slack-timer把没用完的还回去"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>cfs_rq 申请了 5ms，上面只有一个进程，跑 0.5ms 就睡了，整个 group se 被 dequeue。剩的 4.5ms 归谁？不还，这 4.5ms 就锁死在这队列里，而别的 CPU 上的 cfs_rq 会因为全局池只剩 4ms 申请不到 5ms、被 throttle——实际可用 8.5ms 却在那干等。</p>
+<p>cfs_rq 申请了 5ms，上面只有一个进程，跑 0.5ms 就睡了，整个 group se 被 dequeue。剩的 4.5ms 归谁？不还，这 4.5ms 就锁死在这队列里，而别的 CPU 上的 cfs_rq 会因为全局池只剩 4ms 申请不到 5ms、被 throttle，实际可用 8.5ms 却在那干等。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    s64 slack_runtime = cfs_rq-&gt;runtime_remaining - min_cfs_rq_runtime;   <span class="hljs-comment">/* 1 */</span>
     <span class="hljs-keyword">if</span> (slack_runtime &lt;= <span class="hljs-number">0</span>) <span class="hljs-keyword">return</span>;
     <span class="hljs-keyword">if</span> (cfs_b-&gt;quota != RUNTIME_INF &amp;&amp;
@@ -1597,7 +1597,7 @@ next:
     cfs_rq-&gt;runtime_remaining -= slack_runtime;                          <span class="hljs-comment">/* 4 */</span>
 </code></pre></div></code></pre>
 <ol>
-<li><code>min_cfs_rq_runtime</code> 是 1ms。留一点在自己手里——队列马上会有任务，全还回去下次还得重新申请，白折腾。剩不到 1ms 就不还。 3. 开 <code>slack_timer</code> 有条件：池子里的时间够发一个最小切片（&gt; 5ms），且确实有被 throttle 的在等。当前持有 rq 锁，不能直接 unthrottle（那要动别的 rq），推给定时器。 4. 无论还成功没有，本地额度都要减掉。注释直白：还不了也别再试第二次。</li>
+<li><code>min_cfs_rq_runtime</code> 是 1ms。留一点在自己手里：队列马上会有任务，全还回去下次还得重新申请，白折腾。剩不到 1ms 就不还。 3. 开 <code>slack_timer</code> 有条件：池子里的时间够发一个最小切片（&gt; 5ms），且确实有被 throttle 的在等。当前持有 rq 锁，不能直接 unthrottle（那要动别的 rq），推给定时器。 4. 无论还成功没有，本地额度都要减掉。注释直白：还不了也别再试第二次。</li>
 </ol>
 <p><code>slack_timer</code> 的回调 <code>do_sched_cfs_slack_timer()</code> 干三件事：<code>runtime_refresh_within(cfs_b, min_bandwidth_expiration)</code> 检查 period 定时器是不是马上到点（2ms 内），是就撒手让它刷；池子里时间够一个切片才继续；然后复用 <code>distribute_cfs_runtime()</code> 尽力而为，最后把实际发出去的量从 <code>cfs_b-&gt;runtime</code> 扣掉。</p>
 <div class="table-wrap"><table><thead>
@@ -1633,7 +1633,7 @@ next:
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>max(c_i) &lt;= C        每个子组不超过父组
 \Sum(c_i) &gt;= C        子组总和可以超过父组
 </code></pre></div></code></pre>
-<p>第二条容易误解：允许超额配置，是故意的。父组 100%、三个子组各 60%，加起来 180%——只要不同时打满，这就是合理的资源规划。真超了，谁先抢到算谁的。</p>
+<p>第二条容易误解：允许超额配置，是故意的。父组 100%、三个子组各 60%，加起来 180%，只要不同时打满，这就是合理的资源规划。真超了，谁先抢到算谁的。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>原因</th>
@@ -1709,7 +1709,7 @@ next:
 <td>需 <code>CONFIG_RT_GROUP_SCHED</code></td>
 </tr>
 </tbody>
-</table></div><p>cgroup v2 对照：<code>cpu.max</code> 收 <code>&quot;quota period&quot;</code> 两个字段（quota 可写 <code>max</code>），单位微秒；<code>cpu.weight</code> 是 1 ~ 10000、默认 100，换算关系 <code>weight = shares × 100 / 1024</code>；<code>cpu.stat</code> 里 <code>throttled_time</code>（ns）变成 <code>throttled_usec</code>（µs）。<code>cpu.shares</code> 的范围来自 <code>MIN_SHARES = 2</code>、<code>MAX_SHARES = 1 &lt;&lt; 18 = 262144</code>；v2 的默认 100 对应 <code>shares = 1024</code>，写 10000 对应 <code>shares = 102400</code>——上限比 v1 松，但是另一套刻度。</p>
+</table></div><p>cgroup v2 对照：<code>cpu.max</code> 收 <code>&quot;quota period&quot;</code> 两个字段（quota 可写 <code>max</code>），单位微秒；<code>cpu.weight</code> 是 1 ~ 10000、默认 100，换算关系 <code>weight = shares × 100 / 1024</code>；<code>cpu.stat</code> 里 <code>throttled_time</code>（ns）变成 <code>throttled_usec</code>（µs）。<code>cpu.shares</code> 的范围来自 <code>MIN_SHARES = 2</code>、<code>MAX_SHARES = 1 &lt;&lt; 18 = 262144</code>；v2 的默认 100 对应 <code>shares = 1024</code>，写 10000 对应 <code>shares = 102400</code>，上限比 v1 松，但是另一套刻度。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 限到 100%（一个 CPU 的算力）</span>
 <span class="hljs-built_in">echo</span> 250000 &gt; cpu.cfs_quota_us
 <span class="hljs-built_in">echo</span> 250000 &gt; cpu.cfs_period_us
@@ -1759,7 +1759,7 @@ next:
 </tr>
 </tbody>
 </table></div><p>两条调参经验，都是原文结论：period 越大，吞吐越高（每次 throttle/unthrottle 都有开销，稀一点开销少），代价是超支时一次被停更久、抖动大；period 越小，延迟越低（任务最多等一个 period 就能重新拿到时间片），代价是切换频繁。</p>
-<p>quota 和 period 都能到 1000ms 上限，但 quota 是「每 period 多少时间」，允许超过 period（200% 那个例子），所以两个上限是不同约束：period 卡在 1s，quota 只受「至少 1ms」这一侧限制。 <code>cpu.stat</code> 输出 <code>nr_periods</code>、<code>nr_throttled</code>、<code>throttled_time</code> 三行。<code>nr_throttled / nr_periods</code> 就是超支概率：<code>nr_throttled</code> 接近 <code>nr_periods</code> 说明 quota 设小了，任务长期在限额边缘；只有零星几次，说明是偶发峰值。<code>throttled_time</code> 单位 ns（v1），看趋势。v2 上同一份信息叫 <code>throttled_usec</code>，别拿 ns 的数去跟时间戳比。切片默认 5000 微秒，路径 <code>/proc/sys/kernel/sched_cfs_bandwidth_slice_us</code>。调大，申请次数少、开销低，但粒度粗——一个 cfs_rq 会一次攥住一大块，别的 CPU 上的队列申请不到就被 throttle；调小反之。</p>
+<p>period 的上限是 1000ms，范围 1ms~1s；quota 只要求不小于 1ms（或写 -1），没有上限——它是「每 period 最多给多少时间」，允许超过 period，所以 200% 那个例子里 quota=1000ms、period=500ms 才成立。 <code>cpu.stat</code> 输出 <code>nr_periods</code>、<code>nr_throttled</code>、<code>throttled_time</code> 三行。<code>nr_throttled / nr_periods</code> 就是超支概率：<code>nr_throttled</code> 接近 <code>nr_periods</code> 说明 quota 设小了，任务长期在限额边缘；只有零星几次，说明是偶发峰值。<code>throttled_time</code> 单位 ns（v1），看趋势。v2 上同一份信息叫 <code>throttled_usec</code>，别拿 ns 的数去跟时间戳比。切片默认 5000 微秒，路径 <code>/proc/sys/kernel/sched_cfs_bandwidth_slice_us</code>。调大，申请次数少、开销低，但粒度粗：一个 cfs_rq 会一次攥住一大块，别的 CPU 上的队列申请不到就被 throttle；调小反之。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>检查项</th>
@@ -1788,7 +1788,7 @@ next:
 <td>范围 2 ~ 262144，0 不合法</td>
 </tr>
 </tbody>
-</table></div><p>顺带说清一个机制：新任务属于哪个组是 fork 时由 <code>cpu_cgroup_fork()</code> 定的，比 <code>sched_fork()</code> 早。所以「先 echo pid 到 tasks 再让它干活」和「先干活再 echo」效果完全不同——前者能真限住，后者已经被调度过了。</p>
+</table></div><p>顺带说清一个机制：新任务属于哪个组是 fork 时继承父进程的 cgroup 决定的（内核在 fork 路径里把新任务放进组的调度队列），不是等它跑起来再分。所以「先 echo pid 到 tasks 再让它干活」和「先干活再 echo」效果完全不同：前者能真限住，后者在切进组之前已经跑过了。</p>
 <h2 id="二十三易错点速查" tabindex="-1">二十三、易错点速查 <a class="header-anchor" href="#二十三易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>

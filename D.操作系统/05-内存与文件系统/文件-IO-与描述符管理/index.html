@@ -1122,13 +1122,13 @@ dup(fd);                        <span class="hljs-comment">/* 拿到的未必是
         └── RLIMIT_NOFILE 软限制 / 硬限制（nofile）
               └── 进程实际打开的 fd 数量
 </code></pre></div></code></pre>
-<p>所以 <code>nofile</code> 的硬限制不能超过 <code>nr_open</code>，<code>nr_open</code> 之和不能超过 <code>file-max</code>。调大 <code>nofile</code> 之前先把 <code>nr_open</code> 抬起来，否则 <code>ulimit -Hn</code> 会直接报错。</p>
+<p>所以 <code>nofile</code> 的硬限制不能超过 <code>nr_open</code>，这条是内核强制的，<code>ulimit -Hn</code> 超了直接报 <code>Operation not permitted</code>。<code>nr_open</code> 本身再受一个内核常量（x86_64 上约 21.4 亿）封顶，跟 <code>file-max</code> 是两条独立的线，不存在「<code>nr_open</code> 之和不能超过 <code>file-max</code>」的约束。</p>
 <p>错误码要对上：本进程撞到 <code>nofile</code> 是 <code>EMFILE</code>，全系统撞到 <code>file-max</code> 是 <code>ENFILE</code>。</p>
 <h3 id="nofile-的临时修改" tabindex="-1">nofile 的临时修改 <a class="header-anchor" href="#nofile-的临时修改"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">ulimit</span> -SHn 1024000
 </code></pre></div></code></pre>
 <p>软硬限制的区别：<code>-H</code> 是硬限制，<code>-S</code> 是软限制。不加 <code>-H</code>/<code>-S</code> 时 <code>ulimit</code> 显示的是软限制，修改时两个一起改。</p>
-<p>硬限制是实际的限制，软限制是给程序的告警阈值。普通进程可以把自己的软限制调到硬限制以内，但把硬限制往上抬需要特权。所以真正卡住你的是硬限制。</p>
+<p>内核实际按软限制拦。普通进程可以把自己的软限制抬高到硬限制以内，但把硬限制往上抬需要特权。所以只改软限制的程序，换环境或被重新配置后就又被压回去；<code>ulimit -SHn</code> 两个一起改才是稳的。</p>
 <p>按进程号查当前值用 <code>cat /proc/$$/limits | grep -i 'open files'</code>，输出分 <code>Soft Limit</code> 和 <code>Hard Limit</code> 两列，比 <code>ulimit -n</code> 更直观。</p>
 <h3 id="nofile-的永久修改" tabindex="-1">nofile 的永久修改 <a class="header-anchor" href="#nofile-的永久修改"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>改 <code>/etc/security/limits.conf</code>：</p>
@@ -1144,13 +1144,13 @@ dup(fd);                        <span class="hljs-comment">/* 拿到的未必是
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">echo</span> 1200000 &gt; /proc/sys/fs/nr_open
 <span class="hljs-built_in">echo</span> 200000  &gt; /proc/sys/fs/file-max
 </code></pre></div></code></pre>
-<p>写 <code>/proc/sys/</code> 是瞬时生效，重启就回默认值。顺序不能反：先把 <code>nr_open</code> 抬到 <code>file-max</code> 之下，再抬 <code>file-max</code>。</p>
+<p>写 <code>/proc/sys/</code> 是瞬时生效，重启就回默认值。<code>nr_open</code> 和 <code>file-max</code> 是两条独立的线，没有先后顺序约束；只要 <code>nofile</code> 的硬限制别超过 <code>nr_open</code> 就行。</p>
 <h3 id="系统总限制的永久修改" tabindex="-1">系统总限制的永久修改 <a class="header-anchor" href="#系统总限制的永久修改"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>写 <code>/etc/sysctl.conf</code>：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>fs.nr_open=1200000
 fs.file-max=200000
 </code></pre></div></code></pre>
-<p>保存后执行 <code>sysctl -p</code> 即时生效，不用重启，这是推荐做法。直接往 <code>/proc/sys/fs/nr_open</code>、<code>/proc/sys/fs/file-max</code> 这两个文件里写配置再 <code>reboot</code>，也能生效，但改配置要重启机器，在线上环境里代价太大。</p>
+<p>保存后执行 <code>sysctl -p</code> 即时生效，不用重启，这是推荐做法。直接往 <code>/proc/sys/fs/nr_open</code>、<code>/proc/sys/fs/file-max</code> 里写数值是运行时改动，重启就丢，不会持久化；要持久必须落 <code>/etc/sysctl.conf</code>（或 <code>/etc/sysctl.d/</code>）。</p>
 <p>改完用 <code>sysctl -a | grep fs.file-max</code>、<code>sysctl fs.nr_open</code>、<code>ulimit -n</code> 三条验证。</p>
 <h3 id="查看各进程打开了多少-fd" tabindex="-1">查看各进程打开了多少 fd <a class="header-anchor" href="#查看各进程打开了多少-fd"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>lsof -n | awk <span class="hljs-string">&#x27;{print $2}&#x27;</span> | <span class="hljs-built_in">sort</span> | <span class="hljs-built_in">uniq</span> -c | <span class="hljs-built_in">sort</span> -nr
@@ -1231,7 +1231,7 @@ fs.file-max=200000
 </tr>
 <tr>
 <td style="text-align:left"><code>ELOOP</code></td>
-<td style="text-align:left">符号链接绕成环，内核解析上限为 16 层</td>
+<td style="text-align:left">符号链接绕成环，内核解析上限为 40 层（<code>MAXSYMLINKS</code>）</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>EFAULT</code></td>

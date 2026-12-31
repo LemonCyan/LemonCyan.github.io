@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一打开-mmu-之前内核面对的局面" tabindex="-1">一、打开 MMU 之前：内核面对的局面 <a class="header-anchor" href="#一打开-mmu-之前内核面对的局面"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>bootloader 摸清系统内存，把 kernel image 和 dtb image 搬进 DRAM，跳到内核入口。此刻 MMU 关着，CPU 眼里只有物理地址。原文这里配过一张「启动之前的内存布局」图，抓取时丢了，用表补上：</p>
+<p>bootloader 摸清系统内存，把 kernel image 和 dtb image 搬进 DRAM，跳到内核入口。此刻 MMU 关着，CPU 眼里只有物理地址。启动之前的内存布局用一张表列出：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">对象</th>
@@ -229,7 +229,7 @@
 </table></div><p>三条后果决定后面所有代码的形状。image 想要的位置是 <code>PHYS_OFFSET + TEXT_OFFSET</code>，但并非必须——它也可以落在更高的物理地址上，只要不在最底下，下面那段内存内核就不认了，这是取舍不是 bug。cache 的要求只有一条：image 那一段必须 clean 到 PoC，也就是所有 observer 访问时内容一致；页表不在 image 里，所以页表的 cacheline 得自己 invalidate。编译器按虚拟地址编，链接脚本里的 <code>_text</code>、<code>_end</code> 全是虚拟地址，代码实际跑在物理地址上，这个错位从第一行就存在，一直持续到 MMU 打开。</p>
 <p>所以内核接手后做的第一件正事不是初始化内存管理，而是先给自己造一个能跑的世界。</p>
 <h2 id="二两段映射的由来identity-mapping-与-kernel-image-mapping" tabindex="-1">二、两段映射的由来：identity mapping 与 kernel image mapping <a class="header-anchor" href="#二两段映射的由来identity-mapping-与-kernel-image-mapping"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>汇编初始化阶段准备两套页表，注意是两套。原文此处也丢了图，同样用表代替：</p>
+<p>汇编初始化阶段准备两套页表，注意是两套：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">映射</th>
@@ -288,7 +288,7 @@
 </table></div><p>结论：swapper 要预留的页表页数跟级数挂钩——用 section mapping 是 <code>PGTABLE_LEVELS - 1</code> 页，不用是 <code>PGTABLE_LEVELS</code> 页。</p>
 <p>有个特例。VA 配 39 位、PA 是 48 位，而 <code>.idmap.text</code> 恰在高端（超出 39 位能表示的范围），上面这结论就废了：<code>PGTABLE_LEVELS</code> 只认虚拟地址位宽和 <code>PAGE_SIZE</code>，不认物理地址。内核的处理是往上挂一级 EXTRA 翻译表，<code>EXTRA_SHIFT = PGDIR_SHIFT + PAGE_SHIFT - 3</code>，<code>EXTRA_PTRS = 1 &lt;&lt; (48 - EXTRA_SHIFT)</code>，第四章会看到那段 <code>#ifndef CONFIG_ARM64_VA_BITS_48</code>。页表填完，<code>sctlr_el1.M</code> 一置，kernel 进虚拟地址世界，美中不足是只剩两段地址可见。</p>
 <h2 id="三建页表的三个基础函数" tabindex="-1">三、建页表的三个基础函数 <a class="header-anchor" href="#三建页表的三个基础函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>版本：4.4.6。三处代码按原样保留，行尾的全角破折号标注改成 <code>// ①</code>。</p>
+<p>版本：4.4.6。三处基础函数逐段看，行尾的 <code>// ①</code> 是注释编号。</p>
 <h3 id="1create_table_entry填一个中间级描述符" tabindex="-1">1、create_table_entry：填一个中间级描述符 <a class="header-anchor" href="#1create_table_entry填一个中间级描述符"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">.macro</span>    create_table_entry, tbl, virt, shift, ptrs, tmp1, tmp2
     <span class="hljs-keyword">lsr</span>    \tmp1, \virt, #\shift
@@ -408,7 +408,7 @@ swapper_pg_dir = .;
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> SWAPPER_PTE_FLAGS    (PTE_TYPE_PAGE | PTE_AF | PTE_SHARED)</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> SWAPPER_PMD_FLAGS    (PMD_TYPE_SECT | PMD_SECT_AF | PMD_SECT_S)</span>
 </code></pre></div></code></pre>
-<p><code>MT_NORMAL</code> 说明这是普通内存。<code>AF</code> 是 access flag，标记这项被访问过：image 的页永远算 active，直接置 1。<code>SH</code> 配成 <code>0b11</code> 即 inner shareable——domain 里所有 bus master 访问这段是硬件保证一致的，软件不用管 cache。其余位都是 0：AP=0 表示 EL1 可读写、EL0 不许访问；nG=0 表示翻译是全局的、不分进程，内核页本来就该这样。（shareable 的位域图原文也丢了，结论就一句：<code>SH[1:0]</code> 的 <code>0b11</code> 是 inner shareable，<code>0b10</code> 是 outer，<code>0b00</code> 非共享。）</p>
+<p><code>MT_NORMAL</code> 说明这是普通内存。<code>AF</code> 是 access flag，标记这项被访问过：image 的页永远算 active，直接置 1。<code>SH</code> 配成 <code>0b11</code> 即 inner shareable——domain 里所有 bus master 访问这段是硬件保证一致的，软件不用管 cache。其余位都是 0：AP=0 表示 EL1 可读写、EL0 不许访问；nG=0 表示翻译是全局的、不分进程，内核页本来就该这样。（<code>SH[1:0]</code> 的 <code>0b11</code> 是 inner shareable，<code>0b10</code> 是 outer，<code>0b00</code> 非共享。）</p>
 <h3 id="2建立-identity-mapping" tabindex="-1">2、建立 identity mapping <a class="header-anchor" href="#2建立-identity-mapping"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">mov</span>    <span class="hljs-built_in">x0</span>, <span class="hljs-built_in">x25</span>                                  <span class="hljs-comment">// ①</span>
     <span class="hljs-keyword">adrp</span>    <span class="hljs-built_in">x3</span>, __idmap_text_start                  <span class="hljs-comment">// ②</span>
@@ -442,7 +442,7 @@ swapper_pg_dir = .;
 </code></pre></div></code></pre>
 <p>① <code>x0</code> 指向 idmap 的 PGD，即 <code>idmap_pg_dir</code> 的物理地址。② <code>x3</code> 存 <code>__idmap_text_start</code> 的物理地址；idmap 的 VA 等于 PA，一个值两种身份都用。</p>
 <p>③~⑧ 是「物理地址太高、VA 位宽不够」的补丁。48 位是 ARMv8 上限，扩不上去，所以整段被 <code>#ifndef CONFIG_ARM64_VA_BITS_48</code> 包着。没配 48 位时：<code>clz x5, x5</code> 数出物理地址的前导 0 个数，<code>TCR_T0SZ(VA_BITS)</code> 算出当前 VA 应有的前导 0 个数，前者更小就说明地址超出当前 VA 能表示的范围。</p>
-<p>那个 <code>#error</code> 值得单独说。内核要求 PGD 是满的，也就是索引 PGD 的位数必须等于 <code>PAGE_SIZE - 3</code>：48 位 VA + 4K 页是 <code>9+9+9+9+12</code>，42 位 VA + 64K 页是 <code>13+13+16</code>，两者的 PGD 都恰好占满一页。正因为这条，扩出来之后 <code>EXTRA_SHIFT</code> 必然等于 <code>VA_BITS</code>，不等就是配置错；42 位 + 64K 扩到 48 位后映射链是 <code>EXTRA(6-bit) + PGD(13-bit) + PTE(13-bit) + offset(16-bit)</code>。</p>
+<p>那个 <code>#error</code> 值得单独说。内核要求 PGD 是满的，也就是索引 PGD 的位数必须等于 <code>PAGE_SHIFT - 3</code>：48 位 VA + 4K 页是 <code>9+9+9+9+12</code>，42 位 VA + 64K 页是 <code>13+13+16</code>，两者的 PGD 都恰好占满一页。正因为这条，扩出来之后 <code>EXTRA_SHIFT</code> 必然等于 <code>VA_BITS</code>，不等就是配置错；42 位 + 64K 扩到 48 位后映射链是 <code>EXTRA(6-bit) + PGD(13-bit) + PTE(13-bit) + offset(16-bit)</code>。</p>
 <p>⑦ 需要的位宽通过 <code>TCR_EL1.T0SZ</code> 生效，但这时还不到写系统寄存器的时候（那在 <code>__cpu_setup</code> 里），所以只把值存进 <code>idmap_t0sz</code> 变量，<code>__cpu_setup</code> 会来取。⑨⑩ 建中间级，再填最后一级；最后一级是 page 还是 block 描述符，看配置。</p>
 <h3 id="3建立-kernel-image-mapping4.4.6-里叫-kernel-direct-mapping" tabindex="-1">3、建立 kernel image mapping（4.4.6 里叫 kernel direct mapping） <a class="header-anchor" href="#3建立-kernel-image-mapping4.4.6-里叫-kernel-direct-mapping"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">mov</span>    <span class="hljs-built_in">x0</span>, <span class="hljs-built_in">x26</span>                <span class="hljs-comment">// ① swapper_pg_dir</span>
@@ -538,7 +538,7 @@ swapper_pg_dir = .;
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> __fix_to_virt(x)  (FIXADDR_TOP - ((x) &lt;&lt; PAGE_SHIFT))</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> __virt_to_fix(x)  ((FIXADDR_TOP - ((x) &amp; PAGE_MASK)) &gt;&gt; PAGE_SHIFT)</span>
 </code></pre></div></code></pre>
-<p>index 越大地址越低。这个方向容易记反，<code>FIX_BTMAP_BEGIN</code> 和 <code>FIX_BTMAP_END</code> 的数值大小关系就是靠它解释。区域在 <code>FIXADDR_START</code> 和 <code>FIXADDR_TOP</code> 之间，按 4.15 的真实 dump 看，<code>fixed</code> 那一段夹在 vmalloc 之下、PCI I/O 之上，39 位 VA 下是 <code>0xffffffbefe7fb000</code>~<code>0xffffffbefec00000</code>、4116K（原文这里也丢过一张布局图，这是补上的等价信息）。</p>
+<p>index 越大地址越低。这个方向容易记反，<code>FIX_BTMAP_BEGIN</code> 和 <code>FIX_BTMAP_END</code> 的数值大小关系就是靠它解释。区域在 <code>FIXADDR_START</code> 和 <code>FIXADDR_TOP</code> 之间，按 4.15 的真实 dump 看，<code>fixed</code> 那一段夹在 vmalloc 之下、PCI I/O 之上，39 位 VA 下是 <code>0xffffffbefe7fb000</code>~<code>0xffffffbefec00000</code>、4116K。</p>
 <p>槽位在枚举里定死，分界线是 <code>__end_of_permanent_fixed_addresses</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1036,7 +1036,7 @@ swapper_pg_dir = .;
 </code></pre></div></code></pre>
 <p><code>kaslr-seed</code> 是 64 位值。没有这个属性，<code>kaslr_early_init</code> 返回 0，内核照链接地址跑。命令行可以一票否决：<code>nokaslr</code>，匹配规则很土但严格，必须出现在行首或空格之后，<code>mynokaslr</code> 不生效。</p>
 <h2 id="十六kaslr_early_init-逐行分析" tabindex="-1">十六、kaslr_early_init 逐行分析 <a class="header-anchor" href="#十六kaslr_early_init-逐行分析"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>版本：4.15。原稿零标题、纯代码加注释，这里拆开。</p>
+<p>版本：4.15。逐行拆开看。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>u64 __init <span class="hljs-title function_">kaslr_early_init</span><span class="hljs-params">(u64 dt_phys)</span>
 {
 	<span class="hljs-type">void</span> *fdt;
@@ -1118,7 +1118,7 @@ swapper_pg_dir = .;
 
     create_block_map <span class="hljs-built_in">x0</span>, <span class="hljs-built_in">x7</span>, <span class="hljs-built_in">x3</span>, <span class="hljs-built_in">x5</span>, <span class="hljs-built_in">x6</span>
 </code></pre></div></code></pre>
-<p>原稿说「注意第 7 行」，但那是原稿代码块里的 <code>adrp x0, swapper_pg_dir</code>；真正加上偏移的是 <code>add x5, x5, x23</code>（原稿代码块第 11 行，本文压掉空行后更靠前）。行号偏差不影响结论：<code>x3</code> 拿 <code>_text</code> 的运行时物理地址，<code>x6</code> 拿 <code>_end</code> 的物理值，相减得 image 物理长度，再加到带偏移的虚拟起点上得虚拟终点。物理起点不随 offset 变——这就是「随机化虚拟地址」的直接证据。</p>
+<p>真正加上偏移的是 <code>add x5, x5, x23</code>：<code>x3</code> 拿 <code>_text</code> 的运行时物理地址，<code>x6</code> 拿 <code>_end</code> 的物理值，相减得 image 物理长度，再加到带偏移的虚拟起点上得虚拟终点。物理起点不随 offset 变——这就是「随机化虚拟地址」的直接证据。</p>
 <p><strong>重定位</strong>。<code>x23</code> 一进来，链接时定死的符号全体错位：<code>_text</code>、<code>_etext</code>、<code>_end</code> 的值在链接时确定，现在运行时比它们多 <code>offset</code>，任何通过符号取绝对地址的代码都会拿到旧值。修这件事的是 <code>__relocate_kernel</code>（<code>arch/arm64/kernel/head.S</code>），它把 <code>.rela</code> 段的重定位项逐条应用，让按符号算出来的地址重新对上运行时地址。只需记住：KASLR 下访问符号地址必须走重定位后的值。</p>
 <p>最后是 oops 的处理。log 里的函数地址是运行时地址，<code>addr2line</code> 要吃链接地址：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Virtual kernel memory layout:
@@ -1332,7 +1332,7 @@ swapper_pg_dir = .;
 <li><strong>memblock 里全是物理地址</strong>。<code>reg-&gt;base</code> 不能直接解引用，要先 <code>__va()</code>；而 <code>__va()</code> 成立的前提是那段已有映射。</li>
 <li><strong><code>memblock_reserve</code> 和 <code>memblock_remove</code> 不等价</strong>。前者只在 reserved 记一笔，后者从两个数组里都摘掉，<code>no-map</code> 走后者。</li>
 <li><strong><code>map_mem</code> 的 limit 是防死锁的</strong>。不设 limit，<code>memblock_alloc</code> 会给一个还没映射的物理页，内核一写就飞。</li>
-<li><strong><code>if (start &gt;= end) break;</code> 用的是 break</strong>。原稿如此，看着像该写 <code>continue</code>，但 region 列表有序，后面只会更小，<code>break</code> 说得通。</li>
+<li><strong><code>if (start &gt;= end) break;</code> 用的是 break</strong>。看着像该写 <code>continue</code>，但 region 列表按 base 升序，排到这一条 <code>start &gt;= end</code> 时，后面的只会更靠后，<code>break</code> 说得通。</li>
 <li><strong>大页优先不是优化，是省页表</strong>。<code>use_1G_block</code> 成立时连 PMD/PTE 表都不用分配，TLB 压力也小。</li>
 <li><strong>KASLR 随机化的是虚拟地址</strong>。物理地址不动，所以 <code>__virt_to_phys</code> 从一句宏变成两条分支，靠 <code>bit(VA_BITS-1)</code> 分流。</li>
 <li><strong><code>kaslr-seed</code> 缺失等于关 KASLR</strong>；oops 地址不能直接喂 addr2line，要先按 <code>.text</code> 起点和 <code>TEXT_OFFSET</code> 折回链接地址。</li>

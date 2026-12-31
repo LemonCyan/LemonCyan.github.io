@@ -325,7 +325,7 @@ cpu subsystem driver / OPP / clock framework / regulator framework
 <p>注意顺序：如果目标频点落在 <code>scaling_max_freq</code>/<code>scaling_min_freq</code> 之外，写 <code>scaling_setspeed</code> 会被 verify 打回来，所以先把范围调好。这一点在调试时被误解过很多次——不是 setspeed 不生效，是范围不允许。</p>
 <h2 id="三struct-cpufreq_policy一个调频域的完整状态" tabindex="-1">三、struct cpufreq_policy：一个调频域的完整状态 <a class="header-anchor" href="#三struct-cpufreq_policy一个调频域的完整状态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct cpufreq_policy</code> 是整个框架里最抽象的结构。它回答一个具体问题：cpufreq driver 对应的「设备」是什么？答案是 policy。内核把 CPU device 挂在 cpu_subsys 这个 bus 上，cpufreq 是 CPU device 的一项功能，被抽象成 subsys interface；当 CPU device 与 CPU driver 匹配时，bus core 回调 interface 的 <code>add_dev</code>，由 cpufreq core 造出代表「调频策略」的 policy，再和 cpufreq driver 配对——这一步等价于设备模型里的 probe。</p>
-<p>也就是说，policy 是「一个调频域」的完整状态：哪些 CPU 共享它、频率范围是多少、当前是哪个 governor、表格在哪、锁怎么用。下面是 3.18 版本的字段全集（后续版本有增删，见文末勘误）。</p>
+<p>也就是说，policy 是「一个调频域」的完整状态：哪些 CPU 共享它、频率范围是多少、当前是哪个 governor、表格在哪、锁怎么用。下面是 3.18 版本的字段全集（后续版本有增删）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">cpufreq_cpuinfo</span> {</span>
 	<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>	max_freq;
 	<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>	min_freq;
@@ -593,7 +593,7 @@ policy-&gt;{min, max}    当前调频范围，sysfs / PM QoS / thermal 可改
 policy-&gt;cur           实际运行频率
 </code></pre></div></code></pre>
 <p>verify 就是保证这四层自洽。core 提供两个辅助接口：<code>cpufreq_frequency_table_verify(policy, table)</code> 检查 policy 的 <code>{min, max}</code> 有没有越出 <code>cpuinfo</code> 的范围、有没有越出 table 的频率范围，越界就夹回去；<code>cpufreq_generic_frequency_table_verify(policy)</code> 只是拿 <code>policy-&gt;freq_table</code> 当 table 再调一次，绝大多数 driver 直接把自己的 <code>-&gt;verify</code> 指过去。</p>
-<p>真正驱动这套检查的是 <code>cpufreq_verify_within_limits</code> 系列（内部实现，直接改 <code>policy-&gt;min</code>/<code>max</code>），逻辑主干如下（概念示意，3.18 的实际实现还经过几个辅助函数，见文末勘误）：</p>
+<p>真正驱动这套检查的是 <code>cpufreq_verify_within_limits</code> 系列（内部实现，直接改 <code>policy-&gt;min</code>/<code>max</code>），逻辑主干如下（概念示意，3.18 的实际实现还经过几个辅助函数）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (policy-&gt;min &lt; min) policy-&gt;min = min;	<span class="hljs-comment">/* 先抬下限 */</span>
 <span class="hljs-keyword">if</span> (policy-&gt;max &gt; max) policy-&gt;max = max;	<span class="hljs-comment">/* 再压上限 */</span>
 <span class="hljs-keyword">if</span> (policy-&gt;min &gt; policy-&gt;max) {		<span class="hljs-comment">/* 交叉了，拉回来并报错 */</span>
@@ -779,7 +779,7 @@ policy-&gt;cur           实际运行频率
 <td>早期钩子</td>
 </tr>
 </tbody>
-</table></div><p>transition 通知链的事件只有三个：<code>CPUFREQ_PRECHANGE</code>、<code>CPUFREQ_POSTCHANGE</code>，以及针对同一 policy 被替换时的 <code>CPUFREQ_CREATE_POLICY</code> 之外的辅助语义；驱动侧最常关心前两个。收到 PRECHANGE 时硬件频率还没变，收到 POSTCHANGE 时已经变完。</p>
+</table></div><p>transition 通知链的事件只有 <code>CPUFREQ_PRECHANGE</code> 和 <code>CPUFREQ_POSTCHANGE</code> 两个：收到 PRECHANGE 时硬件频率还没变，收到 POSTCHANGE 时已经变完。</p>
 <p>不使用 fast switch 的驱动，切换长得像这样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cpufreq_freq_transition_begin(policy, &amp;freqs);	<span class="hljs-comment">/* 发 PRECHANGE */</span>
 <span class="hljs-comment">/* 写寄存器，切频率、切电压 */</span>
@@ -1239,7 +1239,7 @@ EXPORT_SYMBOL_GPL(cpufreq_register_governor);
 <h2 id="十八performance-与-powersave两个端点策略" tabindex="-1">十八、performance 与 powersave：两个端点策略 <a class="header-anchor" href="#十八performance-与-powersave两个端点策略"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个端点 governor 的实现加一起不到百行，但用途明确。</p>
 <p><strong>performance</strong>：启动时把频率钉到 <code>policy-&gt;max</code>，之后只响应 <code>LIMITS</code> 事件，<code>scaling_max_freq</code> 一改就跟着改。<strong>powersave</strong>：把频率钉到 <code>policy-&gt;min</code>，同样只响应 <code>LIMITS</code>。</p>
-<p>细节在于 relation：performance 用 <code>CPUFREQ_RELATION_H</code>（不超过 max 的最大频点），powersave 用 <code>CPUFREQ_RELATION_L</code>（不低于 min 的最小频点）。这样即使用户把 max 设成一个表里没有的频率，也能落到合法的档位上。启动动作本质上就是 <code>__cpufreq_driver_target(policy, policy-&gt;max, CPUFREQ_RELATION_H)</code> 这类一行调用。</p>
+<p>细节在于 relation：performance 用 <code>CPUFREQ_RELATION_H</code>（不超过 max 的最大频点），powersave 用 <code>CPUFREQ_RELATION_L</code>（不低于 min 的最小频点）。这样即使用户把 max 设成一个表里没有的频率，也能落到合法的档位上。启动动作就是 <code>__cpufreq_driver_target(policy, policy-&gt;max, CPUFREQ_RELATION_H)</code> 这类一行调用。</p>
 <p>这两个 governor 的实战价值比名字听起来大：抓性能问题、跑 benchmark 时切 performance，排除「频率没跑满」这个变量；追功耗时切 powersave，测最低功耗基线；调 driver 时用它们做两端验证（能稳定钉在最高和最低频点，说明表和 <code>target_index</code> 是对的）；<code>setpolicy</code> 型硬件也靠它们把 <code>CPUFREQ_POLICY_PERFORMANCE</code>/<code>CPUFREQ_POLICY_POWERSAVE</code> 传给硬件。</p>
 <p><code>max_transition_latency</code> 这个字段在 performance 上有特殊意义：它是「兜底 governor」。如果某个 governor 声明的可容忍延迟比硬件的 <code>cpuinfo.transition_latency</code> 还小，说明它在这块硬件上没意义（切一次的成本比收益还高），框架会退回 performance。</p>
 <h2 id="十九schedutil从调度器利用率推频率" tabindex="-1">十九、schedutil：从调度器利用率推频率 <a class="header-anchor" href="#十九schedutil从调度器利用率推频率"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1348,7 +1348,7 @@ ret = kobject_init_and_add(&amp;tunables-&gt;attr_set.kobj, &amp;sugov_tunables_
 			   get_governor_parent_kobj(policy), <span class="hljs-string">&quot;%s&quot;</span>,
 			   schedutil_gov.name);			<span class="hljs-comment">/* D */</span>
 </code></pre></div></code></pre>
-<p>B 是三处调频间隔参数的汇集点：硬件的 <code>cpuinfo.transition_latency</code>（F1 切到 F2 并稳定所需时间）、driver 通过 <code>policy-&gt;transition_delay_us</code> 给的偏好、以及 sugov 自己的 <code>rate_limit_us</code>。初始化时 <code>rate_limit_us</code> 跟随 <code>transition_delay_us</code>；driver 没设的话按 <code>transition_latency</code> 乘 1000 估一个；对切换特别慢的平台这个估值会过大，所以下限夹到 10ms。</p>
+<p>B 是三处调频间隔参数的汇集点：硬件的 <code>cpuinfo.transition_latency</code>（F1 切到 F2 并稳定所需时间）、driver 通过 <code>policy-&gt;transition_delay_us</code> 给的偏好、以及 sugov 自己的 <code>rate_limit_us</code>。初始化时 <code>rate_limit_us</code> 跟随 <code>transition_delay_us</code>；driver 没设的话，按 <code>cpuinfo.transition_latency</code> 折算（ns 先除以 1000 得 us，再乘 <code>LATENCY_MULTIPLIER</code> 1000），对 <code>transition_latency</code> 在毫秒级的平台这个乘积会过大，所以用 <code>min(..., 10000)</code> 封顶 10ms。</p>
 <p>D 建 sysfs，父目录由 <code>get_governor_parent_kobj(policy)</code> 决定——设了 <code>CPUFREQ_HAVE_GOVERNOR_PER_POLICY</code> 就是每 policy 目录，否则是全局目录。</p>
 <p><code>sugov_start</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>sg_policy-&gt;freq_update_delay_ns = sg_policy-&gt;tunables-&gt;rate_limit_us * NSEC_PER_USEC;
@@ -1375,7 +1375,7 @@ for_each_cpu(cpu, policy-&gt;cpus) {
 						sugov_update_shared : sugov_update_single);
 }
 </code></pre></div></code></pre>
-<p>最后那个二选一是关键分叉：policy 只含一个 CPU 用 <code>sugov_update_single</code>，含多个用 <code>sugov_update_shared</code>。两者逻辑相似但并发模型完全不同。版本注：5.9 的 <code>sugov_start</code> 里 <code>need_freq_update</code> 初始化为 <code>cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS)</code>，5.10 改成 <code>false</code> 并由 <code>limits_changed</code> 路径设置。</p>
+<p>最后那个二选一是关键分叉：policy 只含一个 CPU 用 <code>sugov_update_single</code>，含多个用 <code>sugov_update_shared</code>。两者逻辑相似但并发模型完全不同。版本注：5.10.61 的 <code>sugov_start</code> 里 <code>need_freq_update</code> 初始化为 <code>cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS)</code>，<code>sugov_should_update_freq</code> 里碰到 <code>limits_changed</code> 也会把它置 true。</p>
 <p><code>sugov_stop</code> 三步：遍历 <code>policy-&gt;cpus</code> 调 <code>cpufreq_remove_update_util_hook()</code>；<code>synchronize_rcu()</code>（保证 <code>sugov_exit</code> 释放 <code>update_util_data</code> 时没有并发读者）；不支持 fast switch 时再 <code>irq_work_sync()</code> + <code>kthread_cancel_work_sync()</code> 排干慢速路径的待处理请求。</p>
 <p><code>sugov_exit</code>：断开 <code>policy-&gt;governor_data</code>、按引用计数决定是否释放 tunable、停 kthread、释放 sugov policy、<code>cpufreq_disable_fast_switch</code>。</p>
 <p><strong>限频路径</strong>（从 PM QoS 到 sugov）：模块 A（如检测到触摸，把 min freq 拉到 1.2GHz）→ <code>freq_qos_add_request</code>/<code>freq_qos_update_request</code> → PM QoS 综合所有请求算出新的实际限制，变了就 notifier 通知 cpufreq core → core 调 <code>refresh_frequency_limits</code> → <code>cpufreq_set_policy</code> → governor 的 <code>limits</code> 回调（<code>sugov_limits</code>）。</p>
@@ -1742,7 +1742,7 @@ module_platform_driver(generic_bL_platdrv);
 </code></pre></div></code></pre>
 <p>分叉点在 <code>cpu_to_cluster()</code> 的返回值：小于 <code>MAX_CLUSTERS</code> 说明还能分清物理 cluster（switcher disable），等于 <code>MAX_CLUSTERS</code> 说明已经是虚拟核（switcher enable）。</p>
 <p>switcher disable 时，<code>get_cluster_clk_and_freq_table</code> 只为当前 CPU 所在的 cluster 建表（存 <code>freq_table[cluster]</code>），然后把同 cluster 的所有 CPU 塞进 <code>policy-&gt;cpus</code> 并设好它们的 <code>physical_cluster</code>——一个 cluster 一个 policy、一张表。switcher enable 时，同一个函数收集两个 cluster 的频率合并成升序的一张（存 <code>freq_table[MAX_CLUSTERS]</code>），同时找出 <code>clk_big_min</code> 与 <code>clk_little_max</code>，当前 CPU 的 <code>physical_cluster</code> 设为 <code>A15_CLUSTER</code>——一个 policy、一张表。</p>
-<p>合并表那里有个小技巧：为了让「低频在前、高频在后」可靠成立，little 的频率被统一除以 2，用的时候再乘回来，这样 little 的频点稳定落在表的前半段。<code>transition_latency</code> 拿不到时填 <code>CPUFREQ_ETERNAL</code>（一个极大值），意思是「切换延迟不可知」，这个值会影响 governor 的 rate limit 估值。</p>
+<p>合并表那里有个小技巧：为了让「低频在前、高频在后」可靠成立，little 的频率被统一除以 2，用的时候再乘回来，这样 little 的频点稳定落在表的前半段。<code>transition_latency</code> 拿不到时填 <code>CPUFREQ_ETERNAL</code>（定义为 -1，按 <code>unsigned int</code> 看是一个很大的数），意思是「切换延迟不可知」，这个值会影响 governor 的 rate limit 估值。</p>
 <h2 id="二十五bl_cpufreq-的-cluster-与虚拟-frequency-domain" tabindex="-1">二十五、bL_cpufreq 的 cluster 与虚拟 frequency domain <a class="header-anchor" href="#二十五bl_cpufreq-的-cluster-与虚拟-frequency-domain"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>switcher 的使能由 bL switcher 控制，两个时机：初始化时（<code>bL_switcher_init</code>，用 <code>late_initcall</code> 声明，所以时机靠后）和用户写 sysfs。如果 <code>no_bL_switcher</code> 参数不为 1（默认 0），<code>bL_switcher_init</code> 会直接调 <code>bL_switcher_enable</code> 打开它。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* arch/arm/common/bL_switcher.c */</span>
@@ -1844,7 +1844,7 @@ D：<code>bL_switcher_active = 1</code> 正式生效，发 <code>BL_NOTIFY_POST_
 	<span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>里面几处要看清：频率单位转换（kHz → Hz）在 driver 里做，core 层始终用 kHz；<code>per_cpu(physical_cluster, cpu)</code> 在写频率之后、切换之前更新，表示「逻辑状态已切」；<code>bL_switch_request</code> 不直接切，而是唤配对该 CPU 的 switcher 线程（<code>bL_switcher_thread</code>），由那个线程调 <code>bL_switch_to</code> 完成真正的切换——迁移当前物理核的中断和 timer，关掉当前核、打开目标 cluster 的核。这部分是平台相关的重活，本文不展开。</p>
+<p>里面几处要看清：频率单位转换（kHz → Hz）在 driver 里做，core 层始终用 kHz；<code>per_cpu(physical_cluster, cpu)</code> 在写频率之后、切换之前更新，表示「逻辑状态已切」；<code>bL_switch_request</code> 不直接切，而是唤醒配对该 CPU 的 switcher 线程（<code>bL_switcher_thread</code>），由那个线程调 <code>bL_switch_to</code> 完成真正的切换——迁移当前物理核的中断和 timer，关掉当前核、打开目标 cluster 的核。这部分是平台相关的重活，本文不展开。</p>
 <p><strong>这条路径的性能特征</strong>决定了它在上游的命运：每次 cluster 切换都要迁移中断与 timer、上下电核，延迟是毫秒级甚至更高，远大于一次普通的频率切换。所以在重叠区里「不切」是硬性设计，不是优化。</p>
 <h2 id="二十七governor-选型对照" tabindex="-1">二十七、governor 选型对照 <a class="header-anchor" href="#二十七governor-选型对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把五类 governor 放在一张表里，这是选型时最常看的东西。</p>
@@ -1933,11 +1933,6 @@ D：<code>bL_switcher_active = 1</code> 正式生效，发 <code>BL_NOTIFY_POST_
 </tr>
 </tbody>
 </table></div><p>几条选型经验：新平台默认用 schedutil，除非有明确理由不用（它对突发负载的响应比采样型快一个量级）；schedutil 依赖 PELT 和频率不变性，平台没有正确实现 <code>arch_scale_freq_invariant</code> / capacity 时 util 就是不准的，可能比 ondemand 还差，老平台上尤其要注意；没有 <code>fast_switch</code> 的平台收益会打折，因为每次调频都要经 irq_work → kthread；参数已经调好的 ondemand 产线不要为了换而换，除非有量化对比数据；performance 是排查工具，不是长期配置，用它排除频率因素然后切回去。</p>
-<ul>
-<li><strong>没有 <code>fast_switch</code> 的平台上 schedutil 的收益会打折</strong>，因为每次调频都要经过 irq_work → kthread，延迟虽然比采样周期小但仍然存在。</li>
-<li><strong>ondemand 的参数已经调好的产线不要为了换而换</strong>，除非有量化对比数据。</li>
-<li><strong>performance 是排查工具，不是长期配置</strong>。用它排除频率因素，然后切回去。</li>
-</ul>
 <p>和 cpuidle 的关系：调频与 idle state 选择是两条独立的决策路径，但它们争的是同一块预算——频率低了好处是功耗低，进 idle 好处也是功耗低。现代内核里两者的协调靠 EAS / util 的共享（<code>schedutil_cpu_util</code> 同时服务 <code>FREQUENCY_UTIL</code> 和 <code>ENERGY_UTIL</code>），以及 capacity 的统一归一化。这部分在《CPU 电源管理：topology、hotplug 与 cpuidle》里展开。</p>
 <h2 id="二十八易错点速查" tabindex="-1">二十八、易错点速查 <a class="header-anchor" href="#二十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按「症状 → 可能原因 → 查哪里」整理。</p>
@@ -2007,7 +2002,7 @@ D：<code>bL_switcher_active = 1</code> 正式生效，发 <code>BL_NOTIFY_POST_
 <tr>
 <td>降频后性能卡住不回弹</td>
 <td>schedutil 的 <code>sugov_cpu_is_busy</code> 判定、或 util_est 未启用</td>
-<td><code>CONFIG_NO_HZ_COMMON</code>、<code>CONFIG_SCHED_MCU</code> 类配置</td>
+<td><code>CONFIG_NO_HZ_COMMON</code>、<code>CONFIG_SCHED_MC</code> 类配置</td>
 </tr>
 <tr>
 <td>切换 governor 后 EAS 行为异常</td>

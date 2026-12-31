@@ -342,7 +342,7 @@ stby/tran --CMD15--&gt; ina
  +----+-------+--+------------------------+-------------+---------+--+-----+
   起始  传输位    命令号(6bit)              参数(32bit)    CRC7    结束
 </code></pre></div></code></pre>
-<p>起始位 <code>0</code> + 传输位 <code>1</code>；6 位命令号（<code>CMD0</code>/<code>CMD8</code> 那个号）；32 位参数即 <code>cmd-&gt;arg</code>；7 位 CRC 只覆盖命令内容、不含起始位，<code>CMD0</code> 和 <code>CMD8</code> 的 CRC 是固定的。响应在命令后紧接着返回：</p>
+<p>起始位 <code>0</code> + 传输位 <code>1</code>；6 位命令号（<code>CMD0</code>/<code>CMD8</code> 那个号）；32 位参数即 <code>cmd-&gt;arg</code>；7 位 CRC 覆盖起始位、传输位、命令号和参数，<code>CMD0</code> 和 <code>CMD8</code>（arg 为 0x1AA）的 CRC 固定为 0x95 和 0x87。响应在命令后紧接着返回：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>格式</th>
@@ -627,7 +627,7 @@ mmc_wait_for_cmd(host, &amp;cmd, MMC_CMD_RETRIES);
 <tr>
 <td><code>RCA</code></td>
 <td>16 位</td>
-<td><code>CMD3</code> 写入，<code>R6</code> 返回</td>
+<td><code>CMD3</code> 让卡发布，<code>R6</code> 响应返回</td>
 <td>卡的相对地址</td>
 </tr>
 <tr>
@@ -706,28 +706,22 @@ MMC_DEV_ATTR(scr, <span class="hljs-string">&quot;%08x%08x\n&quot;</span>, card-
 <td>OEM/应用 ID</td>
 </tr>
 <tr>
-<td><code>[103:56]</code></td>
-<td>48</td>
+<td><code>[103:64]</code></td>
+<td>40</td>
 <td><code>PNM</code></td>
 <td>产品名（5 字节 ASCII）</td>
 </tr>
 <tr>
-<td><code>[55:48]</code></td>
+<td><code>[63:56]</code></td>
 <td>8</td>
 <td><code>PRV</code></td>
-<td>产品版本</td>
+<td>产品版本（高 4 位 <code>hwrev</code>、低 4 位 <code>fwrev</code>）</td>
 </tr>
 <tr>
-<td><code>[47:40]</code></td>
-<td>8</td>
+<td><code>[55:24]</code></td>
+<td>32</td>
 <td><code>PSN</code></td>
-<td>序列号高字节</td>
-</tr>
-<tr>
-<td><code>[39:24]</code></td>
-<td>16</td>
-<td><code>PSN</code></td>
-<td>序列号低两字节</td>
+<td>序列号</td>
 </tr>
 <tr>
 <td><code>[19:12]</code></td>
@@ -786,7 +780,7 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 </code></pre></div></code></pre>
 <p>三处全错。序列号偏移应为 24；月份偏移应为 8；年份是 8 位、偏移 12、基准年 <strong>2000</strong>。素材照抄了 MMC 的 CID 解码（MMC v1-v4 的 <code>year</code> 才是 4 位 + 1997 那一套）。照它写，卡的生产日期一定读错——<code>sysfs</code> 里 <code>date</code> 打出 <code>07/2199</code> 就是这种症状。</p>
 <h3 id="csd-位域与解码" tabindex="-1">CSD 位域与解码 <a class="header-anchor" href="#csd-位域与解码"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>字段跟版本相关：<code>CSD_STRUCTURE = 0</code> 是 SD 1.0（SDSC，字节寻址），<code>1</code> 是 SD 2.0（SDHC，块寻址），<code>2</code> 是 SD 3.0（SDXC），<code>3</code> 是 eMMC 用 EXT_CSD 的约定。</p>
+<p>字段跟版本相关：<code>CSD_STRUCTURE = 0</code> 是 SD 1.0（SDSC，字节寻址），<code>1</code> 是 SD 2.0（SDHC/SDXC，块寻址），<code>2</code> 是 SD 3.0（SDUC，块寻址），<code>3</code> 是 MMC/eMMC 的约定。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>位域</th>
@@ -977,7 +971,7 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 <td>—</td>
 </tr>
 </tbody>
-</table></div><p><code>C_SIZE_MULT</code> 按 3 位写（内核 <code>unstuff_bits(resp, 47, 3)</code> 取 3 位）；部分二手资料写 4 位，<strong>此位宽与原始规范对照未验证</strong>，以代码为准。<code>TRAN_SPEED</code> 和 <code>TAAC</code> 编码方式相同：高 3 位指数、低 4 位尾数，<code>TRAN_SPEED = 0x32</code>（指数 3、尾数 2）算出 <code>10^7 × 12</code>。</p>
+</table></div><p><code>C_SIZE_MULT</code> 按 3 位写（内核 <code>unstuff_bits(resp, 47, 3)</code> 取 3 位）；部分二手资料写 4 位，<strong>此位宽与原始规范对照未验证</strong>，以代码为准。<code>TRAN_SPEED</code> 和 <code>TAAC</code> 编码方式相同：低 3 位是指数，高 4 位（bit 6:3）是尾数索引。<code>TRAN_SPEED = 0x32</code> 是低 3 位为 2、bit 6:3 为 6，即 <code>10^6 × 25</code>，也就是 25MHz。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/mmc/core/sd.c */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> tran_exp[] = {
 	<span class="hljs-number">10000</span>,		<span class="hljs-number">100000</span>,		<span class="hljs-number">1000000</span>,	<span class="hljs-number">10000000</span>,
@@ -1032,7 +1026,7 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 	<span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>capacity = (1 + m) &lt;&lt; (e + 2)</code> 里 <code>e</code> 是 <code>C_SIZE_MULT</code>、<code>m</code> 是 <code>C_SIZE</code>。<code>&lt;&lt; (e + 2)</code> 而非 <code>&lt;&lt; e</code>，是 CSD v1.0 容量公式带的隐含块长因子：<code>capacity(字节) = (C_SIZE + 1) × 2^(C_SIZE_MULT + 2) × 2^READ_BL_LEN</code>。内核 <code>capacity</code> 单位是 512 字节扇区，所以 <code>(1+m) &lt;&lt; (e+2)</code> 之后还要再乘 <code>2^(read_blkbits - 9)</code>，这一步在 <code>mmc_blk</code> 里做。块寻址卡的 <code>capacity</code> 直接是 <code>(1 + C_SIZE) &lt;&lt; 10</code> 个扇区，因为 <code>C_SIZE</code> 单位就是 512KB。</p>
+<p><code>capacity = (1 + m) &lt;&lt; (e + 2)</code> 里 <code>e</code> 是 <code>C_SIZE_MULT</code>、<code>m</code> 是 <code>C_SIZE</code>。<code>&lt;&lt; (e + 2)</code> 而非 <code>&lt;&lt; e</code>，是 CSD v1.0 容量公式带的隐含块长因子：<code>capacity(字节) = (C_SIZE + 1) × 2^(C_SIZE_MULT + 2) × 2^READ_BL_LEN</code>。内核 <code>capacity</code> 单位是 512 字节扇区，所以 <code>(1+m) &lt;&lt; (e+2)</code> 之后还要再乘 <code>2^(read_blkbits - 9)</code>，这一步在 <code>mmc_sd_init_card()</code> 里做。块寻址卡的 <code>capacity</code> 直接是 <code>(1 + C_SIZE) &lt;&lt; 10</code> 个扇区，因为 <code>C_SIZE</code> 单位就是 512KB。</p>
 <h3 id="scr" tabindex="-1">SCR <a class="header-anchor" href="#scr"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1062,40 +1056,34 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 <td>擦除后数据状态</td>
 </tr>
 <tr>
-<td><code>[51:48]</code></td>
-<td>4</td>
+<td><code>[54:52]</code></td>
+<td>3</td>
 <td><code>SD_SECURITY</code></td>
 <td>内容保护版本</td>
 </tr>
 <tr>
+<td><code>[51:48]</code></td>
+<td>4</td>
+<td><code>SD_BUS_WIDTHS</code></td>
+<td>bit48 支持 1 位，bit50 支持 4 位</td>
+</tr>
+<tr>
 <td><code>[47]</code></td>
-<td>1</td>
-<td><code>SD_BUS_WIDTHS</code> <code>BIT1</code></td>
-<td>支持 1 位</td>
-</tr>
-<tr>
-<td><code>[45]</code></td>
-<td>1</td>
-<td><code>SD_BUS_WIDTHS</code> <code>BIT4</code></td>
-<td>支持 4 位</td>
-</tr>
-<tr>
-<td><code>[42]</code></td>
 <td>1</td>
 <td><code>SD_SPEC3</code></td>
 <td>是否支持 SD 3.0</td>
 </tr>
 <tr>
-<td><code>[41:39]</code></td>
-<td>3</td>
-<td><code>SD_SPECX</code> 高位</td>
-<td>扩展规范版本</td>
+<td><code>[42]</code></td>
+<td>1</td>
+<td><code>SD_SPEC4</code></td>
+<td>是否支持 SD 4.0</td>
 </tr>
 <tr>
-<td><code>[38]</code></td>
-<td>1</td>
+<td><code>[41:38]</code></td>
+<td>4</td>
 <td><code>SD_SPECX</code></td>
-<td>SD 4.0 探测位</td>
+<td>扩展规范版本</td>
 </tr>
 <tr>
 <td><code>[35:32]</code></td>
@@ -1142,9 +1130,9 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 	<span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>resp[3] = raw_scr[1]; resp[2] = raw_scr[0];</code> 这两行是必须的：SCR 只有 64 位，要凑成 128 位的 <code>resp[4]</code> 数组才能用 <code>unstuff_bits</code>（它按 4 个 u32 的「128 位窗口」数位）。所以 SCR 内容落在 <code>resp[2]</code>、<code>resp[3]</code>，<code>resp[0]</code>、<code>resp[1]</code> 是零——这就解释了为什么偏移是 60、56、48 这些「从 64 位窗口数」的数。<code>SD_SCR_BUS_WIDTH_1 = (1&lt;&lt;0)</code>、<code>SD_SCR_BUS_WIDTH_4 = (1&lt;&lt;2)</code> 定义在 <code>struct sd_scr</code> 里。SD 规范要求任何 SD 卡都必须置上这两位，内核在这里做合法性检查——<strong>读出来没这两位就是通信出了问题</strong>，不是「卡不支持 4 位」。这是排查「4 位模式挂了」的第一道筛子。<code>SD_SPEC3</code> 决定后面要不要跑 1.8V 电压切换和 UHS，读错这个位，UHS 卡只能跑默认速度。</p>
+<p><code>resp[3] = raw_scr[1]; resp[2] = raw_scr[0];</code> 这两行是必须的：SCR 只有 64 位，要凑成 128 位的 <code>resp[4]</code> 数组才能用 <code>unstuff_bits</code>（它按 4 个 u32 的「128 位窗口」数位）。所以 SCR 内容落在 <code>resp[2]</code>、<code>resp[3]</code>，<code>resp[0]</code>、<code>resp[1]</code> 用不到——这就解释了为什么偏移是 60、56、48 这些「从 64 位窗口数」的数。<code>SD_SCR_BUS_WIDTH_1 = (1&lt;&lt;0)</code>、<code>SD_SCR_BUS_WIDTH_4 = (1&lt;&lt;2)</code> 定义在 <code>include/linux/mmc/card.h</code>。SD 规范要求任何 SD 卡都必须置上这两位，内核在这里做合法性检查——<strong>读出来没这两位就是通信出了问题</strong>，不是「卡不支持 4 位」。这是排查「4 位模式挂了」的第一道筛子。<code>SD_SPEC3</code> 决定后面要不要跑 1.8V 电压切换和 UHS，读错这个位，UHS 卡只能跑默认速度。</p>
 <h3 id="rca-与-ocr" tabindex="-1">RCA 与 OCR <a class="header-anchor" href="#rca-与-ocr"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>RCA 是 16 位相对地址，主机发 <code>CMD3</code> 分配，卡的 <code>R6</code> 响应带回最终值。SD 卡槽只有一张卡，内核固定 <code>RCA = 1</code>：</p>
+<p>RCA 是 16 位相对地址，由卡在 <code>CMD3</code> 的 <code>R6</code> 响应里给出（常见值是 1），内核直接用返回值：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/mmc/core/sd.c, mmc_sd_init_card() */</span>
 <span class="hljs-keyword">if</span> (!mmc_host_is_spi(host)) {
 	err = mmc_send_relative_addr(host, &amp;card-&gt;rca);
@@ -1156,7 +1144,7 @@ card-&gt;cid.year   = UNSTUFF_BITS(resp, <span class="hljs-number">8</span>, <sp
 cmd.arg = card-&gt;rca &lt;&lt; <span class="hljs-number">16</span>;
 </code></pre></div></code></pre>
 <p>OCR 不是「读」出来的寄存器，而是 <code>ACMD41</code>/<code>CMD1</code> 的响应内容：<code>[31]</code> 是 <code>CARD_POWER_UP</code>（1 = 上电完成可接受后续命令，0 = 还忙，需重发 <code>ACMD41</code>）；<code>[30]</code> 是 <code>CCS</code>（1 = SDHC/SDXC 块寻址，0 = SDSC 字节寻址）；<code>[29]</code> 是 UHS-II 支持；<code>[24]</code> 是 <code>S18A</code>（支持 1.8V 信令切换）；<code>[23]</code> 是 <code>XPC</code>（支持 1.8V 供电）；<code>[15:0]</code> 是卡的 VDD 窗口。主机侧 <code>ocr_avail</code> 的位定义在 <code>include/linux/mmc/host.h</code>，<code>MMC_VDD_32_33 = 0x00100000</code>、<code>MMC_VDD_33_34 = 0x00200000</code>。</p>
-<p><code>CMD8</code> 除了探测 SD 2.0，还把主机支持的电压和校验模式回送给卡，卡再原样回显（第 12 位）。内核靠这个回显判断卡是不是真 SD 2.0：</p>
+<p><code>CMD8</code> 除了探测 SD 2.0，还把主机支持的电压和校验模式（arg 0x1AA）送给卡，卡在 R7 响应里原样回显低 12 位（电压 4 位 + 校验 8 位）。内核靠这个回显判断卡是不是真 SD 2.0：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/mmc/core/sd.c, mmc_sd_get_cid() */</span>
 	err = mmc_send_if_cond(host, ocr);
 	<span class="hljs-keyword">if</span> (!err) {
@@ -1179,7 +1167,7 @@ cmd.arg = card-&gt;rca &lt;&lt; <span class="hljs-number">16</span>;
 	<span class="hljs-comment">/* 不行再试 MMC */</span>
 }
 </code></pre></div></code></pre>
-<p>为什么叫「试」：板子的时钟分频、卡槽接触、卡的时钟容忍度都会让它只在特定频率下工作。扫描循环从 <code>f_min</code> 往上试，试到哪个能识别就用哪个。这就是「卡插上去认不到，但换个频率就认到」的根。</p>
+<p>为什么叫「试」：板子的时钟分频、卡槽接触、卡的时钟容忍度都会让它只在特定频率下工作。<code>mmc_rescan()</code> 的频率表从 400kHz 往下试到 <code>f_min</code>（不低于控制器下限），哪个频率能识别就用哪个。这就是「卡插上去认不到，但换个频率就认到」的根。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/mmc/core/sd.c */</span>
 <span class="hljs-type">int</span> <span class="hljs-title function_">mmc_attach_sd</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> mmc_host *host)</span>
 {
@@ -1389,13 +1377,13 @@ writel(ccon, host-&gt;base + S3C2410_SDICMDCON);
 <td>SDXC</td>
 <td>32GB ~ 2TB</td>
 <td>块寻址</td>
-<td>2</td>
+<td>1</td>
 </tr>
 <tr>
 <td>SDUC</td>
 <td>2TB ~ 128TB</td>
 <td>块寻址</td>
-<td>2（带 SDUC 标志）</td>
+<td>2</td>
 </tr>
 </tbody>
 </table></div><pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/mmc/core/sd.c, mmc_decode_csd() 块寻址分支 */</span>
@@ -1406,7 +1394,7 @@ writel(ccon, host-&gt;base + S3C2410_SDICMDCON);
 
 csd-&gt;capacity = (<span class="hljs-number">1</span> + (<span class="hljs-keyword">typeof</span>(<span class="hljs-type">sector_t</span>))m) &lt;&lt; <span class="hljs-number">10</span>;
 </code></pre></div></code></pre>
-<p><code>0xFFFF</code> 是「<code>C_SIZE</code> 超出 16 位范围 = 超过 2GB」，判 SDXC；<code>0x400000</code> 对应 SDUC。SDUC 的 <code>C_SIZE</code> 是 28 位（<code>unstuff_bits(resp, 48, 28)</code>）、SDXC 是 22 位（<code>unstuff_bits(resp, 48, 22)</code>），这一对数字按源码读出，<strong>与 SD 7.0 规范对照未验证</strong>。字节寻址和块寻址混用会出人命：内核用 <code>mmc_card_blockaddr(card)</code> 在读写命令里区分地址单位，字节寻址要乘 512，块寻址直接是块号。把 SDHC 卡当字节寻址算地址，读出来全错位——地址被放大 512 倍，直接读到卡外。</p>
+<p><code>0xFFFF</code> 是「<code>C_SIZE</code> 超出 16 位范围 = 超过 2GB」，判 SDXC；<code>0x400000</code> 对应 SDUC。<code>C_SIZE</code> 位宽看 <code>csd_struct</code>：<code>1</code>（SDHC/SDXC）取 22 位 <code>unstuff_bits(resp, 48, 22)</code>，<code>2</code>（SDUC）取 28 位 <code>unstuff_bits(resp, 48, 28)</code>，和当前内核源码一致。字节寻址和块寻址混用会出人命：内核用 <code>mmc_card_blockaddr(card)</code> 在读写命令里区分地址单位，字节寻址要乘 512，块寻址直接是块号。把 SDHC 卡当字节寻址算地址，读出来全错位——地址被放大 512 倍，直接读到卡外。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>模式</th>
@@ -1558,7 +1546,7 @@ csd-&gt;capacity = (<span class="hljs-number">1</span> + (<span class="hljs-keyw
 <td>具体控制器驱动：SDI 控制器 + 与卡的硬件接口电路</td>
 </tr>
 </tbody>
-</table></div><p>原文用的路径是 <code>linux-2.6.38.2\drivers\mmc</code>，那一代就是 <code>card</code>、<code>core</code>、<code>host</code> 三个文件夹并列。3.x 之后结构保留，<code>core/</code> 里多了 <code>pwrseq.c</code>、<code>slot-gpio.c</code>（4.x 之后）；4.x 之后 <code>card/</code> 改名 <code>block/</code>（<code>drivers/mmc/block/</code>），<code>mmc_blk_probe()</code> 还在，位置变了。CARD 层对用户暴露 <code>/dev/mmcblk0</code>、<code>/dev/mmcblk0p1</code>；CORE 层对上提供「把主机驱动注册到系统 + 给应用提供设备访问接口」，对下提供「控制主机控制器的方法 + 块设备请求支持」；HOST 层就是你要动手写的那个，对寄存器的读写全在这一层。一句话：<strong>CARD 管块设备语义，CORE 管协议语义，HOST 管电平和时序。</strong></p>
+</table></div><p>原文用的路径是 <code>linux-2.6.38.2\drivers\mmc</code>，那一代就是 <code>card</code>、<code>core</code>、<code>host</code> 三个文件夹并列。3.x 之后结构保留，<code>core/</code> 里多了 <code>pwrseq.c</code>、<code>slot-gpio.c</code>（4.x 之后）；4.x 后期 <code>card/</code> 下的 <code>block.c</code>、<code>queue.c</code> 并入 <code>core/</code>（<code>drivers/mmc/core/block.c</code>、<code>queue.c</code>），<code>mmc_blk_probe()</code> 还在，位置变了。CARD 层对用户暴露 <code>/dev/mmcblk0</code>、<code>/dev/mmcblk0p1</code>；CORE 层对上提供「把主机驱动注册到系统 + 给应用提供设备访问接口」，对下提供「控制主机控制器的方法 + 块设备请求支持」；HOST 层就是你要动手写的那个，对寄存器的读写全在这一层。一句话：<strong>CARD 管块设备语义，CORE 管协议语义，HOST 管电平和时序。</strong></p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>   应用 / 文件系统
         │  read() / write()
    ┌────▼─────────────────────────┐
@@ -1609,7 +1597,7 @@ csd-&gt;capacity = (<span class="hljs-number">1</span> + (<span class="hljs-keyw
 	.pm		= SDIO_PM_OPS_PTR,
 };
 </code></pre></div></code></pre>
-<p>三套「设备—驱动匹配」规则：控制器是 platform 设备，卡是 mmc 设备，SDIO 功能是 sdio 设备。一张 SD 卡从插入到 <code>/dev/mmcblk0</code> 出现，要跨过其中两条。<code>dev_attrs</code> 在 4.x 之后被 <code>device_groups</code> 逐步取代，<code>class_create</code> 接口也变过，看老代码不必纠结这个字段。</p>
+<p>三套「设备—驱动匹配」规则：控制器是 platform 设备，卡是 mmc 设备，SDIO 功能是 sdio 设备。一张 SD 卡从插入到 <code>/dev/mmcblk0</code> 出现，要跨过其中两条。<code>dev_attrs</code> 在 4.x 之后被 <code>dev_groups</code> 取代，<code>class_create</code> 接口也变过，看老代码不必纠结这个字段。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>core/core.c   mmc_init()
   ├─ alloc_ordered_workqueue(&quot;kmmcd&quot;, 0)   建立 kmmcd 工作队列，支撑热插拔
   ├─ mmc_register_bus()                    注册 mmc 总线
@@ -1649,7 +1637,7 @@ card/block.c  mmc_blk_init()
 }
 </code></pre></div></code></pre>
 <p><code>mmc_set_bus_resume_policy(card-&gt;host, 1)</code> 这行的注释点出了块设备与主机的关系：<code>host</code> 指向 mmc 主机实例，块设备的读写操作就是调 <code>host-&gt;ops-&gt;request</code> 来实现对实际硬件的操作。整条链到这里闭合——块层的一个 bio，最终变成 <code>host-&gt;ops-&gt;request</code> 的一次调用。</p>
-<p><code>core/</code> 下的文件：<code>core.c</code>（<code>mmc_rescan</code>、<code>mmc_start_request</code>、<code>mmc_wait_for_req</code>、<code>mmc_request_done</code>、上下电）、<code>host.c</code>（<code>mmc_alloc_host</code>、<code>mmc_add_host</code>）、<code>bus.c</code>（<code>mmc_bus_type</code>、<code>mmc_add_card</code>、<code>mmc_attach_bus</code>）、<code>sd.c</code>（<code>mmc_sd_ops</code>、<code>mmc_attach_sd</code>、<code>mmc_sd_init_card</code>、CSD/SCR 解码）、<code>sd_ops.c</code>（<code>mmc_app_send_scr</code>、<code>mmc_app_set_bus_width</code>）、<code>mmc.c</code>（<code>mmc_attach_mmc</code>、EXT_CSD 解码）、<code>mmc_ops.c</code>（<code>mmc_go_idle</code>、<code>mmc_send_cid</code>、<code>mmc_select_card</code>）、<code>sdio*.c</code>、<code>debugfs.c</code>、<code>slot-gpio.c</code>/<code>pwrseq.c</code>（4.x 之后才有）。<code>host/</code> 下是几十个具体控制器驱动：<code>s3cmci.c</code>、<code>msm_sdcc.c</code>、<code>sdhci.c</code>（通用 SDHCI）、<code>pxamci.c</code>、<code>dw_mmc.c</code>、<code>sunxi-mmc.c</code>。板子用标准 SDHCI 寄存器接口的话，<code>sdhci.c</code> 已拆成 <code>sdhci.c</code> + <code>sdhci-&lt;平台&gt;.c</code>，你的工作只是填 of_match 表和几个 quirk。</p>
+<p><code>core/</code> 下的文件：<code>core.c</code>（<code>mmc_rescan</code>、<code>mmc_start_request</code>、<code>mmc_wait_for_req</code>、<code>mmc_request_done</code>、上下电）、<code>host.c</code>（<code>mmc_alloc_host</code>、<code>mmc_add_host</code>）、<code>bus.c</code>（<code>mmc_bus_type</code>、<code>mmc_add_card</code>、<code>mmc_attach_bus</code>）、<code>sd.c</code>（<code>mmc_sd_ops</code>、<code>mmc_attach_sd</code>、<code>mmc_sd_init_card</code>、CSD/SCR 解码）、<code>sd_ops.c</code>（<code>mmc_app_send_scr</code>、<code>mmc_app_set_bus_width</code>）、<code>mmc.c</code>（<code>mmc_attach_mmc</code>、EXT_CSD 解码）、<code>mmc_ops.c</code>（<code>mmc_go_idle</code>、<code>mmc_send_cid</code>、<code>mmc_select_card</code>）、<code>sdio*.c</code>、<code>debugfs.c</code>、<code>slot-gpio.c</code>/<code>pwrseq.c</code>（4.x 之后才有）、<code>block.c</code>/<code>queue.c</code>（4.x 后期从 <code>card/</code> 并入）。<code>host/</code> 下是几十个具体控制器驱动：<code>s3cmci.c</code>、<code>msm_sdcc.c</code>、<code>sdhci.c</code>（通用 SDHCI）、<code>pxamci.c</code>、<code>dw_mmc.c</code>、<code>sunxi-mmc.c</code>。板子用标准 SDHCI 寄存器接口的话，<code>sdhci.c</code> 已拆成 <code>sdhci.c</code> + <code>sdhci-&lt;平台&gt;.c</code>，你的工作只是填 of_match 表和几个 quirk。</p>
 <h2 id="九mmc_host控制器侧的抽象" tabindex="-1">九、mmc_host：控制器侧的抽象 <a class="header-anchor" href="#九mmc_host控制器侧的抽象"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct mmc_host</code> 由 CORE 层定义，是通用的控制设备抽象（类似基类），封装所有平台控制器所需的通用属性。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/mmc/host.h, 3.x 精简 */</span>
@@ -1982,7 +1970,7 @@ card/block.c  mmc_blk_init()
 	<span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">mmc_bus_ops</span> *<span class="hljs-title">bus_ops</span>;</span>	<span class="hljs-comment">/* 当前总线驱动 */</span>
 	<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>		bus_refs;	<span class="hljs-comment">/* 引用计数 */</span>
 </code></pre></div></code></pre>
-<p>5.x 时代这一族从 <code>mmc_host</code> 里整体搬走了——v5.4 的 <code>include/linux/mmc/host.h</code> 里已经没有 <code>bus_ops</code> 字段。搬进了内部结构，<code>mmc_bus_get()</code>/<code>mmc_bus_put()</code>/<code>mmc_attach_bus()</code>/<code>mmc_detach_bus()</code> 都改为操作那个私有容器。<strong>迁移年份只写「4.19 之后」</strong>：我在 v4.17、v4.18、v4.19、v5.3、v5.4、v5.5 六个版本的 <code>include/linux/mmc/host.h</code> 上逐一核对过，v4.19 的 <code>struct mmc_host</code> 里 <code>bus_ops</code>/<code>bus_dead</code>/<code>bus_refs</code> 仍在，v5.3 里已无。中间具体哪次提交、落在 5.0/5.1/5.2 哪一个小版本，<strong>提交哈希未验证</strong>。按结构体所在 CCF 提交线索看，是 Uwe Kleine-König 那组「把 mmc_host 字段私有化」的补丁集。</p>
+<p>5.x 时代这一族从 <code>mmc_host</code> 里整体搬走了——v5.4 的 <code>include/linux/mmc/host.h</code> 里已经没有 <code>bus_ops</code> 字段。搬进了内部结构，<code>mmc_bus_get()</code>/<code>mmc_bus_put()</code>/<code>mmc_attach_bus()</code>/<code>mmc_detach_bus()</code> 都改为操作那个私有容器。<strong>迁移年份只写「4.19 之后」</strong>：我在 v4.17、v4.18、v4.19、v5.3、v5.4、v5.5 六个版本的 <code>include/linux/mmc/host.h</code> 上逐一核对过，v4.19 的 <code>struct mmc_host</code> 里 <code>bus_ops</code>/<code>bus_dead</code>/<code>bus_refs</code> 仍在，v5.3 里已无。中间具体哪次提交、落在 5.0/5.1/5.2 哪一个小版本，<strong>提交哈希未验证</strong>。按 commit 线索看，是 Uwe Kleine-König 那组「把 mmc_host 字段私有化」的补丁集。</p>
 <p>影响很直接：写 5.x 的 HOST 驱动，你的驱动里<strong>不能</strong>再碰 <code>host-&gt;bus_ops</code>（编译就报错，字段不公开了）；也<strong>不需要</strong>自己调 <code>mmc_attach_bus()</code>（CORE 层的 <code>mmc_attach_sd()</code> 会调）；你要写的只是 <code>host-&gt;ops = &amp;your_ops;</code> 这一句。3.x 老代码（包括本篇素材里到处出现的 <code>host-&gt;bus_ops-&gt;detect(host)</code>）在 5.x 上直接编不过，这不是你写错了，是接口变了。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2852,7 +2840,7 @@ module_platform_driver(s3cmci_driver);
 	host-&gt;ops-&gt;set_ios(host, &amp;host-&gt;ios);
 }
 </code></pre></div></code></pre>
-<p><code>MMC_CAP2_NO_PRESCAN_POWERUP</code> 是给「上电就漏电」的板子准备的：先不上电，等真正扫描时再说。<code>mmc_power_off()</code> 里那五行 <code>ios</code> 赋值就是「断电要恢复的默认值」清单：时钟 0、电压 0、开漏模式、1 位宽、legacy 时序。<code>mmc_delay(1)</code> 那一毫秒是给 OLPC 上那颗 802.11 SDIO 卡的解毒措施，注释写得很清楚。<code>ios</code> 里的内容，前段赋值的作用都通过 host 层向上提供的 <code>mmc_host_ops</code> 接口真正落到硬件上——<code>set_ios</code> 回调写错，所有「时钟/位宽/电压」相关的功能全废。</p>
+<p><code>MMC_CAP2_NO_PRESCAN_POWERUP</code> 是给「上电就漏电」的板子准备的：先不上电，等真正扫描时再说。<code>mmc_power_off()</code> 里那几行 <code>ios</code> 赋值就是「断电要恢复的默认值」清单：时钟 0、电压 0、开漏模式、1 位宽、legacy 时序。<code>mmc_delay(1)</code> 那一毫秒是给 OLPC 上那颗 802.11 SDIO 卡的解毒措施，注释写得很清楚。<code>ios</code> 里的值最终靠 host 层的 <code>set_ios</code> 回调落到硬件上，<code>set_ios</code> 写错，时钟/位宽/电压相关的功能全废。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> _mmc_detect_change(<span class="hljs-keyword">struct</span> mmc_host *host, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> delay,
 			       <span class="hljs-type">bool</span> cd_irq)
 {
@@ -2937,7 +2925,7 @@ module_platform_driver(s3cmci_driver);
 	host-&gt;bus_width = ios-&gt;bus_width;
 }
 </code></pre></div></code></pre>
-<p>四种硬件动作。<strong>GPIO 复用</strong>：上电时把 <code>GPE5</code> 到 <code>GPE10</code> 这六根脚配成 SFN 2 功能（SD 接口），关闭上下拉；这六根对应 <code>CLK</code>、<code>CMD</code>、<code>DAT0</code>-<code>DAT3</code>、<code>CD</code>，配置不对，后面所有命令都发不出去，而且不报错，只会超时。<strong>板级上电回调</strong>：<code>pdata-&gt;set_power(power_mode, vdd)</code> 通过 regulator 或 GPIO 控制 <code>VDD</code> 是否给卡供电。<strong>时钟配置</strong>：<code>s3cmci_set_clk()</code> 算分频写预分频寄存器，结果记在 <code>host-&gt;real_rate</code>；日志打的是 <code>host-&gt;real_rate</code>（实际频率）和 <code>ios-&gt;clock</code>（要求值）两个数，对不上是正常的，分频是整数除法。<strong>SDICON 回写</strong>：<code>mci_con</code> 读一遍、改几位、最后 <code>writel()</code> 回去，这是操作硬件寄存器的标准姿势：<strong>读-改-写</strong>，绝不直接写死值，否则会把别人设的位清掉。</p>
+<p>四种硬件动作。<strong>GPIO 复用</strong>：上电时把 <code>GPE5</code> 到 <code>GPE10</code> 这六根脚配成 SFN 2 功能（SD 接口），关闭上下拉；这六根对应 <code>CLK</code>、<code>CMD</code>、<code>DAT0</code>-<code>DAT3</code>，配置不对，后面所有命令都发不出去，而且不报错，只会超时。<strong>板级上电回调</strong>：<code>pdata-&gt;set_power(power_mode, vdd)</code> 通过 regulator 或 GPIO 控制 <code>VDD</code> 是否给卡供电。<strong>时钟配置</strong>：<code>s3cmci_set_clk()</code> 算分频写预分频寄存器，结果记在 <code>host-&gt;real_rate</code>；日志打的是 <code>host-&gt;real_rate</code>（实际频率）和 <code>ios-&gt;clock</code>（要求值）两个数，对不上是正常的，分频是整数除法。<strong>SDICON 回写</strong>：<code>mci_con</code> 读一遍、改几位、最后 <code>writel()</code> 回去，这是操作硬件寄存器的标准姿势：<strong>读-改-写</strong>，绝不直接写死值，否则会把别人设的位清掉。</p>
 <p><code>FIFORESET</code> 和 <code>SDRESET</code> 的分工值得注意：S3C2410 没有 <code>SDRESET</code>，用 <code>FIFORESET</code>；S3C2440 加了 <code>SDICON_SDRESET</code>（软件复位整个 SDI 控制器）。所以代码里有 <code>if (host-&gt;is2440)</code> 的分叉。这类「同系列芯片的细微差异」是 SoC 驱动里最常见的 if-else 来源。<code>host-&gt;bus_width = ios-&gt;bus_width</code> 把当前位宽记下来，后面 <code>s3cmci_setup_data()</code> 用它决定 <code>SDIDCON</code> 的 <code>WIDEBUS</code> 位。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -3031,7 +3019,7 @@ module_platform_driver(s3cmci_driver);
 <td>卡是否完成内部上电</td>
 </tr>
 </tbody>
-</table></div><p>SD 规范要求：上电后至少等 1ms 再发第一条命令；<code>CMD0</code> 之后至少 74 个时钟再发下一条。这两条在驱动里的体现是 <code>mmc_delay()</code> 和「发命令前先给几个时钟」。<code>s3cmci</code> 的做法是发 <code>CMD0</code> 时把时钟关掉再打开——<code>SDICON_CLOCKTYPE</code> 位的翻转就是在制造那 74 个时钟的空窗。S3C2440 没有相位调节能力，所以它只能跑到 25MHz（默认速度）和 50MHz（高速），UHS 那套 tuning 在这颗芯片上根本无从谈起——这也解释了为什么 <code>s3cmci_ops</code> 里没有 <code>execute_tuning</code>。</p>
+</table></div><p>SD 规范要求：上电后至少等 1ms；发 <code>CMD0</code> 之前先给卡至少 74 个时钟。这两条在驱动里的体现是 <code>mmc_delay()</code> 和「发命令前先给几个时钟」。<code>s3cmci</code> 的做法是发 <code>CMD0</code> 时把时钟关掉再打开——<code>SDICON_CLOCKTYPE</code> 位的翻转就是在制造那 74 个时钟的空窗。S3C2440 没有相位调节能力，所以它只能跑到 25MHz（默认速度）和 50MHz（高速），UHS 那套 tuning 在这颗芯片上根本无从谈起——这也解释了为什么 <code>s3cmci_ops</code> 里没有 <code>execute_tuning</code>。</p>
 <h2 id="十四命令的发送与响应处理" tabindex="-1">十四、命令的发送与响应处理 <a class="header-anchor" href="#十四命令的发送与响应处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct mmc_request</code> 定义在 <code>include/linux/mmc/core.h</code>，主要存放两大数据结构指针：<code>cmd</code> 和 <code>data</code>，一个为指令，一个为数据：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">mmc_request</span> {</span>
@@ -3247,7 +3235,7 @@ mmc0: req done (CMD2): 0: 03534453 44303247 8000abcd 01234567
 </code></pre></div></code></pre>
 <p><code>COMPLETION_XFERFINISH_RSPFIN</code> 是有数据、要等「响应到」+「数据传输完」；<code>COMPLETION_RSPFIN</code> 是无数据但要响应；<code>COMPLETION_CMDSENT</code> 是无数据无响应（如 <code>CMD0</code>），发出去就算完成；<code>COMPLETION_FINALIZE</code> 是「收尾中」的过渡态，防止重复处理。</p>
 <p><strong>命令控制寄存器</strong>（<code>SDICMDCON</code>）里塞三样：命令号（<code>INDEX</code> 位域）、<code>SENDERHOST</code>（主机发起）、<code>CMDSTART</code>（置位即开始发送）。响应要求决定 <code>WAITRSP</code> 和 <code>LONGRSP</code> 两位。<code>SDICmdCon[8]</code>（<code>CMDSTART</code>）的置位让控制器开始发送命令，之后产生中断，进入 probe 阶段注册的 SDI 中断服务程序。<code>SDICMDCON_LONGRSP</code> 就是第六节讲的那个「<code>MMC_RSP_136</code> 的硬件体现」——<code>CMD2</code>/<code>CMD9</code>/<code>CMD10</code> 必须长响应，<code>CMD3</code>/<code>CMD7</code>/<code>CMD13</code> 是短响应。</p>
-<h2 id="十五数据传輸pio-与-dma" tabindex="-1">十五、数据传輸：PIO 与 DMA <a class="header-anchor" href="#十五数据传輸pio-与-dma"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h2 id="十五数据传输pio-与-dma" tabindex="-1">十五、数据传输：PIO 与 DMA <a class="header-anchor" href="#十五数据传输pio-与-dma"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">s3cmci_setup_data</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> s3cmci_host *host, <span class="hljs-keyword">struct</span> mmc_data *data)</span>
 {
 	u32 dcon, imsk, stoptries = <span class="hljs-number">3</span>;
@@ -3739,7 +3727,7 @@ mmc0: req done (CMD2): 0: 03534453 44303247 8000abcd 01234567
 8. mount 根文件系统
 </code></pre></div></code></pre>
 <p>第 7 步的 <code>rootwait</code> 是关键。mmc 卡的识别是异步的——<code>mmc_add_host()</code> 只排了一个延迟工作，卡真正认出来要几百毫秒。内核在这之前就尝试 mount <code>/dev/mmcblk0p2</code>，设备节点还不存在，挂载失败，panic。<code>rootdelay=N</code> 是另一个办法（固定等 N 秒），但不如 <code>rootwait</code> 精确。<code>/dev/mmcblk0p2</code> 的命名规则：<code>mmcblk</code> + 主机编号 + <code>p</code> + 分区号。主机编号从 0 开始按探测顺序分配——板上既有 eMMC 又有 SD 卡时编号会互换（取决于 probe 顺序）。稳定命名要靠 <code>/dev/disk/by-uuid/</code> 或 <code>PARTLABEL</code>。</p>
-<p>启动介质场景下的驱动注意事项：<strong>不要用模块</strong>（mmc host 驱动和块设备驱动必须编进内核 <code>=y</code>，不能是 <code>=m</code>——模块在 initramfs 里，而根文件系统要在根文件系统上才能加载，循环依赖）；<strong>探测顺序要可控</strong>（多个 mmc 控制器时 <code>/dev/mmcblk0</code> 不一定是你想要的那个，用 <code>aliases</code> 在设备树里显式绑定 <code>mmc0</code> 到某个控制器，或者用 <code>root=</code> 配 UUID）；<strong>上电时序要够</strong>（<code>mmc_delay(1)</code> 那一毫秒是给卡内部电源稳定的，有些卡尤其大容量 SDXC 需要更长时间，可以在 <code>pdata-&gt;set_power()</code> 里加延时，或者用 <code>ios.power_delay_ms</code>）；<strong>写保护要当真</strong>（根文件系统挂在只读 SD 卡上时挂载会成功但所有写操作失败，<code>get_ro</code> 回调读错引脚极性会导致「系统起来但一写就报 I/O 错误」）；<strong>掉电保护</strong>（SD 卡在写操作进行中被拔掉会损坏文件系统，块层的 flush 机制会定期下发 <code>REQ_OP_FLUSH</code>，驱动要保证 <code>CMD12</code> 之后的数据都已真正写入卡内部；这一步在 <code>mmc_blk</code> 层做，HOST 层要保证 <code>bytes_xfered</code> 和中断状态如实上报——虚报完成，数据就丢了）。</p>
+<p>启动介质场景下的驱动注意事项：<strong>不要把 host 驱动只编成根文件系统里的模块</strong>（根文件系统在 SD 卡上时，mmc host 驱动要编进内核 <code>=y</code>，或者放进 initramfs；否则加载驱动所需的模块还在根文件系统上，循环依赖）；<strong>探测顺序要可控</strong>（多个 mmc 控制器时 <code>/dev/mmcblk0</code> 不一定是你想要的那个，用 <code>aliases</code> 在设备树里显式绑定 <code>mmc0</code> 到某个控制器，或者用 <code>root=</code> 配 UUID）；<strong>上电时序要够</strong>（<code>mmc_delay(1)</code> 那一毫秒是给卡内部电源稳定的，有些卡尤其大容量 SDXC 需要更长时间，可以在 <code>pdata-&gt;set_power()</code> 里加延时，或者用 <code>ios.power_delay_ms</code>）；<strong>写保护要当真</strong>（根文件系统挂在只读 SD 卡上时挂载会成功但所有写操作失败，<code>get_ro</code> 回调读错引脚极性会导致「系统起来但一写就报 I/O 错误」）；<strong>掉电保护</strong>（SD 卡在写操作进行中被拔掉会损坏文件系统，块层的 flush 机制会定期下发 <code>REQ_OP_FLUSH</code>，驱动要保证 <code>CMD12</code> 之后的数据都已真正写入卡内部；这一步在 <code>mmc_blk</code> 层做，HOST 层要保证 <code>bytes_xfered</code> 和中断状态如实上报——虚报完成，数据就丢了）。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 内核命令行</span>
 console=ttySAC0,115200 root=/dev/mmcblk0p2 rootwait rw
 
@@ -3973,7 +3961,7 @@ mmc bkops <span class="hljs-built_in">enable</span> /dev/mmcblk0     <span class
 </tr>
 <tr>
 <td><code>CSD_STRUCTURE</code></td>
-<td>0=SDSC，1=SDHC，2=SDXC，3=eMMC EXT_CSD</td>
+<td>0=SDSC，1=SDHC/SDXC，2=SDUC，3=eMMC EXT_CSD</td>
 <td>不是线性对应容量</td>
 </tr>
 <tr>
@@ -4003,8 +3991,8 @@ mmc bkops <span class="hljs-built_in">enable</span> /dev/mmcblk0     <span class
 </tr>
 <tr>
 <td>74 个时钟</td>
-<td><code>CMD0</code> 之后、下一条命令之前</td>
-<td>少给 = 卡不进 idle</td>
+<td>上电后、<code>CMD0</code> 之前</td>
+<td>少给 = 卡初始化失败</td>
 </tr>
 <tr>
 <td>中断里睡眠</td>
@@ -4048,12 +4036,12 @@ mmc bkops <span class="hljs-built_in">enable</span> /dev/mmcblk0     <span class
 </tr>
 <tr>
 <td><code>dev_attrs</code></td>
-<td>4.x 后改成 <code>device_groups</code></td>
+<td>4.x 后改成 <code>dev_groups</code></td>
 <td>老代码照搬不编</td>
 </tr>
 <tr>
 <td><code>card/</code> 目录</td>
-<td>4.x 后改名 <code>block/</code></td>
+<td>4.x 后期 <code>block.c</code>/<code>queue.c</code> 并入 <code>core/</code></td>
 <td>路径变了，代码没变</td>
 </tr>
 </tbody>
@@ -4153,7 +4141,7 @@ mmc bkops <span class="hljs-built_in">enable</span> /dev/mmcblk0     <span class
                     
                     <a class="toc-item toc-lv2" href="#十四命令的发送与响应处理" data-toc-target="十四命令的发送与响应处理">十四、命令的发送与响应处理</a>
                     
-                    <a class="toc-item toc-lv2" href="#十五数据传輸pio-与-dma" data-toc-target="十五数据传輸pio-与-dma">十五、数据传輸：PIO 与 DMA</a>
+                    <a class="toc-item toc-lv2" href="#十五数据传输pio-与-dma" data-toc-target="十五数据传输pio-与-dma">十五、数据传输：PIO 与 DMA</a>
                     
                     <a class="toc-item toc-lv2" href="#十六中断与插拔检测" data-toc-target="十六中断与插拔检测">十六、中断与插拔检测</a>
                     

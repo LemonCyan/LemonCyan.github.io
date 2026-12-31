@@ -236,7 +236,7 @@
 </code></pre></div></code></pre>
 <p>分析和编译在每次启动、每次 <code>import</code> 时都发生一次。为省掉重复编译，CPython 把导入过的模块字节码缓存到 <code>__pycache__</code>，文件名带版本号（如 <code>util.cpython-312.pyc</code>）。<code>.pyc</code> 只省下「源码编译成字节码」这一段，逻辑还是逐条解释，别指望它提速。</p>
 <p>想看解释器眼里的代码用 <code>dis</code> 反汇编：<code>LOAD_FAST</code> 把局部变量压进求值栈，<code>BINARY_OP</code> 弹两个做加法，<code>RETURN_VALUE</code> 返回。每条指令都要回到虚拟机派发循环判一次类型，这就是 Python 慢的根源——同样的加法，C 编译出来是一条机器指令，Python 要走三条字节码加若干次类型检查。所以纯 Python 循环里每条字节码都要分派，能换成内置函数、推导式、生成器就别手写循环；数值计算整块交给 NumPy，让 C 层去算；启动时间受 import 数量影响，冷启动敏感的场景要控制依赖。</p>
-<p>解释型语言靠虚拟机执行，虚拟机里有一条全局锁，即 GIL，它保证同一时刻只有一个线程执行字节码。线程要跑先抢锁，跑满指定字节码条数、或主动进入 <code>sleep</code> / 等 I/O 时放锁，别的线程才有机会。I/O 密集型任务在等待时主动放锁，多线程确实省时间；计算密集型任务里的线程一直攥着锁，多开线程只是多了上下文切换开销，跑得比单线程还慢，那种情况得用 <code>multiprocessing</code>。</p>
+<p>解释型语言靠虚拟机执行，虚拟机里有一条全局锁，即 GIL，它保证同一时刻只有一个线程执行字节码。线程要跑先抢锁，时间片用完、或主动进入 <code>sleep</code> / 等 I/O 时放锁，别的线程才有机会。I/O 密集型任务在等待时主动放锁，多线程确实省时间；计算密集型任务里的线程一直攥着锁，多开线程只是多了上下文切换开销，跑得比单线程还慢，那种情况得用 <code>multiprocessing</code>。</p>
 <p>部署时，解释执行把「运行环境」变成交付物的一部分：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -427,7 +427,7 @@ python -c <span class="hljs-string">&quot;import sys; print(sys.executable)&quot
 <span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np                <span class="hljs-comment"># 起别名</span>
 <span class="hljs-keyword">from</span> collections <span class="hljs-keyword">import</span> OrderedDict, defaultdict
 </code></pre></div></code></pre>
-<p>模块要么在脚本同目录，要么在某条搜索路径上，路径按 <code>sys.path</code> 的顺序查：第一条是脚本所在目录，后面是标准库、<code>site-packages</code>、<code>PYTHONPATH</code>。这个顺序带来一个坑：你在项目里建个 <code>random.py</code>、<code>json.py</code> 或 <code>queue.py</code>，它会盖掉标准库同名模块，<code>import random</code> 拿到的是你的文件，标准库那套功能全没了。建文件名前先想想有没有撞上标准库。</p>
+<p>模块要么在脚本同目录，要么在某条搜索路径上，路径按 <code>sys.path</code> 的顺序查：先是脚本所在目录（用 <code>-m</code> 或 <code>-c</code> 时是当前目录），然后是 <code>PYTHONPATH</code> 里的目录，再是标准库和 <code>site-packages</code>。这个顺序带来一个坑：你在项目里建个 <code>random.py</code>、<code>json.py</code> 或 <code>queue.py</code>，它会盖掉标准库同名模块，<code>import random</code> 拿到的是你的文件，标准库那套功能全没了。建文件名前先想想有没有撞上标准库。</p>
 <p>一个既能当脚本跑又能被导入的文件，结构固定：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># calc.py</span>
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">add</span>(<span class="hljs-params">a, b</span>):
@@ -478,7 +478,7 @@ requests&gt;=2.28,&lt;3.0     # 区间
 requests~=2.31.0        # 兼容版本，等价于 &gt;=2.31.0,&lt;2.32.0
 pywin32==306; sys_platform == &quot;win32&quot;    # 分号后是环境标记，不满足就跳过
 </code></pre></div></code></pre>
-<p>线上服务锁精确版本，本地小工具可以放宽。pip 的解析器不是万能的：A 要 <code>urllib3&lt;2</code>、B 要 <code>urllib3&gt;=2</code>，它会先装一个再被另一个覆盖，跑起来报 <code>ImportError</code>。<code>pip check</code> 能查出一部分，根治办法是每个项目一套虚拟环境。新项目改用 <code>pyproject.toml</code> 声明依赖，<code>poetry</code>、<code>uv</code>、<code>pdm</code> 都吃这份文件，还能生成锁文件固定整棵依赖树，核心就两行：<code>requires-python = &quot;&gt;=3.10&quot;</code> 加 <code>dependencies = [&quot;requests&gt;=2.28&quot;, &quot;flask&gt;=3.0&quot;]</code>。</p>
+<p>线上服务锁精确版本，本地小工具可以放宽。pip 的解析器不是万能的：A 要 <code>urllib3&lt;2</code>、B 要 <code>urllib3&gt;=2</code>，放在一条命令里装，新版 pip 会直接报依赖冲突；旧版本会装完一个再被另一个覆盖，跑起来报 <code>ImportError</code>。<code>pip check</code> 能查出一部分，根治办法是每个项目一套虚拟环境。新项目改用 <code>pyproject.toml</code> 声明依赖，<code>poetry</code>、<code>uv</code>、<code>pdm</code> 都吃这份文件，还能生成锁文件固定整棵依赖树，核心就两行：<code>requires-python = &quot;&gt;=3.10&quot;</code> 加 <code>dependencies = [&quot;requests&gt;=2.28&quot;, &quot;flask&gt;=3.0&quot;]</code>。</p>
 <p>三条纪律：不要 <code>sudo pip install</code>，它会往系统目录写文件；不要在系统解释器里装业务包，升级发行版时全丢；不要把 <code>pip install</code> 的结果当成可复现构建，<code>freeze</code> 出来的清单才是。</p>
 <h2 id="四pip-换源解决下载慢" tabindex="-1">四、pip 换源：解决下载慢 <a class="header-anchor" href="#四pip-换源解决下载慢"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>pip 默认从 <code>https://pypi.org/simple</code> 拉包，服务器在境外，国内直连经常卡在几十 KB/s，装一个带编译依赖的包能耗掉半小时。换源就是让 pip 去国内镜像取包，镜像站定期同步 PyPI 全量索引和文件，装的还是同一个包、同一个版本，只是下载链路短了。临时换源加 <code>-i</code>，跑完就完，不改变全局设置，写法是 <code>pip install markdown -i https://pypi.tuna.tsinghua.edu.cn/simple</code>；一次装多个包时 <code>-i</code> 只写一遍，分包放在同一行里。</p>
@@ -502,10 +502,6 @@ pywin32==306; sys_platform == &quot;win32&quot;    # 分号后是环境标记，
 <td><code>https://mirrors.cloud.tencent.com/pypi/simple</code></td>
 </tr>
 <tr>
-<td>豆瓣</td>
-<td><code>https://pypi.douban.com/simple/</code></td>
-</tr>
-<tr>
 <td>中科大</td>
 <td><code>https://mirrors.ustc.edu.cn/pypi/simple</code></td>
 </tr>
@@ -521,8 +517,6 @@ pip config <span class="hljs-built_in">set</span> global.index-url https://pypi.
 pip config <span class="hljs-built_in">set</span> global.index-url https://mirrors.aliyun.com/pypi/simple/
 <span class="hljs-comment"># 腾讯云</span>
 pip config <span class="hljs-built_in">set</span> global.index-url http://mirrors.cloud.tencent.com/pypi/simple
-<span class="hljs-comment"># 豆瓣</span>
-pip config <span class="hljs-built_in">set</span> global.index-url http://pypi.douban.com/simple/
 <span class="hljs-comment"># 换回官方源</span>
 pip config <span class="hljs-built_in">unset</span> global.index-url
 </code></pre></div></code></pre>
@@ -609,7 +603,7 @@ trusted-host = pypi.tuna.tsinghua.edu.cn
 </tbody>
 </table></div><p>文档字符串长这样：<code>def area(r): &quot;&quot;&quot;返回半径为 r 的圆面积。&quot;&quot;&quot; return 3.14159 * r * r</code>，三引号写在函数体第一行。</p>
 <p>Python 大小写敏感，<code>Name</code> 和 <code>name</code> 是两个东西。中文标识符合法，<code>姓名 = '张三'</code> 能跑，但工具链和队友都会难受。PEP 8 里最该记住的几条：二元运算符两侧各一个空格，但函数默认参数和关键字参数的等号不带空格（<code>def f(a, b=1)</code>）；顶层函数和类之间空两行；import 分三组（标准库、第三方、本地），组内按字母序；别用 <code>l</code>、<code>O</code>、<code>I</code> 当变量名。行宽老标准是 79，现在普遍按 88 或 100。规范靠工具执行，<code>python -m pip install ruff black</code> 之后跑 <code>ruff check .</code> 和 <code>black .</code>，检查与格式化一次到位。</p>
-<p>35 个关键字不能用作变量名，<code>True</code>、<code>False</code>、<code>None</code> 同样保留：</p>
+<p>35 个关键字不能用作变量名，<code>True</code>、<code>False</code>、<code>None</code> 也在其中：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>类别</th>

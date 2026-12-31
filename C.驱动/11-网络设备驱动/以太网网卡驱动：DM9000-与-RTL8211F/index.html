@@ -293,7 +293,7 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <p>驱动交给协议栈之前调用 <code>eth_type_trans(skb, dev)</code>，它干三件事：剥掉以太网头、按类型字段填 <code>skb-&gt;protocol</code>、把 <code>skb-&gt;pkt_type</code> 定成 <code>PACKET_HOST</code>/<code>PACKET_OTHERHOST</code>/<code>PACKET_BROADCAST</code>/<code>PACKET_MULTICAST</code> 之一。这一步做错的典型症状是「抓包有、协议栈不认」，<code>tcpdump</code> 能看到帧但 <code>ping</code> 不回。</p>
 <p>物理层那一半由 PHY 负责，它的活儿是四件：</p>
 <ol>
-<li><strong>信号转换</strong>：MAC 输出数字信号，驱动物理介质得是另一套电平。双绞线要差分曼彻斯特编码的 ±2.5V 电平，光纤要光脉冲调制。</li>
+<li><strong>信号转换</strong>：MAC 输出数字信号，双绞线上的编码随速率不同（10BASE-T 用曼彻斯特，100BASE-TX 用 MLT-3，1000BASE-T 用 PAM-5），光纤上走光脉冲。</li>
 <li><strong>介质适配</strong>：不同介质电气特性不同，只有 MAC 就得为每种介质单独设计硬件。</li>
 <li><strong>信号完整性</strong>：长距离传输衰减加噪声，PHY 用均衡器（EQ）和时钟恢复电路补偿，千兆 PHY 用自适应均衡消 ISI。</li>
 <li><strong>协议标准化</strong>：10BASE-T、100BASE-TX、1000BASE-T 的电气特性都写死在 802.3 里，PHY 保证符合。</li>
@@ -431,12 +431,12 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <li>片选线 nLAN_CS（AEN）低电平有效，接 S3C2440 的 nGCS4；</li>
 <li>中断脚 IRQ_LAN（INT）接 S3C2440 的 EINT7（GPF7），这路中断用于接收数据时触发，高电平有效。</li>
 </ul>
-<p>nGCS4 这个片选对应的物理地址段是 0x20000000~0x28000000，CPU 一访问这段地址，DM9000 就被选中。关键在 CMD 那根线：DM9000 读写地址和读写数据走的是同一组 16 根 I/O 引脚，靠 CMD 区分这一拍到底在传寄存器地址还是寄存器数据。而 CMD 接在 ADDR2 上，意味着 CPU 地址的最低位（bit2）就是 CMD：</p>
+<p>nGCS4 这个片选对应的物理地址段是 0x20000000~0x28000000，CPU 一访问这段地址，DM9000 就被选中。关键在 CMD 那根线：DM9000 读写地址和读写数据走的是同一组 16 根 I/O 引脚，靠 CMD 区分这一拍到底在传寄存器地址还是寄存器数据。而 CMD 接在 ADDR2 上，意味着 CPU 地址的 bit2 就是 CMD：</p>
 <ul>
 <li>访问 0x20000000 时，CMD=0，这一拍传的是 DM9000 的<strong>寄存器地址</strong>；</li>
 <li>访问 0x20000004 时，CMD=1，这一拍传的是 DM9000 的<strong>寄存器数据</strong>。</li>
 </ul>
-<p>于是「往 0x20000004 写 0x12」这件事，对 DM9000 来说只是「数据端口收到 0x12」，它不知道这 0x12 要进哪个寄存器——必须先往 0x20000000 写一次寄存器号。这就是 driver 里 <code>ior()</code>/<code>iow()</code> 必须两拍完成的原因，也是 <code>dm9000_reset()</code> 为什么长成那样：</p>
+<p>于是「往 0x20000004 写 0x12」这件事，对 DM9000 来说只是「数据端口收到 0x12」，它不知道这 0x12 要进哪个寄存器，必须先往 0x20000000 写一次寄存器号。这就是 driver 里 <code>ior()</code>/<code>iow()</code> 必须两拍完成的原因，也是 <code>dm9000_reset()</code> 为什么长成那样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dm9000_reset</span><span class="hljs-params">(<span class="hljs-type">board_info_t</span> * db)</span>
 {
     dev_dbg(db-&gt;dev, <span class="hljs-string">&quot;resetting device\n&quot;</span>);
@@ -448,7 +448,7 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
     udelay(<span class="hljs-number">200</span>);
 }
 </code></pre></div></code></pre>
-<p>Mini2440 上的 DM9000 <strong>没有外挂 EEPROM</strong>，MAC 地址由 bootloader 在启动内核前写好，platform data 里用 <code>DM9000_PLATF_NO_EEPROM</code> 标明这件事。驱动里那段「从 EEPROM 读 MAC」的循环跑起来是读不到东西的，最终走随机 MAC 分支。</p>
+<p>Mini2440 上的 DM9000 <strong>没有外挂 EEPROM</strong>，MAC 地址由 bootloader 在启动内核前写好，platform data 里用 <code>DM9000_PLATF_NO_EEPROM</code> 标明这件事。驱动里那段「从 EEPROM 读 MAC」的循环跑起来读到的是无效值，接着试 platform data（Mini2440 上这里全是 0），再读芯片的 <code>PAR</code>，bootloader 写好的 MAC 就在那里，所以打印里是 <code>(chip)</code>；三处都无效才走随机 MAC。</p>
 <h2 id="五dm9000-的寄存器与操作" tabindex="-1">五、DM9000 的寄存器与操作 <a class="header-anchor" href="#五dm9000-的寄存器与操作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>DM9000 的寄存器空间是 8 位地址、8 位数据。因为地址和数据共用数据线，所有访问都是两拍。驱动把这件事包成两个函数，<code>ior</code>/<code>iow</code> 读/写一个字节的寄存器，<code>ior</code> 内部先写地址再读数据：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 逻辑形态，非逐字源码 */</span>
@@ -479,7 +479,7 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <td><code>NCR</code></td>
 <td>0x00</td>
 <td>Network Control</td>
-<td>bit0 <code>NCR_RST</code> 软复位；bit6 <code>NCR_EXT_PHY</code> 用外部 PHY；bit7 <code>NCR_WAKEEN</code> 唤醒使能</td>
+<td>bit0 <code>NCR_RST</code> 软复位；bit7 <code>NCR_EXT_PHY</code> 用外部 PHY；bit6 <code>NCR_WAKEEN</code> 唤醒使能</td>
 </tr>
 <tr>
 <td><code>NSR</code></td>
@@ -519,43 +519,43 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 </tr>
 <tr>
 <td><code>ISR</code></td>
-<td>0x0E</td>
+<td>0xFE</td>
 <td>Interrupt Status</td>
-<td><code>ISR_PRS</code>(bit0) 收包完成；<code>ISR_PTS</code>(bit1) 发包完成；<code>ISR_LNKCHNG</code>；<code>ISR_CLR_STATUS</code> 全 1 清标志；bit7:6 存 I/O 位宽模式</td>
+<td><code>ISR_PRS</code>(bit0) 收包完成；<code>ISR_PTS</code>(bit1) 发包完成；<code>ISR_LNKCHNG</code>(bit5)；<code>ISR_CLR_STATUS</code> = <code>ROOS | ROS | PTS | PRS</code>（bit3~0）；bit7:6 存 I/O 位宽模式</td>
 </tr>
 <tr>
 <td><code>IMR</code></td>
-<td>0x0F</td>
+<td>0xFF</td>
 <td>Interrupt Mask</td>
-<td><code>IMR_PAR</code> 使能；<code>IMR_PTM</code> 发中断；<code>IMR_PRM</code> 收中断；<code>IMR_LNKCHNG</code> 链路变化</td>
+<td><code>IMR_PAR</code>(bit7) 总使能；<code>IMR_PTM</code>(bit1) 发中断；<code>IMR_PRM</code>(bit0) 收中断；<code>IMR_LNKCHNG</code>(bit5) 链路变化</td>
 </tr>
 <tr>
 <td><code>RCSR</code></td>
-<td>0x05(页内)</td>
+<td>0x32</td>
 <td>RX Checksum</td>
-<td><code>RCSR_CSUM</code> 开硬件校验和</td>
+<td><code>RCSR_CSUM</code>(bit1) 开硬件校验和</td>
 </tr>
 <tr>
 <td><code>TCCR</code></td>
-<td>0x06(页内)</td>
+<td>0x31</td>
 <td>TX Checksum</td>
 <td><code>TCCR_IP</code>/<code>TCCR_UDP</code>/<code>TCCR_TCP</code></td>
 </tr>
 <tr>
 <td><code>TXPLL</code>/<code>TXPLH</code></td>
-<td>0x0D/0x0C</td>
+<td>0xFC/0xFD</td>
 <td>TX Packet Length</td>
 <td>待发报文长度低/高字节，写这两拍不是启动发送</td>
 </tr>
 <tr>
 <td><code>BPTR</code></td>
-<td>0x22</td>
+<td>0x08</td>
 <td>Back Pressure</td>
 <td>驱动写 <code>0x3f</code>，注释是「Less 3Kb, 200us」</td>
 </tr>
 <tr>
 <td><code>FCR</code></td>
-<td>0x23</td>
+<td>0x0A</td>
 <td>Flow Control</td>
 <td>驱动写 <code>0xff</code></td>
 </tr>
@@ -620,13 +620,13 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <td>空读一次，地址不动，用来探「有没有新包」</td>
 </tr>
 <tr>
-<td><code>TRPA</code></td>
-<td>0x09</td>
+<td><code>TRPAL</code>/<code>TRPAH</code></td>
+<td>0x22/0x23</td>
 <td>TX SRAM Read Pointer</td>
-<td>两个包并发发送时用</td>
+<td>读 TX SRAM 的指针低/高字节（<code>0x09</code> 是 FCTR）</td>
 </tr>
 </tbody>
-</table></div><p>两张表里各出现一次 0x05 和 0x06，那是因为 DM9000 的寄存器分页，<code>RCSR</code>/<code>TCCR</code> 在页内而 <code>RCR</code>/<code>RSR</code> 在基础页，中间靠 <code>SMCR</code> 切页。驱动里这两组不冲突，因为访问路径分开。</p>
+</table></div><p><code>RCSR</code>/<code>TCCR</code> 就是地址 0x32/0x31 的独立寄存器，跟 0x05 的 <code>RCR</code>、0x06 的 <code>RSR</code> 不冲突，DM9000 的寄存器没有分页这回事；上表的地址取自内核 <code>drivers/net/ethernet/davicom/dm9000.h</code>（v5.10）。</p>
 <p>识别芯片 ID 只用三个寄存器拼 32 位：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* try multiple times, DM9000 sometimes gets the read wrong */</span>
 <span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">8</span>; i++) {
@@ -644,7 +644,7 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <p>复位只有一件事：往 <code>NCR</code> 写 <code>NCR_RST</code>。地址拍数据拍各 200us 延时。复位后 <code>NCR</code> 会自动清零。</p>
 <h3 id="5.1-eeprom-读取" tabindex="-1">5.1 EEPROM 读取 <a class="header-anchor" href="#5.1-eeprom-读取"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>DM9000 的 MAC 地址来源有三条路：挂在芯片上的 EEPROM（如果焊了）、bootloader 通过 <code>PAR</code> 寄存器写进去的值、platform data 里指定的值。驱动按顺序试。</p>
-<p>EEPROM 的访问地址在 <code>0x0A</code>（<code>DM9000_EPAR</code>）、命令在 <code>0x0B</code>（<code>DM9000_EPCR</code>）、数据在 <code>0x0C</code>（<code>DM9000_EPDRL</code>）和 <code>0x0D</code>（<code>DM9000_EPDRH</code>），读写靠 <code>EPCR</code> 里的 <code>ER</code>/<code>EW</code>/<code>EPR</code> 位（地址值未验证，按 datasheet 的 EEPROM 章节核对）。</p>
+<p>EEPROM 的寄存器：地址 <code>0x0C</code>（<code>DM9000_EPAR</code>）、命令 <code>0x0B</code>（<code>DM9000_EPCR</code>）、数据低字节 <code>0x0D</code>（<code>DM9000_EPDRL</code>）和高字节 <code>0x0E</code>（<code>DM9000_EPDRH</code>）。读用 <code>EPCR_ERPRR</code>，写用 <code>EPCR_ERPRW</code>，访问 PHY 时再加上 <code>EPCR_EPOS</code>。</p>
 <p>驱动包成一个函数，取一个字（两个字节）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>dm9000_read_eeprom(db, offset, to)
   ├─ 上 addr_lock（EEPROM 与 PHY 共用这一把）
@@ -659,8 +659,8 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
 <span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">6</span>; i += <span class="hljs-number">2</span>)
         dm9000_read_eeprom(db, i / <span class="hljs-number">2</span>, ndev-&gt;dev_addr + i);
 </code></pre></div></code></pre>
-<p>Mini2440 上 <code>DM9000_PLATF_NO_EEPROM</code> 置了位，这段读出来是 <code>0x99 0x99 0x99 0x99 0x99 0x99</code>（原文注释这么写的），<code>is_valid_ether_addr()</code> 判为无效，接着走 platform data 和 <code>PAR</code> 寄存器。三跳都失败才 <code>eth_hw_addr_random()</code>。</p>
-<p><code>is_valid_ether_addr()</code> 排除两种情况：全 0 地址、组播地址（第一个字节 bit0 为 1）。它不排除「本地管理地址」，所以随机 MAC 是这个函数生成的那种 <code>02:xx:xx:xx:xx:xx</code> 形态，从设备名 <code>eth0</code> 的输出里就能认出来。</p>
+<p>Mini2440 上 <code>DM9000_PLATF_NO_EEPROM</code> 置了位，这段读出来是 <code>0x99 0x99 0x99 0x99 0x99 0x99</code>（原文注释这么写的），<code>is_valid_ether_addr()</code> 判为无效（5.10 的 <code>dm9000_read_eeprom()</code> 遇到 <code>NO_EEPROM</code> 直接返回 <code>0xff 0xff</code>，效果一样），接着走 platform data 和 <code>PAR</code> 寄存器。三跳都失败才 <code>eth_hw_addr_random()</code>。</p>
+<p><code>is_valid_ether_addr()</code> 排除两种情况：全 0 地址、组播地址（第一个字节 bit0 为 1）。它不排除「本地管理地址」，而 <code>eth_hw_addr_random()</code> 生成时会把首字节 bit1 置 1、bit0 清 0，所以随机 MAC 的首字节是 <code>0x02</code>、<code>0x06</code>、<code>0x0a</code> 这类值（如 <code>02:...</code>、<code>06:...</code>），从 <code>eth0</code> 的输出里就能认出来。</p>
 <h3 id="5.2-软件复位与-io-位宽选择" tabindex="-1">5.2 软件复位与 IO 位宽选择 <a class="header-anchor" href="#5.2-软件复位与-io-位宽选择"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>驱动先按数据资源的大小猜总线位宽，再让 platform data 覆盖：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dm9000_set_io</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> board_info *db, <span class="hljs-type">int</span> byte_width)</span>
@@ -689,7 +689,7 @@ RK3588+RTL8211F: 应用 → 协议栈 → net_device(stmmac) → dwmac-rk.c / st
     }
 }
 </code></pre></div></code></pre>
-<p><code>case 3</code> 故意不带 <code>break</code>，穿透到 16 位——3 字节位宽物理上不存在，只能退回 16 位。三组函数分别是逐字节、逐半字、逐字从 <code>io_data</code> 上 <code>readb</code>/<code>writeb</code> 循环，<code>dumpblk</code> 只读不写（丢弃用）。选中哪一组不仅影响速度，<strong>还决定 <code>iow()</code> 一次写几个字节</strong>，位宽配错的表现是寄存器读出来值对不上但地址没错。</p>
+<p><code>case 3</code> 故意不带 <code>break</code>，穿透到 16 位：3 字节位宽物理上不存在，只能退回 16 位。三组函数分别是按字节、半字、整字重复读写 <code>io_data</code>（<code>ioread8_rep</code>/<code>ioread16_rep</code>/<code>ioread32_rep</code> 与对应的 <code>iowrite*_rep</code>），<code>dumpblk</code> 只读不写（丢弃用）。它们只管块搬运，<code>iow()</code>/<code>ior()</code> 始终是单字节访问寄存器；位宽配错的表现是批量数据读出来对不上，寄存器访问本身反而正常。</p>
 <h2 id="六dm9000-驱动的-probe-流程" tabindex="-1">六、DM9000 驱动的 probe 流程 <a class="header-anchor" href="#六dm9000-驱动的-probe-流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>DM9000 走的是 platform 总线。内核配置这样打开：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Device Drivers ---&gt;
@@ -775,7 +775,7 @@ module_exit(dm9000_driver_exit);
 <td><code>request_irq</code> 拿到别处的 IRQ，中断收不到</td>
 </tr>
 </tbody>
-</table></div><p><code>dm9000_plat_data</code> 除了 <code>flags</code> 还有三个可选项：<code>dev_addr</code> 直接指定 MAC，<code>inblk</code>/<code>outblk</code>/<code>dumpblk</code> 覆盖默认的读写函数（有些板子的总线时序需要特殊拼法）。<code>flags</code> 的定义在 <code>include/linux/dm9000.h</code>：</p>
+</table></div><p><code>dm9000_plat_data</code> 除了 <code>flags</code> 还有几个可选项：<code>dev_addr</code>（6 字节数组）直接指定 MAC，<code>inblk</code>/<code>outblk</code>/<code>dumpblk</code> 覆盖默认的读写函数（有些板子的总线时序需要特殊拼法）。<code>flags</code> 的定义在 <code>include/linux/dm9000.h</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>标志</th>
@@ -797,7 +797,7 @@ module_exit(dm9000_driver_exit);
 </tr>
 <tr>
 <td><code>DM9000_PLATF_NO_EEPROM</code></td>
-<td>板上没焊 EEPROM，跳过读 MAC</td>
+<td>板上没焊 EEPROM，<code>dm9000_read_eeprom()</code> 直接返回无效值，不访问芯片</td>
 </tr>
 <tr>
 <td><code>DM9000_PLATF_SIMPLE_PHY</code></td>
@@ -868,7 +868,7 @@ module_exit(dm9000_driver_exit);
         <span class="hljs-type">int</span>             ip_summed;
 };
 </code></pre></div></code></pre>
-<p>几个字段值得单独记：<code>io_mode</code> 是从 <code>ISR</code> 的 bit7:6 读回来的 I/O 位宽（0 是 16 位，2 是 8 位，注释里写「1 为 32 位」，这个映射与寄存器手册的编码是否一致未验证）；<code>tx_pkt_cnt</code> 是「已写进 TX SRAM 但还没发完」的包数，值域 0~2；<code>addr_res</code>/<code>data_res</code> 是 <code>platform_get_resource()</code> 拿到的原始资源，<code>addr_req</code>/<code>data_req</code> 是 <code>request_mem_region()</code> 抢下来的保留区，两套都要留，释放时前一套不用管，后一套要 <code>release_mem_region()</code>。</p>
+<p>几个字段单独记一下：<code>io_mode</code> 是从 <code>ISR</code> 的 bit7:6 读回来的 I/O 位宽（0 是 16 位，2 是 8 位，注释里写「1 为 32 位」，这个映射与寄存器手册的编码是否一致未验证）；<code>tx_pkt_cnt</code> 是「已写进 TX SRAM 但还没发完」的包数，值域 0~2；<code>addr_res</code>/<code>data_res</code> 是 <code>platform_get_resource()</code> 拿到的原始资源，<code>addr_req</code>/<code>data_req</code> 是 <code>request_mem_region()</code> 抢下来的保留区，两套都要留，释放时前一套不用管，后一套要还回去（本驱动的 <code>dm9000_release_board()</code> 是先 <code>release_resource()</code> 再 <code>kfree()</code>）。</p>
 <p>第一段，取电、复位、拿 platform data：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        power = devm_regulator_get(dev, <span class="hljs-string">&quot;vcc&quot;</span>);
         <span class="hljs-keyword">if</span> (IS_ERR(power)) {
@@ -935,7 +935,7 @@ module_exit(dm9000_driver_exit);
                 <span class="hljs-keyword">goto</span> out;
         }
 </code></pre></div></code></pre>
-<p><code>platform_get_irq(pdev, 0)</code> 是 5.x 的写法，早期版本叫 <code>platform_get_irq()</code> 或者直接读 <code>pdev-&gt;resource[2].start</code>。<code>db-&gt;irq_wake = platform_get_irq(pdev, 1)</code> 是第二个中断资源，Mini2440 上没配，值是负数，<code>request_irq</code> 那段不会进。</p>
+<p><code>platform_get_irq(pdev, 0)</code> 取第一个中断资源；更老的驱动里也有直接读 <code>pdev-&gt;resource[2].start</code> 的写法。<code>db-&gt;irq_wake = platform_get_irq(pdev, 1)</code> 是第二个中断资源，Mini2440 上没配，值是负数，<code>request_irq</code> 那段不会进。</p>
 <p>接下来 <code>request_mem_region()</code> + <code>ioremap()</code> 对两组资源各做一次。<code>request_mem_region()</code> 不做任何映射，只是告诉内核「这段物理地址我要用」，防止别的驱动也来抢；<code>ioremap()</code> 才把物理地址映射成能 <code>readb</code>/<code>writeb</code> 的虚拟地址。两个返回值都要查，一个 NULL 一个 <code>-EIO</code>/<code>-EINVAL</code>。</p>
 <p>第四段，确定 IO 位宽并复位：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        ndev-&gt;base_addr = (<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>)db-&gt;io_addr;
@@ -967,7 +967,7 @@ module_exit(dm9000_driver_exit);
 
         dm9000_reset(db);
 </code></pre></div></code></pre>
-<p>第一次 <code>dm9000_set_io(db, iosize)</code> 传的是<strong>数据资源</strong>的大小（一般是 4），结果一定是选 32 位那组，紧接着被 platform data 覆盖。原文注释「下面也会这行一次，所以这里设置无效」说的就是这个。</p>
+<p>第一次 <code>dm9000_set_io(db, iosize)</code> 传的是<strong>数据资源</strong>的大小（一般是 4），结果一定是选 32 位那组，紧接着被 platform data 覆盖。原文注释「下面也会执行一次，所以这里设置无效」说的就是这个。</p>
 <p>第五段，读 ID 认芯片（代码见第五章），然后按 <code>CHIPR</code> 分型号，给 A/B 型打开校验和卸载：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        <span class="hljs-keyword">if</span> (db-&gt;type == TYPE_DM9000A || db-&gt;type == TYPE_DM9000B) {
                 ndev-&gt;hw_features = NETIF_F_RXCSUM | NETIF_F_IP_CSUM;
@@ -1018,8 +1018,8 @@ module_exit(dm9000_driver_exit);
 <p>三条来路加一条兜底，打印里那个 <code>(%s)</code> 就是 <code>mac_src</code>，<code>dmesg</code> 里一眼看出 MAC 从哪来：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>eth0: dm9000e at c2802300,c2802304 IRQ 55 MAC: 86:51:42:d9:d0:cc (chip)
 </code></pre></div></code></pre>
-<p><code>86:</code> 这个首字节是组播地址（bit0=1），正是「从 PAR 读到一个没写好的值」的死证据。bootloader 里 <code>set ethaddr</code> 那句没执行，或者 <code>PAR</code> 寄存器被写坏，都会这样。这种 MAC 能勉强通信但在交换机侧行为不对，一定要修。</p>
-<p><code>out:</code> 标签那段收尾：<code>dm9000_release_board()</code> 释放两块 <code>request_mem_region</code> 和一个中断，然后 <code>free_netdev(ndev)</code>。<code>dm9000_release_board()</code> 内部是按「已经申请到哪一步」逐层判断的，所以不用担心只做了一半。</p>
+<p><code>86:</code> 首字节 <code>0x86 = 1000 0110b</code>，bit0 是 0，属于单播，<code>is_valid_ether_addr()</code> 会放行；bit1 是 1，说明这是本地管理地址。<code>(chip)</code> 表明它来自 <code>PAR</code> 寄存器，不是厂商分配的地址：能用，但同网段里可能和别人撞，最好在 bootloader 里写固定值。</p>
+<p><code>out:</code> 标签那段收尾：<code>dm9000_release_board()</code> 对 <code>io_addr</code>/<code>io_data</code> 各调一次 <code>iounmap()</code>，再对 <code>data_req</code>/<code>addr_req</code> 判空后 <code>release_resource()</code> 并 <code>kfree()</code>，然后 <code>free_netdev(ndev)</code>。probe 阶段还没有申请主中断（<code>request_irq</code> 在 <code>dm9000_open()</code> 里），这里不释放中断。</p>
 <h2 id="七dm9000-的收发实现" tabindex="-1">七、DM9000 的收发实现 <a class="header-anchor" href="#七dm9000-的收发实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>probe 只负责把设备和驱动对上。真正的数据搬运从 <code>ifconfig eth0 up</code> 开始。</p>
 <h3 id="7.1-net_device_ops-与-open" tabindex="-1">7.1 net_device_ops 与 open <a class="header-anchor" href="#7.1-net_device_ops-与-open"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1131,7 +1131,7 @@ module_exit(dm9000_driver_exit);
         netif_trans_update(dev);
 }
 </code></pre></div></code></pre>
-<p><code>RCR</code> 不在这里写，它在 <code>dm9000_mask_interrupts()</code> 之前那次复位里由驱动按需开——更准确地说，收包使能 <code>RCR_RXEN</code> 是在 <code>dm9000_rx()</code> 出错分支里被关掉、下一次中断 <code>dm9000_tx_done()</code> 之后才重开的。原文这一段没有 <code>RCR_RXEN</code> 的赋值语句（未验证是否为素材截断），实战中以实际源码为准。</p>
+<p><code>RCR</code> 在这一段里没有显式赋值，但 <code>dm9000_init_dm9000()</code> 末尾的 <code>dm9000_hash_table_unlocked(dev)</code> 会写它：<code>RCR_DIS_LONG | RCR_DIS_CRC | RCR_RXEN</code>，收包使能就是这里打开的。<code>dm9000_rx()</code> 出错分支把 <code>RCR</code> 写 0 关掉接收后，要等下一次 <code>dm9000_open()</code> 或超时重初始化再走到这条路径才会重新打开。</p>
 <p><code>netif_trans_update(dev)</code> 是 4.7 之后的名字，之前叫 <code>dev-&gt;trans_start = jiffies</code>。它把「上次发包时刻」推到当前，<code>ndo_tx_timeout</code> 的计时从这里起算。初始化里重置它是为了让第一次超时从 open 开始算，不吃上一次的旧值。</p>
 <p><code>dm9000_stop()</code> 是反操作：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">dm9000_stop</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *ndev)</span>
@@ -1298,7 +1298,7 @@ module_exit(dm9000_driver_exit);
         }
 }
 </code></pre></div></code></pre>
-<p><code>NSR_TX1END</code> 是第 1 个包发完，<code>NSR_TX2END</code> 是第 2 个。中断里不管哪个立起来都只减一次 <code>tx_pkt_cnt</code>——因为一次中断只代表「有一个包完成了」。如果排队里还有包就立刻启动它，然后无条件 <code>netif_wake_queue()</code>：<code>wake_queue</code> 对已经处于 running 状态的队列是幂等的，多调一次没副作用，所以这里不需要判断。</p>
+<p><code>NSR_TX1END</code> 是第 1 个包发完，<code>NSR_TX2END</code> 是第 2 个。中断里不管哪个立起来都只减一次 <code>tx_pkt_cnt</code>，因为一次中断只代表「有一个包完成了」。如果排队里还有包就立刻启动它，然后无条件 <code>netif_wake_queue()</code>：<code>wake_queue</code> 对已经处于 running 状态的队列是幂等的，多调一次没副作用，所以这里不需要判断。</p>
 <h3 id="7.5-接收rx-头与-dm9000_rx" tabindex="-1">7.5 接收：RX 头与 dm9000_rx <a class="header-anchor" href="#7.5-接收rx-头与-dm9000_rx"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>RX SRAM 里每个包前面有 4 字节头：</p>
 <div class="table-wrap"><table><thead>
@@ -1331,7 +1331,7 @@ module_exit(dm9000_driver_exit);
         __le16  RxLen;
 } __packed;
 </code></pre></div></code></pre>
-<p><code>__packed</code> 必须有：结构体自然对齐下 <code>__le16</code> 会被排到偏移 2，这里恰好也是 2，但去掉 <code>__packed</code> 之后编译器不保证，换 64 位或者换编译器就错位。</p>
+<p><code>__packed</code> 在这里其实没改变布局：两个 <code>u8</code> 之后 <code>__le16</code> 本来就按 2 字节对齐，偏移恰好是 2，去掉后大小仍是 4。它是防御性写法，驱动按字节流读这 4 字节头，以后加字段也不会被编译器补填充。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dm9000_rx</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *dev)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">board_info</span> *<span class="hljs-title">db</span> =</span> netdev_priv(dev);
@@ -1432,8 +1432,8 @@ module_exit(dm9000_driver_exit);
 <ul>
 <li><code>ior(db, DM9000_MRCMDX)</code> 是空读。<code>MRCMDX</code> 的特点是读它不改 SRAM 指针，专门用来探「下一个位置有没有包」，探完再 <code>readb</code> 取那个 <code>0x01</code>。</li>
 <li><code>DM9000_PKT_ERR</code> 那个分支是致命的：读了半个包或者状态乱掉，驱动直接把 <code>RCR</code> 写 0 关掉接收，然后返回。芯片这时是聋的，下次 <code>ifconfig down/up</code> 才能恢复。这条分支只在硬件出问题时走到。</li>
-<li><code>writeb(DM9000_MRCMD, db-&gt;io_addr)</code> 之后地址指针就锁在 RX SRAM 上了，后面的 <code>inblk</code> 连续读。注意这里只用 <code>writeb</code> 写地址，不再 <code>ior</code>——<code>ior</code> 会额外读一次数据，把 SRAM 指针多推一格。</li>
-<li><code>RxLen</code> 包含 4 字节头，所以 <code>skb_put(skb, RxLen - 4)</code> 拿的是纯数据长度，但 <code>inblk</code> 读的是 <code>RxLen</code> 字节，也就是把头也读进了 <code>rdptr</code>。这是原样代码（头 4 字节被读进数据区开头，后面又被 <code>eth_type_trans</code> 按以太头处理），效果是把 4 字节垃圾当成以太头的一部分——<strong>这一段是素材原样，行为上是读 <code>RxLen</code> 字节到只留了 <code>RxLen-4</code> 的空间之外，属于「照抄历史代码但别学它」的典型</strong>，我们只作为反面材料记录，不改写它的语义。</li>
+<li><code>writeb(DM9000_MRCMD, db-&gt;io_addr)</code> 之后地址指针就锁在 RX SRAM 上了，后面的 <code>inblk</code> 连续读。注意这里只用 <code>writeb</code> 写地址，不再 <code>ior</code>，<code>ior</code> 会额外读一次数据，把 SRAM 指针多推一格。</li>
+<li><code>RxLen</code> 包含 4 字节头。<code>inblk(&amp;rxhdr, sizeof(rxhdr))</code> 已经把这 4 字节状态头读走，后面的 <code>inblk(db-&gt;io_data, rdptr, RxLen)</code> 从数据区开头接着读 <code>RxLen</code> 字节，而 <code>skb_put(skb, RxLen - 4)</code> 只把前 <code>RxLen - 4</code> 字节计入 skb。多读的 4 字节落在 <code>netdev_alloc_skb(dev, RxLen + 4)</code> 留出的尾部空间里（前面还 <code>skb_reserve</code> 了 2 字节），不会越出分配。这就是上游 5.2.8/5.10 dm9000.c 的原代码，不是素材抄错，读源码时容易看糊涂。</li>
 <li>校验和判断那一行 <code>(((rxbyte &amp; 0x1c) &lt;&lt; 3) &amp; rxbyte) == 0</code> 是查 <code>RxPktReady</code> 字节里那几位状态，不是查 <code>RxStatus</code>。这个位运算的含义原文没讲，未验证。</li>
 <li><code>netif_rx()</code> 是老的收包接口，把 skb 丢进 per-CPU 的 backlog 队列，等软中断慢慢处理，不走 NAPI。这颗芯片的驱动就是非 NAPI 的，这也是它吞吐上不去的原因之一。</li>
 </ul>
@@ -1460,9 +1460,9 @@ module_exit(dm9000_driver_exit);
         spin_unlock_irqrestore(&amp;db-&gt;lock, flags);
 }
 </code></pre></div></code></pre>
-<p>超时处理就是「整个重来」：关队列、重新初始化芯片、开中断、推 <code>trans_start</code>、开队列。<code>db-&gt;in_timeout</code> 标志位会在 <code>dm9000_init_dm9000()</code> 里被用上（那条路径会跳过 <code>netif_trans_update</code>，避免超时重入时又推一次时钟），具体用法未在正文展开。</p>
+<p>超时处理就是「整个重来」：关队列、重新初始化芯片、开中断、推 <code>trans_start</code>、开队列。<code>db-&gt;in_timeout</code> 在 <code>dm9000_msleep()</code>（超时上下文里改用 <code>mdelay</code>）和 <code>dm9000_phy_write()</code>（跳过 <code>addr_lock</code>）里用到，因为超时回调已经持着 <code>db-&gt;lock</code>，不能再睡眠拿锁。</p>
 <h3 id="7.6-收发的内存视角" tabindex="-1">7.6 收发的内存视角 <a class="header-anchor" href="#7.6-收发的内存视角"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>整条路径上没有 DMA——DM9000 没有 DMA，全靠 CPU 一个单位一个单位地读写 I/O 口。吞吐上限由总线和 CPU 决定：16 位总线上搬一帧 1500 字节要写 750 次，这颗芯片配 S3C2440 跑 100M 已经把 CPU 吃满了。</p>
+<p>整条路径上没有 DMA：DM9000 没有 DMA，全靠 CPU 一个单位一个单位地读写 I/O 口。吞吐上限由总线和 CPU 决定：16 位总线上搬一帧 1500 字节要写 750 次，这颗芯片配 S3C2440 跑 100M 已经把 CPU 吃满了。</p>
 <h2 id="八dm9000-与-nfs-根文件系统" tabindex="-1">八、DM9000 与 NFS 根文件系统 <a class="header-anchor" href="#八dm9000-与-nfs-根文件系统"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>驱动起来能 <code>ping</code> 通，下一步就是把根文件系统搬到服务器上，用 NFS 挂载。开发阶段这比 yaffs2 方便太多：改一个文件不用重新烧 rootfs，宿主机上 <code>cp</code> 进去立刻生效。</p>
 <h3 id="8.1-前提内核已经认识这块板" tabindex="-1">8.1 前提：内核已经认识这块板 <a class="header-anchor" href="#8.1-前提内核已经认识这块板"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1534,7 +1534,7 @@ PING 192.168.0.200 (192.168.0.200): 56 data bytes
           &lt;*&gt; NFS client support for NFS version 4
           [*] Root file system on NFS
 </code></pre></div></code></pre>
-<p><code>NFS client support for NFS version 4</code> 勾上之后 v2、v3 的支持自动带上（v4 依赖它们）。真正决定「能不能拿 NFS 当根」的是第二项 <code>CONFIG_ROOT_NFS</code>，素材原文漏了这个（它只写了 NFS 客户端），少了它内核启动到最后会卡在 <code>VFS: Unable to mount root fs</code>。改完存盘并把 defconfig 存回去：</p>
+<p><code>NFS client support for NFS version 4</code> 勾上并不会自动选中 v2/v3：Kconfig 里 <code>NFS_V4</code> 只依赖 <code>NFS_FS</code>，<code>NFS_V2</code>/<code>NFS_V3</code> 是各自独立的选项（默认 y，顺手确认一眼）。真正决定「能不能拿 NFS 当根」的是第二项 <code>CONFIG_ROOT_NFS</code>，素材原文漏了这个（它只写了 NFS 客户端），少了它内核启动到最后会卡在 <code>VFS: Unable to mount root fs</code>。改完存盘并把 defconfig 存回去：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>make menuconfig
 <span class="hljs-built_in">mv</span> .config <span class="hljs-built_in">arch</span>/arm/configs/s3c2440_defconfig
 </code></pre></div></code></pre>
@@ -1593,7 +1593,7 @@ save
 <td>关闭动态获取（DHCP/BOOTP/RARP 全关）</td>
 </tr>
 </tbody>
-</table></div><p><code>::eth0:off</code> 前面是两个冒号——第 5 段留空也要占位。<code>root=/dev/nfs</code> 是「用 NFS 当根」的固定写法，不是真有个叫 nfs 的设备。<code>rw</code> 让根可写，调试期必须开。这串参数很长，从文本直接粘到串口终端容易错位（串口没流控时尤其），错位的表现就是启动到一半 <code>VFS: Unable to mount root fs</code>。</p>
+</table></div><p><code>::eth0:off</code> 前面是两个冒号，第 5 段留空也要占位。<code>root=/dev/nfs</code> 是「用 NFS 当根」的固定写法，不是真有个叫 nfs 的设备。<code>rw</code> 让根可写，调试期必须开。这串参数很长，从文本直接粘到串口终端容易错位（串口没流控时尤其），错位的表现就是启动到一半 <code>VFS: Unable to mount root fs</code>。</p>
 <p>启动：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>nand read 0x30000000 kernel
 bootm 0x30000000
@@ -1630,13 +1630,13 @@ bootm 0x30000000
 <p>一条完整的千兆链路是这么串起来的：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>RK3588 MAC → RGMII 接口 → RTL8211F PHY → H5007 网络变压器 → RJ45 插座 → 外部网络
 </code></pre></div></code></pre>
-<p>发送路径：RTL8211F 把 RGMII 的 4 位 DDR 信号转成串行差分信号（TXP/TXN），H5007 把这 1.1V 的低压差分升到 ±2.5V，再用阻抗匹配网络驱动双绞线。</p>
-<p>接收路径：H5007 从双绞线收 ±2.5V，降压到 1.1V 送进 RTL8211F 的 RXP/RXN，PHY 内部均衡器补偿衰减，恢复成干净的数字信号。</p>
-<p>网络变压器 H5007 在这里不是可选件。它做三件事：电气隔离（几百伏的共模电压挡在板子外面）、共模抑制、阻抗匹配。省掉它，短距离能通，长线或者有雷击时芯片直接烧。</p>
-<p>PHY 芯片本身的电路很简单——一颗芯片、一颗 25MHz 晶振（或者从 SoC 的 <code>MCLKINOUT</code> 拿时钟）、几颗去耦电容、几个配置用的上下拉电阻。配置电阻（strap pin）决定上电默认值：PHY 地址、是否开自动协商、<code>PHYAD</code> 几位。这几个引脚的电阻焊错，Probe 阶段就找不到 PHY。</p>
+<p>发送路径：RTL8211F 把 RGMII 的 4 位 DDR 信号转成 MDI 侧的差分信号（TXP/TXN），经 H5007 的 1:1 隔离变压器耦合到双绞线，再由阻抗匹配网络送到 RJ45。</p>
+<p>接收路径：对端信号从 RJ45 进来，经 H5007 耦合到 PHY 的 RXP/RXN，PHY 内部均衡器补偿衰减后恢复成数字信号。</p>
+<p>网络变压器 H5007 在这里不是可选件。它做三件事：电气隔离（几百伏的共模电压挡在板子外面）、共模抑制、阻抗匹配。省掉它，短距离在实验室可能能通，但没了隔离，雷击或浪涌会直接打到 PHY。</p>
+<p>PHY 芯片本身的电路很简单：一颗芯片、一颗 25MHz 晶振（或者从 SoC 的 <code>MCLKINOUT</code> 拿时钟）、几颗去耦电容、几个配置用的上下拉电阻。配置电阻（strap pin）决定上电默认值：PHY 地址、是否开自动协商、<code>PHYAD</code> 几位。这几个引脚的电阻焊错，Probe 阶段就找不到 PHY。</p>
 <h3 id="9.1-phy-的必要性四句话说清" tabindex="-1">9.1 PHY 的必要性，四句话说清 <a class="header-anchor" href="#9.1-phy-的必要性四句话说清"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ol>
-<li><strong>信号转换</strong>：MAC 输出数字信号，双绞线要差分曼彻斯特编码的 ±2.5V 电平；</li>
+<li><strong>信号转换</strong>：MAC 输出数字信号，双绞线要差分信号，编码随速率不同（见第二章）；</li>
 <li><strong>介质适配</strong>：同一颗 MAC 接双绞线、光纤、同轴，靠换 PHY 就行；</li>
 <li><strong>信号完整性</strong>：均衡器、时钟恢复、自适应均衡消 ISI，这些全是模拟电路，MAC 这个纯数字器件干不了；</li>
 <li><strong>协议标准化</strong>：802.3 对每种介质的电气特性有硬规范，PHY 保证符合，否则各家设备互通不了。</li>
@@ -1644,7 +1644,7 @@ bootm 0x30000000
 <p>一句话：「MAC 管数据怎么组织，PHY 管数据怎么在现实介质里可靠地跑」，两者缺一不可。</p>
 <h2 id="十phy-的寄存器与自协商" tabindex="-1">十、PHY 的寄存器与自协商 <a class="header-anchor" href="#十phy-的寄存器与自协商"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>PHY 的寄存器按 IEEE 802.3 Clause 22 编址：一条 MDIO 总线最多 32 个 PHY（地址 0~31），每个 PHY 前 16 个寄存器（0~15）是标准化的，16~31 留给厂商自定义。</p>
-<h3 id="10.1-三个标准寄存器" tabindex="-1">10.1 三个标准寄存器 <a class="header-anchor" href="#10.1-三个标准寄存器"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<h3 id="10.1-常用标准寄存器" tabindex="-1">10.1 常用标准寄存器 <a class="header-anchor" href="#10.1-常用标准寄存器"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>寄存器</th>
@@ -1664,7 +1664,7 @@ bootm 0x30000000
 <td><code>MII_BMSR</code></td>
 <td>0x01</td>
 <td>Basic Mode Status</td>
-<td>bit2 <code>BMSR_LSTATUS</code> 链路状态（1 = up）；bit3 <code>BMSR_ANEGCAPABLE</code>；bit5 <code>BMSR_ANEGCOMPLETE</code>；bit8 <code>BMSR_ESTATEN</code> 扩展状态可用；bit15 <code>BMSR_100FULL2</code> 等能力位</td>
+<td>bit2 <code>BMSR_LSTATUS</code> 链路状态（1 = up）；bit3 <code>BMSR_ANEGCAPABLE</code>；bit5 <code>BMSR_ANEGCOMPLETE</code>；bit8 <code>BMSR_ESTATEN</code> 扩展状态可用；bit15 <code>BMSR_100BASE4</code>，bit11~14 是 10/100 半双工、全双工能力位（<code>BMSR_100FULL2</code> 在 bit10）</td>
 </tr>
 <tr>
 <td><code>MII_PHYSID1</code>/<code>MII_PHYSID2</code></td>
@@ -1688,7 +1688,7 @@ bootm 0x30000000
 <td><code>MII_EXPANSION</code></td>
 <td>0x06</td>
 <td>Expansion</td>
-<td>bit5 <code>EXPANSION_MFAULTS</code> 等</td>
+<td>bit4 <code>EXPANSION_MFAULTS</code>（0x0010）等</td>
 </tr>
 <tr>
 <td><code>MII_CTRL1000</code></td>
@@ -1708,14 +1708,10 @@ bootm 0x30000000
 <td>Extended Status</td>
 <td>能读到 1000BASE-T 的能力位，前面 <code>BMSR_ESTATEN</code> 置位才读得到</td>
 </tr>
-<tr>
-<td><code>MII_LBRERROR</code></td>
-<td>0x10</td>
-<td>扩展寄存器指针</td>
-<td>Realtek 用它做「页选择 + 数据」两段式访问</td>
-</tr>
 </tbody>
-</table></div><p>RK3588 上的 RTL8211F，PHY 地址由硬件 strap 决定，DTS 里 <code>mdio</code> 节点下 <code>reg = &lt;0&gt;</code> 就表示地址 0，对应 sysfs 里的 <code>stmmac-0:00</code> 这个目录名（前面是 MAC 控制器名，冒号后面是 PHY 地址）。</p>
+</table></div><p>（<code>MII_LBRERROR</code> 是 0x18 的环回/接收错误寄存器，0x10 在标准表里没有定义，别拿它当页选。）</p>
+<p>RTL8211F 的扩展寄存器用 <code>0x1f</code>（<code>RTL821x_PAGE_SELECT</code>）选页，再读写页内偏移。这是 Realtek 私有寄存器，不在 Clause 22 的标准表里。</p>
+<p>RK3588 上的 RTL8211F，PHY 地址由硬件 strap 决定，DTS 里 <code>mdio</code> 节点下 <code>reg = &lt;0&gt;</code> 就表示地址 0，对应 sysfs 里的 <code>stmmac-0:00</code> 这个目录名（前面是 MAC 控制器名，冒号后面是 PHY 地址）。</p>
 <h3 id="10.2-自协商流程" tabindex="-1">10.2 自协商流程 <a class="header-anchor" href="#10.2-自协商流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>自动协商是两颗 PHY 之间的握手：双方各发一串 FLP（Fast Link Pulse）把自己支持的能力告诉对方，然后各自取交集，选最高档的工作模式。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>1. 上电/复位后 BMCR_ANENABLE=1，TXD 线上开始发 FLP
@@ -1787,7 +1783,7 @@ bootm 0x30000000
 };
 </code></pre></div></code></pre>
 <p>关键点：<code>phy_device</code> 内嵌 <code>struct mdio_device</code>，<code>mdio_device</code> 里才有 <code>struct device dev</code>。所以 <code>&amp;phydev-&gt;mdio.dev</code> 才是设备模型意义上那个 device，写驱动时别直接拿 <code>phydev</code> 当 device 用。</p>
-<p>5.10 系列的 PHY 注册走 <code>phy_driver_register()</code>，注册的是一张 <code>phy_driver</code> 数组。6.x 之后重构过一次：<code>phy_driver</code> 里塞了 <code>probe</code> 回调、<code>phy_device_create</code> 之后要 <code>phy_attach_direct()</code>，<code>struct phy_driver</code> 的名字也被统一成「driver」。<strong>本篇的代码形态按 5.10，看到 <code>phy_attach_direct()</code> 的字样要按那个版本理解。</strong></p>
+<p>5.10 的 PHY 驱动用 <code>module_phy_driver()</code> 注册 <code>struct phy_driver</code> 数组。<code>probe</code> 回调、<code>phy_attach_direct()</code> 在 5.10 里都已经存在，不是 6.x 才加的。<strong>本篇的代码形态按 5.10 写，接口细节以那份源码为准。</strong></p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 形态示意，5.10 */</span>
 <span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">phy_driver</span> <span class="hljs-title">realtek_drvs</span>[] =</span> {
         {
@@ -1805,7 +1801,8 @@ bootm 0x30000000
 
 module_phy_driver(realtek_drvs);
 </code></pre></div></code></pre>
-<p><code>phy_id</code> 配 <code>phy_id_mask</code> 是匹配规则：<code>(phydev-&gt;phy_id &amp; phy_driver-&gt;phy_id_mask) == phy_driver-&gt;phy_id</code>。Realtek 的 ID 是 <code>0x001cc8xx</code> 这一段，<code>rtl8211f</code> 具体是 <code>0x001cc916</code>（未在素材中给出，按 Realtek 公开的 PHY ID 记录，实际以 phy 实测值为准）。</p>
+<p>（上面是形态示意。v5.10 的 <code>realtek.c</code> 里 RTL8211F 条目的实际回调是 <code>config_init = &amp;rtl8211f_config_init</code>、<code>ack_interrupt = &amp;rtl8211f_ack_interrupt</code>、<code>config_intr = &amp;rtl8211f_config_intr</code>、<code>suspend/resume = genphy_suspend/genphy_resume</code>，外加 <code>read_page</code>/<code>write_page = rtl821x_*</code>，没有自定义 <code>config_aneg</code>/<code>read_status</code>。）</p>
+<p><code>phy_id</code> 配 <code>phy_id_mask</code> 是匹配规则：<code>(phydev-&gt;phy_id &amp; phy_driver-&gt;phy_id_mask) == phy_driver-&gt;phy_id</code>。Realtek 的 ID 是 <code>0x001cc8xx</code> 这一段，RTL8211F 是 <code>0x001cc916</code>（对过 5.10 的 <code>realtek.c</code>，条目用 <code>PHY_ID_MATCH_EXACT(0x001cc916)</code> 匹配）。</p>
 <p>回调各管一段：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1823,12 +1820,12 @@ module_phy_driver(realtek_drvs);
 <tr>
 <td><code>config_aneg</code></td>
 <td>自协商参数变化时</td>
-<td>写 <code>ADVERTISE</code>/<code>CTRL1000</code>，<code>genphy_config_aneg</code> 已经把标准部分做完了</td>
+<td>写 <code>ADVERTISE</code>/<code>CTRL1000</code>（<code>genphy_config_aneg</code> 处理标准部分）；5.10 的 RTL8211F 条目没自定义它，走默认</td>
 </tr>
 <tr>
 <td><code>read_status</code></td>
 <td>每次 <code>phy_start_machine</code> 轮询</td>
-<td>读 <code>BMSR</code>/<code>STAT1000</code>，更新 <code>phydev-&gt;speed/duplex</code>，返回链路状态</td>
+<td>读 <code>BMSR</code>/<code>STAT1000</code>，更新 <code>phydev-&gt;speed/duplex</code>；5.10 的 RTL8211F 没自定义它，用的是 <code>genphy_read_status()</code></td>
 </tr>
 <tr>
 <td><code>suspend</code>/<code>resume</code></td>
@@ -1843,7 +1840,7 @@ module_phy_driver(realtek_drvs);
 </tbody>
 </table></div><h3 id="11.2-通用驱动与专用驱动的分工" tabindex="-1">11.2 通用驱动与专用驱动的分工 <a class="header-anchor" href="#11.2-通用驱动与专用驱动的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Rockchip 官方的说法很直接：PHY 驱动一般用通用 PHY 驱动，需要改特殊寄存器时才上对应的 PHY 驱动，代码都在 <code>drivers/net/phy</code>。</p>
-<p>通用驱动 <code>drivers/net/phy/phy_device.c</code> 里的 <code>genphy_*</code> 系列能干这些：读 <code>BMSR</code> 判链路、<code>genphy_config_aneg</code> 按 <code>phydev-&gt;advertising</code> 填 <code>ADVERTISE</code>、<code>genphy_read_status</code> 解析速度双工。RTL8211F 的绝大多数板子用通用驱动就够。</p>
+<p>通用驱动 <code>drivers/net/phy/phy_device.c</code> 里的 <code>genphy_*</code> 系列能干这些：读 <code>BMSR</code> 判链路、<code>genphy_config_aneg</code> 按 <code>phydev-&gt;advertising</code> 填 <code>ADVERTISE</code>、<code>genphy_read_status</code> 解析速度双工。5.10 里 RTL8211F 由 <code>realtek.c</code> 的条目匹配，<code>config_init</code> 配 RGMII 延时等私有项，标准自协商和状态读取仍复用 <code>genphy_*</code>；纯 Generic PHY 驱动只在不需要动私有寄存器的场景下够用。</p>
 <p>需要专用驱动的场景就四个字：<strong>改私有寄存器</strong>。RTL8211F 私有的那几处：</p>
 <ol>
 <li>RGMII 收发延时（<code>RGMII delay</code>），不配只能靠 PCB 走线碰运气；</li>
@@ -1851,7 +1848,7 @@ module_phy_driver(realtek_drvs);
 <li>EEE（Energy Efficient Ethernet）开关，EEE 在这个平台上跟 delayline 打架，经常要关掉；</li>
 <li>LED 行为（链路灯、速率灯、收发闪）。</li>
 </ol>
-<p>这些都在 <code>realtek.c</code> 里用 MDIO 扩展寄存器访问（写 <code>0x1f</code> 选页，再读写目标页内的偏移）完成。<strong>具体寄存器编号素材未给出，本篇不臆造。</strong></p>
+<p>这些都在 <code>realtek.c</code> 里用 MDIO 扩展寄存器访问（写 <code>0x1f</code> 选页，再读写目标页内的偏移）完成。5.10 的 <code>rtl8211f_config_init()</code> 里：RGMII 延时在页 <code>0xd08</code>，<code>0x11</code> 的 bit8 是 TX 2ns delay（<code>RTL8211F_TX_DELAY</code>）、<code>0x15</code> 的 bit3 是 RX 2ns delay（<code>RTL8211F_RX_DELAY</code>）；ALDPS 在页 <code>0xa43</code> 的 <code>0x18</code>（<code>RTL8211F_PHYCR1</code>）。TX 幅度和 LED 的寄存器号没核到，不写。</p>
 <h3 id="11.3-注册与匹配的时序" tabindex="-1">11.3 注册与匹配的时序 <a class="header-anchor" href="#11.3-注册与匹配的时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>5.10 上的顺序：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>MAC 驱动 probe
@@ -1865,7 +1862,7 @@ MAC 驱动拿 phydev
             └─ 状态变化 → phydev-&gt;adjust_link 回调 → netif_carrier_on/off
   └─ phy_start_aneg() 触发自协商
 </code></pre></div></code></pre>
-<p><code>phy_connect()</code> 和 <code>phy_attach_direct()</code> 的差别：前者是 MAC 侧用的老接口，接受 <code>net_device</code> 和 <code>adjust_link</code> 回调，内部转调 <code>phy_attach_direct()</code>；后者更底层，接受 <code>struct device *</code>。5.10 的 <code>stmmac</code> 走 <code>phy_connect_direct()</code> / <code>phy_connect()</code> 那一套。6.9 之后 <code>phy_attach_direct()</code> 的签名变了（去掉了 <code>if_link_update</code> 参数），这篇不涉及。</p>
+<p><code>phy_connect()</code> 和 <code>phy_attach_direct()</code> 的差别：前者是 MAC 侧用的老接口，接受 <code>net_device</code> 和 <code>adjust_link</code> 回调，内部转调 <code>phy_attach_direct()</code>；后者更底层，接受 <code>struct device *</code>。5.10 的 <code>stmmac</code> 走 <code>phy_connect_direct()</code> / <code>phy_connect()</code> 那一套。6.x 之后 <code>phy_attach</code>/<code>phy_start</code> 一带有过接口调整，具体以目标内核头文件为准，这篇不涉及。</p>
 <h2 id="十二设备树里的以太网节点" tabindex="-1">十二、设备树里的以太网节点 <a class="header-anchor" href="#十二设备树里的以太网节点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>DM9000 用板级描述，RK3588 用设备树。两套东西的语义是一样的：把资源（地址、中断、时钟、复位脚）告诉驱动。</p>
 <h3 id="12.1-rk3588-的-gmac-节点结构" tabindex="-1">12.1 RK3588 的 GMAC 节点结构 <a class="header-anchor" href="#12.1-rk3588-的-gmac-节点结构"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1943,7 +1940,7 @@ MAC 驱动拿 phydev
 <tr>
 <td><code>phy-mode</code></td>
 <td>接口类型</td>
-<td>只有两个值：<code>rmii</code> 和 <code>rgmii</code></td>
+<td>RK3588 GMAC 用 <code>rmii</code> 或 <code>rgmii</code>；RGMII 系还可以写 <code>rgmii-rxid</code>/<code>rgmii-txid</code>/<code>rgmii-id</code>，让 RTL8211F 的 <code>config_init</code> 打开内部延时</td>
 </tr>
 <tr>
 <td><code>pinctrl-0</code></td>
@@ -2036,10 +2033,10 @@ MAC 驱动拿 phydev
 <p><code>gmac1</code> 只在地址和中断号上不同：<code>ethernet@fe1c0000</code>、<code>GIC_SPI 234</code> 与 <code>GIC_SPI 233</code>、<code>SRST_A_GMAC1</code>、<code>CLK_GMAC1_PTP_REF</code>。其余字段逐字相同。</p>
 <p>几个字段值单独提：</p>
 <ul>
-<li><code>dmaw-4.20a</code> 这个版本号说明 RK3588 的 GMAC 是 Synopsys DesignWare MAC 4.20a 版本。<code>4.20a</code> 与 <code>dwxgmac</code>（XGMAC，万兆）不是一回事，<code>stmmac</code> 驱动里用两套代码路径。</li>
-<li><code>snps,axi-config</code> 里的 <code>snps,blen = &lt;0 0 0 0 16 8 4&gt;</code> 是 AXI burst 长度，依次对应 4/8/16/32/64/128/256 拍的使能位，0 表示不使能。这一串填错不影响功能但影响峰值带宽。</li>
+<li><code>dwmac-4.20a</code> 这个版本号说明 RK3588 的 GMAC 是 Synopsys DesignWare MAC 4.20a 版本。<code>4.20a</code> 与 <code>dwxgmac</code>（XGMAC，万兆）不是一回事，<code>stmmac</code> 驱动里用两套代码路径。</li>
+<li><code>snps,axi-config</code> 里的 <code>snps,blen = &lt;0 0 0 0 16 8 4&gt;</code> 列出支持的 AXI burst 长度，非零项是 16、8、4 拍，0 表示该项不支持。这一串填错不影响功能但影响峰值带宽。</li>
 <li><code>snps,wr_osr_lmt = &lt;4&gt;</code>/<code>snps,rd_osr_lmt = &lt;8&gt;</code> 是 AXI outstanding 请求上限，太小跑不满千兆。</li>
-<li><code>mdio0: mdio</code> 子节点是 PHY 的容器，<code>#address-cells = &lt;0x1&gt;</code>、<code>#size-cells = &lt;0x0&gt;</code> 是规定值——子节点只写 <code>reg = &lt;地址&gt;</code> 不带长度。</li>
+<li><code>mdio0: mdio</code> 子节点是 PHY 的容器，<code>#address-cells = &lt;0x1&gt;</code>、<code>#size-cells = &lt;0x0&gt;</code> 是规定值：子节点只写 <code>reg = &lt;地址&gt;</code> 不带长度。</li>
 </ul>
 <h3 id="12.3-phy-子节点与-led" tabindex="-1">12.3 PHY 子节点与 LED <a class="header-anchor" href="#12.3-phy-子节点与-led"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>PHY 本身在 <code>mdio</code> 下面挂一个节点：</p>
@@ -2053,7 +2050,7 @@ MAC 驱动拿 phydev
 	<span class="hljs-attr">phy-is-integrated</span><span class="hljs-punctuation">;</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>这段是 RK3228/RK3328 内置 macphy 的写法，外挂 RTL8211F 要照 Realtek 的 datasheet 改。值得学的是 <code>compatible</code> 的两种写法：</p>
+<p>这段是 RK3228/RK3328 内置 macphy 的写法，外挂 RTL8211F 要照 Realtek 的 datasheet 改。<code>compatible</code> 有两种写法：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>写法</th>
@@ -2070,21 +2067,21 @@ MAC 驱动拿 phydev
 <td>硬指定 ID，<code>XXXX</code> 是 <code>PHYSID1</code>，<code>YYYY</code> 是 <code>PHYSID2</code></td>
 </tr>
 </tbody>
-</table></div><p><code>ethernet-phy-id1234.d400</code> 里的 <code>1234</code> 和 <code>d400</code> 就是 ID 高 16 位和低 16 位。硬指定 ID 的用途是：某些 PHY 的 ID 读不出来（MDIO 时序不对、上电顺序不对），先靠 DT 把驱动绑上，再看具体问题。</p>
+</table></div><p><code>ethernet-phy-id1234.d400</code> 里的 <code>1234</code> 和 <code>d400</code> 就是 ID 高 16 位和低 16 位。硬指定 ID 的用途是：某些 PHY 的 ID 读不出来（MDIO 时序不对、上电顺序不对），先靠 DT 把驱动绑上，再看具体问题。RTL8211F 的 ID <code>0x001cc916</code> 写成 <code>ethernet-phy-id001c.c916</code>。</p>
 <p><code>phy-is-integrated</code> 是个非标准的 Rockchip 私有属性，表示这颗 PHY 是 SoC 内置的，不需要外部复位脚。外挂 PHY 不写这个。</p>
 <p><code>pinctrl-0</code> 里那两个 <code>fephyled_*</code> 是 LED 脚的复用，PHY 的 LED 引脚接到 SoC 上做软件控制时才需要。</p>
 <h2 id="十三链路状态检测" tabindex="-1">十三、链路状态检测 <a class="header-anchor" href="#十三链路状态检测"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两条线的链路检测机制完全不同。</p>
 <h3 id="13.1-dm9000轮询加中断两条腿" tabindex="-1">13.1 DM9000：轮询加中断两条腿 <a class="header-anchor" href="#13.1-dm9000轮询加中断两条腿"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>DM9000E 没有链路变化中断，只能靠定时轮询。驱动在 probe 里就 <code>INIT_DELAYED_WORK(&amp;db-&gt;phy_poll, dm9000_poll_work)</code>，<code>dm9000_open()</code> 里 <code>schedule_delayed_work(&amp;db-&gt;phy_poll, 1)</code> 起第一轮，之后由 <code>dm9000_poll_work()</code> 自己反复重排。</p>
+<p>DM9000E 没有链路变化中断，只能靠定时轮询。驱动在 probe 里就 <code>INIT_DELAYED_WORK(&amp;db-&gt;phy_poll, dm9000_poll_work)</code>，<code>dm9000_open()</code> 里 <code>schedule_delayed_work(&amp;db-&gt;phy_poll, 1)</code> 起第一轮，之后由 <code>dm9000_poll_work()</code> 自己反复重排；DM9000E 的重排间隔是 <code>dm9000_schedule_poll()</code> 里的 <code>HZ * 2</code>，即 2 秒。</p>
 <p>DM9000A/B 有 <code>IMR_LNKCHNG</code>，链路一变就进中断，中断里 <code>schedule_delayed_work(&amp;db-&gt;phy_poll, 1)</code> 立刻触发一次轮询。所以：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>DM9000E:  纯定时轮询（间隔由驱动常量决定） → 链路变化最慢一个轮询周期才被发现
 DM9000A/B: 链路中断 + 轮询兜底           → 变化几乎立刻上报
 </code></pre></div></code></pre>
-<p>轮询的活儿是读 <code>NSR</code> 里的链路状态位（<code>NSR_LINKST</code>，未在素材中给出确切位号，按 datasheet 的 NSR 章节核对），再调 <code>netif_carrier_on()</code> / <code>netif_carrier_off()</code>。<code>carrier</code> 状态是协议栈判断「这根线能不能发」的依据，<code>iproute2</code> 的 <code>ip link</code> 里 <code>NO-CARRIER</code> 就是从这个状态来的。</p>
+<p>轮询的活儿是读 <code>NSR</code> 里的链路状态位 <code>NSR_LINKST</code>（bit6，0x40，<code>dm9000.h</code> 里有定义），再调 <code>netif_carrier_on()</code> / <code>netif_carrier_off()</code>。<code>carrier</code> 状态是协议栈判断「这根线能不能发」的依据，<code>iproute2</code> 的 <code>ip link</code> 里 <code>NO-CARRIER</code> 就是从这个状态来的。</p>
 <p><code>CONFIG_DM9000_FORCE_SIMPLE_PHY_POLL</code> 这个编译选项会把 <code>DM9000_PLATF_SIMPLE_PHY</code> 强推进 <code>db-&gt;flags</code>，作用是把轮询简化成「只读链路位」，不去碰 <code>mii_check_media()</code> 那一套完整的 MII 状态机。板子的 PHY 是外部的、行为不规范时用这个绕开。</p>
 <h3 id="13.2-rtl8211fphylib-状态机" tabindex="-1">13.2 RTL8211F：phylib 状态机 <a class="header-anchor" href="#13.2-rtl8211fphylib-状态机"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>RK3588 这条线的链路检测是 PHY 框架统一做的，MAC 驱动一行不用写：</p>
+<p>RK3588 这条线的链路检测由 phylib 状态机统一调度，MAC 侧只提供 <code>adjust_link</code> 回调：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>phy_start()
   └─ phy_start_machine(phydev)
        └─ 定时器每 1 秒跑一次 phy_state_machine()
@@ -2094,7 +2091,7 @@ DM9000A/B: 链路中断 + 轮询兜底           → 变化几乎立刻上报
             └─ 状态变化时调 phydev-&gt;adjust_link(ndev)
 </code></pre></div></code></pre>
 <p><code>phy_state_machine()</code> 的状态有好几个：<code>PHY_DOWN</code>、<code>PHY_READY</code>、<code>PHY_HALTED</code>、<code>PHY_UP</code>、<code>PHY_RUNNING</code>、<code>PHY_NOLINK</code>、<code>PHY_CHANGELINK</code>、<code>PHY_RESUMING</code>。运行中主要在 <code>PHY_UP</code>、<code>PHY_RUNNING</code>、<code>PHY_NOLINK</code> 之间跳。</p>
-<p><code>adjust_link</code> 是 MAC 侧的回调，拿到新的 <code>phydev-&gt;speed</code>/<code>duplex</code> 之后要配 MAC 自己的寄存器（比如 <code>stmmac</code> 里改 <code>MAC_10_100_CTRL</code> 的速率位）。<strong>这是最容易漏的一步</strong>：PHY 自己知道跑 100M 了，MAC 还以为在 1000M，结果就是「link 起来了但一个包都不通」。RTL8211F 的报告没错，错的是 MAC 没跟上。</p>
+<p><code>adjust_link</code> 是 MAC 侧的回调，拿到新的 <code>phydev-&gt;speed</code>/<code>duplex</code> 之后要配 MAC 自己的寄存器（<code>stmmac_adjust_link()</code> 里按速率/双工改 MAC 的配置位，并调 <code>netif_carrier_on()</code>/<code>netif_carrier_off()</code>）。<strong>这是最容易漏的一步</strong>：PHY 自己知道跑 100M 了，MAC 还以为在 1000M，结果就是「link 起来了但一个包都不通」。RTL8211F 的报告没错，错的是 MAC 没跟上。</p>
 <p>调试时看这两个地方：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">cat</span> /sys/class/net/eth0/carrier      <span class="hljs-comment"># 1 = up，0 = down</span>
 <span class="hljs-built_in">cat</span> /sys/class/net/eth0/speed        <span class="hljs-comment"># 当前速率，单位 Mbps</span>
@@ -2146,7 +2143,7 @@ ethtool -s eth0 speed 100 duplex full autoneg off    <span class="hljs-comment">
 ethtool -A eth0 autoneg off rx off tx off            <span class="hljs-comment"># 关流控</span>
 </code></pre></div></code></pre>
 <p><code>ethtool eth0</code> 的输出里最该看三行：<code>Link detected: yes|no</code>、<code>Speed: 1000Mb/s|100Mb/s|10Mb/s</code>、<code>Duplex: Full|Half</code>。这三个值和你的预期不符，先怀疑自协商，不要怀疑驱动。</p>
-<p>DM9000 的 <code>dm9000_ethtool_ops</code> 提供 <code>get_drvinfo</code>、<code>get_settings</code>/<code>set_settings</code>、<code>get_link</code>，<code>ndo_do_ioctl</code> 里的 <code>dm9000_ioctl()</code> 处理 <code>SIOCGMIIPHY</code>/<code>SIOCGMIIREG</code>/<code>SIOCSMIIREG</code> 三个老命令——那是 <code>mii-tool</code> 走的路径，<code>ethtool</code> 走的是另一个。</p>
+<p>DM9000 的 <code>dm9000_ethtool_ops</code> 提供 <code>get_drvinfo</code>、<code>get_link_ksettings</code>/<code>set_link_ksettings</code>、<code>get_link</code> 等，<code>ndo_do_ioctl</code> 里的 <code>dm9000_ioctl()</code> 处理 <code>SIOCGMIIPHY</code>/<code>SIOCGMIIREG</code>/<code>SIOCSMIIREG</code> 三个老命令，那是 <code>mii-tool</code> 走的路径，<code>ethtool</code> 走的是另一个。</p>
 <h3 id="14.2-dm9000-侧的调试观察点" tabindex="-1">14.2 DM9000 侧的调试观察点 <a class="header-anchor" href="#14.2-dm9000-侧的调试观察点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">cat</span> /proc/interrupts | grep eth0      <span class="hljs-comment"># 中断计数，发包/收包都在涨</span>
 <span class="hljs-built_in">cat</span> /proc/net/dev                     <span class="hljs-comment"># 收发计数与错误计数</span>
@@ -2154,8 +2151,8 @@ ethtool -A eth0 autoneg off rx off tx off            <span class="hljs-comment">
 <span class="hljs-built_in">cat</span> /sys/class/net/eth0/statistics/rx_crc_errors
 dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 MAC 与 ID</span>
 </code></pre></div></code></pre>
-<p><code>/proc/interrupts</code> 里中断号是 0 或者不涨，说明 <code>request_irq</code> 没成功、或者中断触发方式配错（<code>IORESOURCE_IRQ_HIGHEDGE</code> 和高电平触发作对比）。<code>tx_errors</code> 涨而 <code>tx_packets</code> 也涨，说明包发出去但超时过，回去看 <code>dB-&gt;tx_pkt_cnt</code> 有没有卡在 2。</p>
-<p><code>dm9000_dbg()</code> 的调试分级由 <code>db-&gt;msg_enable</code> 控制，默认 <code>NETIF_MSG_LINK</code>。要看更细的收发日志，在 probe 之后手工把 <code>msg_enable</code> 调到 <code>NETIF_MSG_RX_STATUS | NETIF_MSG_TX_DONE | NETIF_MSG_INTR</code>（需要加 sysfs 接口或改代码）。</p>
+<p><code>/proc/interrupts</code> 里中断号是 0 或者不涨，说明 <code>request_irq</code> 没成功、或者中断触发方式配错（<code>IORESOURCE_IRQ_HIGHEDGE</code> 和高电平触发作对比）。<code>tx_errors</code> 涨而 <code>tx_packets</code> 也涨，说明包发出去但超时过，回去看 <code>db-&gt;tx_pkt_cnt</code> 有没有卡在 2。</p>
+<p><code>dm9000_dbg()</code> 的输出由模块参数 <code>debug</code>（0~6）控制，不是 <code>db-&gt;msg_enable</code>；<code>msg_enable</code> 只影响 <code>netif_msg_*</code> 那一组开关（默认 <code>NETIF_MSG_LINK</code>）。要看更细的收发日志，加载时传 <code>debug=6</code>，或者把 <code>msg_enable</code> 调到 <code>NETIF_MSG_RX_STATUS | NETIF_MSG_TX_DONE | NETIF_MSG_INTR</code>（需要 sysfs 接口或改代码）。</p>
 <h3 id="14.3-rk3588-侧phy_registers-直接读写" tabindex="-1">14.3 RK3588 侧：phy_registers 直接读写 <a class="header-anchor" href="#14.3-rk3588-侧phy_registers-直接读写"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Rockchip 补丁给 MDIO 设备加了 <code>phy_registers</code> 属性文件，5.10 上可以直接读写 PHY 寄存器：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 往 Reg0 写 0xabcd</span>
@@ -2178,7 +2175,7 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
 <p>Rockchip 给的做法是扫：把 <code>tx_delay</code> 从 0 到 0x7F 逐个试，每换一个值跑一次 <code>ping -f</code> 或者 <code>iperf3</code>，记下能跑满的和丢包的，取能跑满的那一段的中间值。<code>rx_delay</code> 同理。官方文档是《Rockchip_Developer_Guide_Linux_GMAC_RGMII_Delayline_CN.pdf》。</p>
 <p><code>tx_delay</code> 和 <code>rx_delay</code> 都给不了足够的窗口时，说明硬件有问题：PCB 等长没做、变压器型号不对、PHY 的 strap 配错。软件扫不出来的硬件问题，别在 dts 里瞎调。</p>
 <h3 id="14.6-回环测试" tabindex="-1">14.6 回环测试 <a class="header-anchor" href="#14.6-回环测试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>回环分两种：MAC 回环和 PHY 回环。MAC 回环把 MAC 的 TX 直接接回 RX，不走 PHY，测的是 MAC 与 DMA；PHY 回环在 PHY 内部把 TX 接回 RX，测的是 PHY 与变压器与线。两个回环都通而外网不通，问题在变压器或 RJ45 那一侧。具体节点名与使能方法在《Rockchip_Developer_Guide_Linux_GMAC_RGMII_Delayline_CN.pdf》的 <code>mac_lb</code>/<code>phy_lb</code> 节点说明里。</p>
+<p>回环分两种：MAC 回环和 PHY 回环。MAC 回环把 MAC 的 TX 直接接回 RX，不走 PHY，测的是 MAC 与 DMA；PHY 回环在 PHY 内部把 TX 接回 RX，测的是 PHY 自身和 MAC 到 PHY 的 RGMII 通路，不经过变压器和网线。两个回环都通而外网不通，先查变压器、RJ45 或对端配置。<code>mac_lb</code>/<code>phy_lb</code> 的具体节点名与使能方法以 Rockchip 的 GMAC 调试文档为准，本篇没核。</p>
 <h3 id="14.7-硬件测量的分工" tabindex="-1">14.7 硬件测量的分工 <a class="header-anchor" href="#14.7-硬件测量的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>链路不通时，先分清是 TX 还是 RX，别一头乱撞：</p>
 <div class="table-wrap"><table><thead>
@@ -2237,8 +2234,8 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
 </tr>
 <tr>
 <td>probe 成功但 <code>ifconfig</code> 没有 eth0</td>
-<td><code>register_netdev</code> 失败返回非 0</td>
-<td>驱动里那个 <code>if (ret == 0)</code> 判断是写反的，看原文摘录的注释就知道</td>
+<td><code>register_netdev</code> 失败，驱动却仍返回 0</td>
+<td>看 dmesg 里有没有注册报错；驱动末尾无条件 <code>return 0</code>，得自己把失败路径补上</td>
 </tr>
 <tr>
 <td><code>Interrupt: 0</code> 或中断计数不涨</td>
@@ -2251,9 +2248,9 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
 <td>看 probe 打印里 <code>(random)</code> 还是 <code>(chip)</code></td>
 </tr>
 <tr>
-<td>MAC 是 <code>86:51:42:...</code></td>
-<td>从 <code>PAR</code> 读到半截值</td>
-<td>u-boot 里 <code>setenv ethaddr</code> 并 <code>saveenv</code></td>
+<td>MAC 是 <code>86:51:42:...</code> 这类本地管理地址</td>
+<td>从 <code>PAR</code> 读到 bootloader 写的值（不是厂商分配）</td>
+<td>确认 u-boot 里 <code>setenv ethaddr</code> 并 <code>saveenv</code>，固定一个不冲突的地址</td>
 </tr>
 <tr>
 <td><code>ping</code> 能通，<code>nfsroot</code> 挂不上</td>
@@ -2276,7 +2273,7 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
 <td><code>dm9000_rx()</code> 那条早退分支，重新 <code>ifconfig down/up</code></td>
 </tr>
 </tbody>
-</table></div><p>那个「<code>if (ret == 0)</code>」的判断值得单独说：素材原文写的是</p>
+</table></div><p><code>if (ret == 0)</code> 这个判断单独说：素材原文写的是</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ret = register_netdev(ndev);
 <span class="hljs-keyword">if</span> (ret == <span class="hljs-number">0</span>) {    <span class="hljs-comment">/* 失败 */</span>
         <span class="hljs-keyword">if</span> (inv_mac_addr)
@@ -2284,7 +2281,7 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
         ...
 }
 </code></pre></div></code></pre>
-<p><code>register_netdev</code> 返回 0 是<strong>成功</strong>。<code>if (ret == 0)</code> 进去打印的是「设备已经注册好了」的信息，注释「失败」是错的。更严重的是函数末尾无条件 <code>return 0</code>，注册失败也返回成功——这是素材原样，真实内核源码里这一段是 <code>if (ret) goto out;</code> 的形态。移植老代码时这一处必须核对。</p>
+<p><code>register_netdev</code> 返回 0 是<strong>成功</strong>。<code>if (ret == 0)</code> 进去打印的是「设备已经注册好了」的信息，注释「失败」是错的。函数末尾无条件 <code>return 0</code>，注册失败也返回成功，这一点上游 5.2.8/5.10 的 <code>dm9000_probe()</code> 也是这样，不是素材抄错；<code>out:</code> 标签只在前面初始化失败时跳过去。移植或修 bug 时这一处要自己补 <code>if (ret) goto out;</code>。</p>
 <h3 id="15.2-rk3588--rtl8211f-侧" tabindex="-1">15.2 RK3588 + RTL8211F 侧 <a class="header-anchor" href="#15.2-rk3588--rtl8211f-侧"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2346,16 +2343,16 @@ dmesg | grep -i dm9000                <span class="hljs-comment"># probe 那行 
 <li><strong>PHY 供电</strong>：量 PHY 的 VDDIO 和 VDDA，<code>phy-supply</code> 配了但没有 regulator 拿不到电是常见的；</li>
 <li><strong>Reset IO 配置</strong>：<code>snps,reset-gpio</code> 写的那个脚，是不是真的接在 PHY 的复位脚上；</li>
 <li><strong>Reset 时序</strong>：<code>snps,reset-delays-us</code> 三个值不满足 PHY datasheet 的要求。不同 PHY 要求不同，RTL8211F 的具体最小复位宽度以 datasheet 为准；</li>
-<li><strong>MDIO/MDC 波形</strong>：<code>MDC</code> 是类似 I2C 的开漏输出，频率要小于 2.5MHz，测量波形看有没有下拉不足导致的高电平塌陷。</li>
+<li><strong>MDIO/MDC 波形</strong>：频率不超过 2.5MHz；<code>MDC</code> 由 MAC 侧驱动，<code>MDIO</code> 是双向数据线，上拉不足时高电平会塌陷。</li>
 </ol>
-<p>有一个排除法的技巧很好用：把 MDC/MDIO 从主控上断开，让 PHY 直接和一台 PC 的网口连，看 PC 端有没有同样的症状。PC 端正常，问题在软件/驱动；PC 端也不正常，问题在硬件（PHY、变压器、RJ45、供电）。</p>
+<p>交叉验证更省事：换一根线、换对端端口、换一块确认好的板子，先分清是单板问题还是环境问题；有示波器的话再确认 MDC/MDIO 有波形、PHY 复位脚时序符合 datasheet。</p>
 <p>RX 不通的排查顺序，反过来：</p>
 <ul>
 <li>看 GMAC 的 <code>RXC</code>/<code>RXD</code> 有没有波形，有波形说明 PHY 转出来了；</li>
 <li>没有波形就看 PHY 的 <code>RXP/RXN</code>，有波形说明变压器没问题；</li>
 <li>再看 <code>RXD</code> 的 iomux、<code>RXC</code> 时钟、RGMII 的 <code>rx_delay</code>。</li>
 </ul>
-<p><code>TX packets</code> 在涨但通信不正常，另外两个原因值得先查：RMII 模式下 MAC 和 PHY 的参考时钟不是同一个源；PHY 的 <code>phy-mode</code> 配错（硬件按 RGMII 连的，dts 写了 <code>rmii</code>，或者硬件按 MII 连的，dts 写了 <code>rgmii</code>）。</p>
+<p><code>TX packets</code> 在涨但通信不正常，另外两个原因先查：RMII 模式下 MAC 和 PHY 的参考时钟不是同一个源；PHY 的 <code>phy-mode</code> 配错（硬件按 RGMII 连的，dts 写了 <code>rmii</code>，或者硬件按 MII 连的，dts 写了 <code>rgmii</code>）。</p>
 <p><code>ifconfig -a</code> 里看 <code>carrier</code> 那段输出的顺序，RK3328 实例是这样：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>console:/ # cat /sys/devices/platform/ff550000.ethernet/net/eth0/carrier
 console:/ # ifconfig eth0
@@ -2400,13 +2397,13 @@ eth0 Link encap:Ethernet HWaddr 16:21:8d:d9:67:0b Driver rk_gmac-dwmac
 <tr>
 <td>4</td>
 <td>删掉中断里 <code>reg_save</code> 那两行</td>
-<td>偶发读到错误寄存器，概率极低但必现</td>
+<td>偶发读到错误寄存器，抓不到规律</td>
 <td>存 <code>readb(db-&gt;io_addr)</code>，退出时写回</td>
 </tr>
 <tr>
 <td>5</td>
 <td><code>struct dm9000_rxhdr</code> 去掉 <code>__packed</code></td>
-<td>换编译器后 4 字节头错位</td>
+<td>当前布局恰好不变（偏移 2、大小 4），加字段后可能被编译器填充</td>
 <td>保留 <code>__packed</code></td>
 </tr>
 <tr>
@@ -2471,9 +2468,9 @@ eth0 Link encap:Ethernet HWaddr 16:21:8d:d9:67:0b Driver rk_gmac-dwmac
 </tr>
 <tr>
 <td>16</td>
-<td>忘了给 PHY 配 <code>phy-supply</code></td>
-<td>冷启动偶发失败，热重启正常</td>
-<td>PHY 常供电也要确认 regulator 已开</td>
+<td>PHY 供电没配或没开</td>
+<td>冷启动偶发找不到 PHY，热重启正常</td>
+<td>量 VDDIO/VDDA；用 regulator 供电的要配 <code>phy-supply</code> 并确认已 enable</td>
 </tr>
 <tr>
 <td>17</td>
@@ -2501,8 +2498,8 @@ eth0 Link encap:Ethernet HWaddr 16:21:8d:d9:67:0b Driver rk_gmac-dwmac
 </tr>
 <tr>
 <td>21</td>
-<td><code>compatible</code> 只写一级（漏 <code>snps,dwmac-4.20a</code>）</td>
-<td>匹配到旧版 stmmac 代码路径，行为异常</td>
+<td><code>compatible</code> 只写 <code>rockchip,rk3588-gmac</code>、漏了 <code>snps,dwmac-4.20a</code></td>
+<td>一般仍能匹配 Rockchip 条目，但丢了通用回退</td>
 <td>两级都按 dtsi 抄</td>
 </tr>
 <tr>
@@ -2630,7 +2627,7 @@ eth0 Link encap:Ethernet HWaddr 16:21:8d:d9:67:0b Driver rk_gmac-dwmac
                     
                     <a class="toc-item toc-lv2" href="#十phy-的寄存器与自协商" data-toc-target="十phy-的寄存器与自协商">十、PHY 的寄存器与自协商</a>
                     
-                    <a class="toc-item toc-lv3" href="#10.1-三个标准寄存器" data-toc-target="10.1-三个标准寄存器">10.1 三个标准寄存器</a>
+                    <a class="toc-item toc-lv3" href="#10.1-常用标准寄存器" data-toc-target="10.1-常用标准寄存器">10.1 常用标准寄存器</a>
                     
                     <a class="toc-item toc-lv3" href="#10.2-自协商流程" data-toc-target="10.2-自协商流程">10.2 自协商流程</a>
                     

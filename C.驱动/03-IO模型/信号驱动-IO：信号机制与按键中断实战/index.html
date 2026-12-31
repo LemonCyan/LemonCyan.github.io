@@ -249,7 +249,7 @@ P1 「返回」用户态，实际跳进了信号处理函数
   ↓
 处理函数返回 → 走 sigreturn 系统调用 → 恢复原上下文
 </code></pre></div></code></pre>
-<p>关键在「<strong>返回用户态的前夕</strong>」这个时机。这也解释了为什么纯用户态死循环（不含任何系统调用）的进程收不到信号，它永远不进内核态，内核就没机会安排跳转。</p>
+<p>关键在「<strong>返回用户态的前夕</strong>」这个时机。顺带澄清一个老教材流传的说法：「纯用户态死循环（不含系统调用）的进程收不到信号」——不成立。时钟中断每隔几毫秒就会把忙等的进程拽进内核一次，返回用户态时照样检查信号队列，<code>while (1)</code> 空转的进程也能收到信号。主循环要睡眠，理由不是「不睡收不到」，而是空转把信号驱动 IO 省下来的 CPU 又全烧回去了。</p>
 <p>两个检查点：</p>
 <ul>
 <li>从内核态返回用户态之前；</li>
@@ -663,7 +663,7 @@ fcntl(fd, F_SETFL, oflags | O_ASYNC);
     {S3C2410_GPG(<span class="hljs-number">11</span>), <span class="hljs-number">0x06</span>},    <span class="hljs-comment">/* 超出！被丢弃 */</span>
 };
 </code></pre></div></code></pre>
-<p>C 允许初始化项多于数组容量，多出来的<strong>被静默丢弃</strong>（只有 <code>-Wexcess-initializers</code> 会警告）。结果 <code>pins_desc[4]</code> 和 <code>pins_desc[5]</code> 全 0，而 <code>request_irq</code> 照样拿它们当 <code>dev_id</code> 传进去。中断来了 <code>pindesc-&gt;pin</code> 是 0，<code>gpio_get_value(0)</code> 读到的东西跟按键毫无关系。</p>
+<p>C 标准里初始化项多于数组容量是约束错误，但 GCC 默认只给一条 &quot;excess elements in array initializer&quot; 警告、不拦你编译，多出来的<strong>被静默丢弃</strong>。结果 <code>pins_desc[4]</code> 和 <code>pins_desc[5]</code> 全 0，而 <code>request_irq</code> 照样拿它们当 <code>dev_id</code> 传进去。中断来了 <code>pindesc-&gt;pin</code> 是 0，<code>gpio_get_value(0)</code> 读到的东西跟按键毫无关系。</p>
 <p>现象是「前 4 个按键正常，后 2 个按键值永远是 0x01」。不写 <code>[]</code> 让编译器自己数，就不会有这个问题。</p>
 <h3 id="8.2-中断处理读电平发信号" tabindex="-1">8.2 中断处理：读电平、发信号 <a class="header-anchor" href="#8.2-中断处理读电平发信号"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">fasync_struct</span> *<span class="hljs-title">button_async</span>;</span>
@@ -832,9 +832,9 @@ key_val = 0x83
 <p>应用端主循环写的是 <code>sleep(10)</code> 而不是 <code>while(1);</code>，这不是随手写的。</p>
 <p>如果主循环是纯用户态空转：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>)
-    ;                    <span class="hljs-comment">/* 永远不进内核态 */</span>
+    ;                    <span class="hljs-comment">/* 信号其实照样能到，见第二章 */</span>
 </code></pre></div></code></pre>
-<p>进程永远不进入内核态，内核就没有机会在「返回用户态的前夕」检查信号队列，<strong>信号会一直挂在 pending 队列里，直到进程下次因别的原因进内核</strong>。实际现象是按键按下去毫无反应，或者要等好几十次之后突然一次性爆发。</p>
+<p>时钟中断会周期性地把进程带进内核，返回用户态时就会检查并投递信号，所以按键<strong>并非毫无反应</strong>。真正的代价是空转本身：信号驱动 IO 的卖点就是省 CPU，忙等把它全部烧掉了。所以主循环要让进程睡：<code>sleep</code>、<code>pause</code>、<code>poll</code> 都行。<code>pause()</code> 是语义最贴合的选择，它专门就是「停下来等一个信号」。</p>
 <p><code>sleep()</code> 底层是 <code>nanosleep()</code>，进程会进入内核并睡眠在 <code>TASK_INTERRUPTIBLE</code> 状态：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -906,8 +906,8 @@ key_val = 0x83
 <td>改成 <code>return 1</code></td>
 </tr>
 <tr>
-<td>主循环空转时无反应</td>
-<td>进程不进内核态，没机会检查信号队列</td>
+<td>主循环空转白烧 CPU</td>
+<td>忙等毫无必要，信号到得了但等于白干</td>
 <td>换成 <code>sleep</code> / <code>pause</code></td>
 </tr>
 <tr>

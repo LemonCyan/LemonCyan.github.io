@@ -329,7 +329,7 @@ tty_fops-&gt;tty_open()
         .minor          = S3C24XX_SERIAL_MINOR,    <span class="hljs-comment">/* 64 */</span>
 };
 </code></pre></div></code></pre>
-<p><code>nr</code> 配成 4 而实际只有 3 个 UART，会导致 <code>tty_register_driver</code> 注册 4 个设备节点，<code>/dev/ttySAC3</code> 存在但永远 open 失败。这是从老代码继承下来的配置习惯，移植时按实际端口数改。</p>
+<p><code>nr</code> 配成 4 而实际只有 3 个 UART，<code>tty_register_driver</code> 只是按 4 预留 tty_driver 的槽位和次设备号范围（串口设了 <code>TTY_DRIVER_DYNAMIC_DEV</code>，节点不在这里批量建）；每个节点由 <code>uart_add_one_port</code> 单独建，所以 <code>/dev/ttySAC3</code> 不会出现，多出来的那格空占编号。移植时按实际端口数改。</p>
 <h3 id="2.2-struct-uart_state" tabindex="-1">2.2 struct uart_state <a class="header-anchor" href="#2.2-struct-uart_state"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>每个 uart 端口对应一个 <code>uart_state</code>，它把 <code>uart_port</code> 和发送环形缓冲联系起来，有两个成员在底层驱动里会用到：<code>xmit</code> 和 <code>port</code>。用户态发数据时上层把数据存进 <code>xmit</code>，发送中断处理函数从 <code>xmit</code> 取数据发出去；接收中断通过 <code>port</code> 把数据交给 line discipline。定义在 <code>include/linux/serial_core.h</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code> * This is the state information which is persistent across opens.
@@ -921,7 +921,7 @@ out:
 <li><strong><code>state-&gt;uart_port = uport; uport-&gt;state = state;</code> 双向绑定，全函数的重点</strong>。</li>
 <li><code>uport-&gt;cons = drv-&gt;cons</code>、<code>minor = minor_start + line</code>、<code>name = &quot;&lt;dev_name&gt;&lt;name_base+line&gt;&quot;</code>。</li>
 <li>该 port 若是已启用 console，spinlock 已初始化过，跳过，否则 <code>spin_lock_init</code>。</li>
-<li><code>uart_configure_port</code> 走 <code>config_port</code>/<code>request_port</code>/<code>set_termios</code>/<code>pm</code>，内部还 <code>of_console_check</code> 匹配命令行 <code>console=ttyS5</code>——<strong>console 能在 probe 阶段启用的原因</strong>。</li>
+<li><code>uart_add_one_port</code> 先 <code>of_console_check</code> 匹配命令行 <code>console=ttyS5</code>（<strong>console 能在 probe 阶段启用的原因</strong>），再调 <code>uart_configure_port</code>（走 <code>config_port</code>/<code>request_port</code>/<code>set_termios</code>/<code>pm</code>）。</li>
 <li><code>port-&gt;console = uart_console(uport)</code>；备 <code>tty_groups</code> 属性组。</li>
 <li><code>tty_port_register_device_attr_serdev</code> 注册 tty 设备（走 <code>tty_register_device_attr</code> 动态路径）；最后 <code>uport-&gt;flags &amp;= ~UPF_DEAD</code>。</li>
 </ol>
@@ -945,7 +945,7 @@ out:
 <tr>
 <td><code>UCON</code></td>
 <td><code>0x3c5</code></td>
-<td><code>[1:0]</code> 接收=中断请求；<code>[3:2]</code> 发送=中断请求；<code>[6]</code> 使能接收错误状态中断；<code>[7]</code> 使能 Rx 超时；<code>[8]</code> Rx 中断=脉冲；<code>[9]</code> Tx 中断=脉冲；<code>[11:10]</code> 时钟选 PCLK（50MHz）</td>
+<td><code>[1:0]</code> 接收=中断请求；<code>[3:2]</code> 发送=中断请求；<code>[6]</code> 使能接收错误状态中断；<code>[7]</code> 使能 Rx 超时；<code>[8]</code> Rx 中断=电平；<code>[9]</code> Tx 中断=电平；<code>[11:10]</code> 时钟选 PCLK（50MHz）</td>
 </tr>
 <tr>
 <td><code>ULCON</code></td>
@@ -955,7 +955,7 @@ out:
 <tr>
 <td><code>UFCON</code></td>
 <td><code>0x51</code></td>
-<td><code>[0]</code> 使能 FIFO；<code>[1]</code>/<code>[2]</code> Rx/Tx FIFO 复位正常；<code>[5:4]</code> Rx 触发深度 16 字节；<code>[7:6]</code> Tx 触发深度 16 字节</td>
+<td><code>[0]</code> 使能 FIFO；<code>[1]</code>/<code>[2]</code> Rx/Tx FIFO 复位正常（0 为正常）；<code>[5:4]</code> Rx 触发深度 8 字节；<code>[7:6]</code> Tx 触发深度 16 字节</td>
 </tr>
 <tr>
 <td>第 2 个串口（IR port）的 <code>ulcon = 0x43</code>，<code>[6]</code> 位为 1 是红外模式，这是板级配置继承下来的。设备创建链分两段：</td>
@@ -1239,7 +1239,7 @@ static irqreturn_t s3c24xx_serial_rx_chars(int irq, void *dev_id)
 		<span class="hljs-attr">interrupts</span> <span class="hljs-operator">=</span> <span class="hljs-params">&lt;<span class="hljs-number">0</span> <span class="hljs-number">35</span> <span class="hljs-number">4</span>&gt;</span><span class="hljs-punctuation">;</span>
 	<span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>原素材 patch 片段里 <code>interrupts</code> 内容是空的（<code>interrupts = ;</code>），抓取时丢了。按「SPI 35、高电平触发」的描述，<code>&lt;0 35 4&gt;</code> 是合理形式（<code>4</code> = <code>IRQ_TYPE_LEVEL_HIGH</code>），实际值以原平台 DTS 为准。<strong>第二步，probe 里取出中断号：</strong></p>
+<p>原素材 patch 片段里 <code>interrupts</code> 内容是空的（<code>interrupts = ;</code>），抓取时丢了。按「SPI 35、高电平触发」的描述，<code>&lt;0 35 4&gt;</code> 是合理形式（<code>4</code> = <code>IRQ_TYPE_LEVEL_HIGH</code>），实际值以原平台 DTS 为准。上面 DTS 里的 <code>reg = &lt;0 0xe012a000 0x2000&gt;</code> 只有 3 个 cell，按 2/2 的 address-cells/size-cells 应写成 <code>&lt;0 0xe012a000 0 0x2000&gt;</code>，与 2.4 节的例子一致。<strong>第二步，probe 里取出中断号：</strong></p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>	port-&gt;iotype = UPIO_MEM32;
 	port-&gt;irq = platform_get_irq(pdev, <span class="hljs-number">0</span>);
 	<span class="hljs-keyword">if</span> (port-&gt;irq &lt; <span class="hljs-number">0</span>) {
@@ -1649,7 +1649,7 @@ ls -l /dev
 <tr>
 <td>4</td>
 <td><code>nr</code> 填了芯片手册最大值而非实际端口数</td>
-<td>多出来的端口节点存在但永远 open 失败</td>
+<td>多出来的槽位空占编号、不会建节点；填小了 <code>uart_add_one_port</code> 直接 <code>-EINVAL</code></td>
 </tr>
 <tr>
 <td>5</td>

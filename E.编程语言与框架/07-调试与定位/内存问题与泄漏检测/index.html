@@ -237,7 +237,7 @@
 }
 </code></pre></div></code></pre>
 <p>这段代码每次循环漏 6 字节（<code>&quot;alice&quot;</code> 加结尾 0，分配器按 16 字节给）。跑一千次漏 16KB，眼睛看不出来，<code>ps</code> 也看不出来。跑到一千万次，进程占的内存能吓你一跳。</p>
-<p>越界的版本更短：<code>struct msg { int type; char text[8]; };</code> 里往 <code>text</code> 写 <code>&quot;12345678&quot;</code>，8 个字符加结尾 0 是 9 字节，多出来的那个 0 落进结构体尾部的填充区。<code>free</code> 时分配器读块头，读到一个被改过的值，于是 abort 在 <code>free</code> 里。你看栈回溯，指向 <code>free</code>，指向 <code>main</code>，跟那句 <code>strcpy</code> 一点关系都没有。</p>
+<p>越界的版本更短：<code>struct msg { int type; char text[8]; };</code> 里往 <code>text</code> 写 <code>&quot;12345678&quot;</code>，8 个字符加结尾 0 是 9 字节，多出来的那个 0 写出了 <code>text</code> 的边界，压到堆上相邻的数据或块头上。<code>free</code> 时分配器读块头，读到一个被改过的值，于是 abort 在 <code>free</code> 里。你看栈回溯，指向 <code>free</code>，指向 <code>main</code>，跟那句 <code>strcpy</code> 一点关系都没有。</p>
 <p>把这两件事连起来就是一句：<strong>内存 bug 的报错位置不是它的作案位置</strong>。所以排查思路必须反过来——不能等崩了再看现场，要在开发期让工具盯着每一次分配和访问，把病因当场抓出来。</p>
 <p>这也解释了为什么内存工具都长得像「解释器」：它们要看清每一次内存操作，就必须在程序和你之间插一层。</p>
 <h2 id="二内存问题的六个类型" tabindex="-1">二、内存问题的六个类型 <a class="header-anchor" href="#二内存问题的六个类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -309,16 +309,16 @@
 </code></pre></div></code></pre>
 <p><code>gcc -g -O0 badloop.c -o badloop</code> 编译，跑起来打印 0 还是 32764，全看栈的残留。加 <code>-Wall</code> 也不一定警告，因为编译器看不出这是错。memcheck 的输出是这样的：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>==12345== Use of uninitialised value of size 4
-==12345==    at 0x4005A1: example (badloop.c:5)
+==12345==    at 0x4005A1: example (badloop.c:7)
 </code></pre></div></code></pre>
-<p>第 5 行，<code>a[0]</code>，位置精确到行。这是工具比人强的地方：人能看出「这里没初始化」，但人看不出一万行代码里哪一处没初始化。</p>
+<p>第 7 行，<code>a[0]</code>，位置精确到行。这是工具比人强的地方：人能看出「这里没初始化」，但人看不出一万行代码里哪一处没初始化。</p>
 <h3 id="越界读写" tabindex="-1">越界读写 <a class="header-anchor" href="#越界读写"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>数组下标超了，或者对 <code>void *</code> 做了错的偏移。<code>int pt[4]</code> 却循环写到 <code>p[4]</code>，多出来的 4 字节落在块外。栈数组越界当场不报，堆数组越界 memcheck 能抓：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>==12345== Invalid write of size 4
 ==12345==    at 0x4005A1: example (badacc.cpp:6)
 ==12345==  Address 0x602010 is 4 bytes after a block of size 16 alloc&#x27;d
 </code></pre></div></code></pre>
-<p>「4 bytes after a block of size 16」，一句话把越界的距离和原块的边界都说清了。第九章讲为什么栈上的抓不到。</p>
+<p>「4 bytes after a block of size 16」，一句话把越界的距离和原块的边界都说清了。第八章讲为什么栈上的抓不到。</p>
 <h3 id="内存覆盖" tabindex="-1">内存覆盖 <a class="header-anchor" href="#内存覆盖"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这一类归到越界里也行，但值得单列：源和目标重叠时，<code>strcpy</code>、<code>memcpy</code> 的行为是未定义的。<code>strcpy(x + 10, x)</code> 这种写法，<code>dst</code> 就在 <code>src</code> 后面十个字节，拷着拷着源就被自己盖掉了。<code>badlap.cpp</code> 的输出是 <code>Invalid write of size 1</code> 加行号 <code>badlap.cpp:4</code>。遇到重叠要用 <code>memmove</code>，这点老手都知道，但复制粘贴出来的那段没人再看一眼。</p>
 <h3 id="分配释放不匹配" tabindex="-1">分配释放不匹配 <a class="header-anchor" href="#分配释放不匹配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -365,7 +365,7 @@
 <li><strong>延迟变差</strong>。堆碎片化之后，<code>malloc</code> 每次要走更长的空闲链表，缓存局部性变差，慢了但还没崩，最难查。</li>
 <li><strong>直接崩</strong>。32 位进程地址空间用完，<code>malloc</code> 返回 <code>NULL</code>，代码没判空就直接解引用，段错误。</li>
 </ol>
-<p>第三条经常是前三条的终点。而它出现的位置和泄漏点的距离，可以是几周。</p>
+<p>第三条经常是前两条的终点。而它出现的位置和泄漏点的距离，可以是几周。</p>
 <h3 id="三种时间尺度" tabindex="-1">三种时间尺度 <a class="header-anchor" href="#三种时间尺度"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按暴露速度分三档，处理策略完全不同：</p>
 <ul>
@@ -527,7 +527,7 @@ ps -aux | grep ./server | grep -v grep
 </tr>
 </tbody>
 </table></div><p>这五块合起来叫系统资源堆。上限是操作系统写死的，跟你机器有 8MB 还是 1GB 内存、CPU 是 486 还是 P4 完全无关。所以一个 <code>CreateWindow</code> 之后忘了 <code>DestroyWindow</code> 的循环，能把整个桌面拖死，任务管理器里看内存却一切正常。</p>
-<p>Windows 的任务管理器把「可用用户资源」「可用 GDI 资源」按百分比摆出来，就是让你盯这两个数。Linux 上对应的是 <code>lsof -p &lt;pid&gt; | wc -l</code> 和 <code>/proc/&lt;pid&gt;/fd</code>。</p>
+<p>老版 Windows（3.x/9x 时代）在「关于」对话框里把「可用系统资源」按百分比摆出来，让你盯的就是这两个数。Linux 上对应的是 <code>lsof -p &lt;pid&gt; | wc -l</code> 和 <code>/proc/&lt;pid&gt;/fd</code>。</p>
 <p>排查方法跟内存一样：先看趋势，再定位置。区别只是工具不同——<code>valgrind --track-fds=yes</code> 能报文件描述符，memcheck 不管句柄。</p>
 <h2 id="五越界访问与缓冲区溢出" tabindex="-1">五、越界访问与缓冲区溢出 <a class="header-anchor" href="#五越界访问与缓冲区溢出"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>越界是内存 bug 里破坏力最大的一类。泄漏只是浪费，越界是<strong>改别人的东西</strong>。改的是自己的数据，逻辑跑偏；改的是堆块头，下一次分配就崩；改的是返回地址，直接可以被拿来做攻击。</p>
@@ -840,7 +840,7 @@ p = <span class="hljs-literal">NULL</span>;      <span class="hljs-comment">/* �
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>wangwei</code> 恰好 7 个字符，<code>strncpy</code> 拷 7 个，补的 0 落在第 8 个字节，不越界；名字再长，多出来的也被 0 填满，这就是留一位的好处。最后那句 <code>printf</code> 是硬伤，memcheck 报 <code>Invalid read of size 8</code>。</p>
+<p><code>wangwei</code> 恰好 7 个字符，<code>strncpy</code> 拷 7 个，第 8 位有前面的 <code>memset</code> 清过零，不越界；名字再长也只拷 7 个，同样被第 8 位的 0 兜住，这就是留一位的好处。最后那句 <code>printf</code> 是硬伤，memcheck 会报 <code>Invalid read</code>，栈指向那一行。</p>
 <h2 id="八valgrind-是什么" tabindex="-1">八、Valgrind 是什么 <a class="header-anchor" href="#八valgrind-是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>Valgrind 是一套 Linux 下的开源动态分析工具集，GPL V2 授权，支持 x86、x86_64、ppc32、ARM 等架构。它不碰你的源码，直接对编译好的二进制做分析——这一点是它跟 ASan 的分水岭。</p>
 <h3 id="结构内核加插件" tabindex="-1">结构：内核加插件 <a class="header-anchor" href="#结构内核加插件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1242,7 +1242,7 @@ make &amp;&amp; make install --prefix=/home/dcj/valgrind
 <ul>
 <li><code>-fsanitize=address</code> 打开 ASan，链接时也会自动带上运行时库。</li>
 <li><code>-fno-omit-frame-pointer</code> 保留帧指针，调用栈才完整。</li>
-<li>优化级别用 <code>-O1</code>。ASan 不支持 <code>-O0</code> 之外的极端优化，<code>-O2</code> 下部分错误会被优化掉。</li>
+<li>优化级别用 <code>-O1</code>。ASan 本身不限制优化级别，但高优化下编译器可能把一部分未定义行为整个优化掉，错误跟着消失，栈回溯也更容易缺帧。调试内存问题时别开 <code>-O2</code>。</li>
 </ul>
 <p>GCC 从 4.8 起支持，Clang 从 3.1 起支持。</p>
 <h3 id="原理影子内存" tabindex="-1">原理：影子内存 <a class="header-anchor" href="#原理影子内存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1567,7 +1567,7 @@ out:
 <tr>
 <td>一压测就掉，重启就好</td>
 <td>泄漏加碎片，<code>malloc</code> 返回 <code>NULL</code> 没判空</td>
-<td>memcheck 加 <code>--track-origins=yes</code></td>
+<td>memcheck <code>--leak-check=full</code> 找泄漏</td>
 </tr>
 <tr>
 <td><code>free</code> 里崩，栈回溯指向无辜代码</td>
@@ -1582,7 +1582,7 @@ out:
 <tr>
 <td>结果时对时错，换机器就变</td>
 <td>未初始化读</td>
-<td>ASan + MSan，或 memcheck 的 <code>--track-origins</code></td>
+<td>memcheck <code>--track-origins=yes</code>，或 MSan（要全链路重编）</td>
 </tr>
 <tr>
 <td>越界在栈上，memcheck 不报</td>

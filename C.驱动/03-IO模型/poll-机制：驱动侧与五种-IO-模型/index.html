@@ -222,7 +222,7 @@
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>这实际上是<strong>同步 I/O</strong> 操作——一个 <code>read</code> 就阻塞了当前线程，导致其他代码无法执行。解决这个问题有若干种办法：</p>
+<p>这实际上是<strong>同步 I/O</strong> 操作：一个 <code>read</code> 就阻塞了当前线程，导致其他代码无法执行。解决这个问题有若干种办法：</p>
 <ul>
 <li><strong>异步 I/O</strong>：需要执行耗时的 IO 操作时，只发出 IO 指令，不等待结果，转去执行其他代码；一段时间后 IO 返回结果再通知调用者。</li>
 <li><strong>多线程</strong>：用并发解决，但系统不能无上限地增加线程。线程切换开销也很大，线程数量过多时 CPU 时间全花在切换上，真正运行代码的时间少了，性能严重下降。</li>
@@ -272,7 +272,7 @@
 </tbody>
 </table></div><p><strong>前四种都是同步 IO，只有最后一种是异步 IO。</strong></p>
 <h3 id="2.1-判据看第二阶段" tabindex="-1">2.1 判据：看第二阶段 <a class="header-anchor" href="#2.1-判据看第二阶段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>进程无法直接操作 IO 设备，必须通过系统调用请求内核协助，内核为每个 IO 设备维护一个 buffer。一次设备 IO（以 <code>read</code> 为例）涉及两个系统对象——调用 IO 的进程/线程，以及系统内核——并经历两个阶段：</p>
+<p>进程无法直接操作 IO 设备，必须通过系统调用请求内核协助，内核为每个 IO 设备维护一个 buffer。一次设备 IO（以 <code>read</code> 为例）涉及两个系统对象（调用 IO 的进程/线程，以及系统内核），并经历两个阶段：</p>
 <ul>
 <li><strong>阶段 1 · 等待设备数据就绪</strong>：用户进程发起请求，内核接收到请求后从 IO 设备中获取数据到 buffer（Waiting for the data to be ready）；</li>
 <li><strong>阶段 2 · 将数据从内核空间拷贝到用户空间</strong>：把 buffer 中的数据 copy 到用户进程的地址空间（Copying the data from the kernel to the process）。</li>
@@ -308,7 +308,7 @@
 </code></pre></div></code></pre>
 <p>调用者只是查询一下，不会阻塞在这里，这样可以同时监控多个设备。</p>
 <p><strong>但上面的代码有问题</strong>：线程会不停轮询，导致 <strong>CPU 使用率急剧升高</strong>。</p>
-<p>因此可以在循环最后加入一定时长的睡眠，但这又带来另一个问题——如果设备有数据到达，睡眠可能导致<strong>数据处理不及时</strong>。于是衍生了 IO 多路复用模型。</p>
+<p>因此可以在循环最后加入一定时长的睡眠，但这又带来另一个问题：如果设备有数据到达，睡眠可能导致<strong>数据处理不及时</strong>。于是衍生了 IO 多路复用模型。</p>
 <h4 id="3io-多路复用模型" tabindex="-1">（3）IO 多路复用模型 <a class="header-anchor" href="#3io-多路复用模型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h4>
 <p>IO 多路复用通过一种机制，让一个进程/线程可以监视多个设备，一旦某个设备就绪（一般是读就绪或写就绪），能够通知程序进行相应的读写操作。</p>
 <p>Linux 下目前支持 IO 多路复用的系统调用有 <strong><code>select</code>、<code>pselect</code>、<code>poll</code>、<code>epoll</code></strong>。</p>
@@ -495,7 +495,7 @@
 <h2 id="五完整调用过程" tabindex="-1">五、完整调用过程 <a class="header-anchor" href="#五完整调用过程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="5.1-两轮循环" tabindex="-1">5.1 两轮循环 <a class="header-anchor" href="#5.1-两轮循环"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><strong>第一轮</strong>：用户程序第一次调用 <code>select</code> 或 <code>poll</code>，驱动调用 <code>poll_wait</code> 使两条队列都加入 <code>poll_table</code> 结构中，作为下次调用驱动 <code>poll</code> 的条件。一个 <code>mask</code> 返回值指示设备是否可操作，<strong>0 为未准备状态</strong>。如果文件描述符未准备好可读或可写，用户进程会被加入到写或读等待队列中进入睡眠状态。</p>
-<p><strong>第二轮</strong>：当驱动执行了某些操作（例如写缓冲或读缓冲——写缓冲使读队列被唤醒，读缓冲使写队列被唤醒），<code>select</code> 或 <code>poll</code> 系统调用在将要返回给用户进程时<strong>再次调用驱动 <code>poll</code></strong>。驱动依然调用 <code>poll_wait</code> 使两条队列都加入 <code>poll_table</code>，并判断可写或可读条件是否满足：</p>
+<p><strong>第二轮</strong>：当驱动执行了某些操作（例如写缓冲或读缓冲：写缓冲使读队列被唤醒，读缓冲使写队列被唤醒），<code>select</code> 或 <code>poll</code> 系统调用在将要返回给用户进程时<strong>再次调用驱动 <code>poll</code></strong>。驱动依然调用 <code>poll_wait</code> 使两条队列都加入 <code>poll_table</code>，并判断可写或可读条件是否满足：</p>
 <ul>
 <li>如果 <code>mask</code> 返回 <code>POLLIN | POLLRDNORM</code> 或 <code>POLLOUT | POLLWRNORM</code>，指示可读或可写，这时 <code>select</code>/<code>poll</code> <strong>真正返回</strong>给用户进程；</li>
 <li>如果 <code>mask</code> 还是返回 0，则 <code>select</code>/<code>poll</code> <strong>继续不返回</strong>。</li>
@@ -658,7 +658,7 @@ init_waitqueue_head(&amp;btn-&gt;r_wait);
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>改造后，应用不再需要一个线程死等在 <code>read</code> 上——<code>poll</code> 返回 0 时可以去做超时处理，返回 <code>POLLIN</code> 时才去 <code>read</code>，同一个循环里还能同时监视多个设备。</p>
+<p>改造后，应用不再需要一个线程死等在 <code>read</code> 上：<code>poll</code> 返回 0 时可以去做超时处理，返回 <code>POLLIN</code> 时才去 <code>read</code>，同一个循环里还能同时监视多个设备。</p>
 <h2 id="八速查" tabindex="-1">八、速查 <a class="header-anchor" href="#八速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>

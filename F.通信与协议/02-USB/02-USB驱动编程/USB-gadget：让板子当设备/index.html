@@ -275,7 +275,7 @@ free_ep_req(ep, req);                    <span class="hljs-comment">/* 释放请
 <p>后面所有章节都在往这三层里填内容。第三到第八章是功能层怎么用,第九章是 UDC 层,第十到第十二章是中间层和一个完整项目。</p>
 <h2 id="三让板子变成一个-u-盘" tabindex="-1">三、让板子变成一个 U 盘 <a class="header-anchor" href="#三让板子变成一个-u-盘"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先跑通一个成品,建立直观感受。硬件是华清远见的 FS2410 平台,芯片 S3C2410,软件是 linux-2.6.26。目标是让这块板子插到 Windows 上,弹出一个可移动磁盘。</p>
-<p>整条路分四步:改板级代码、配内核、编译、加载测试。</p>
+<p>整条路分五步:改板级代码、改功能驱动的传输时序、配内核、编译、加载测试。</p>
 <h3 id="第一步板级代码里处理上拉电阻" tabindex="-1">第一步:板级代码里处理上拉电阻 <a class="header-anchor" href="#第一步板级代码里处理上拉电阻"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>USB 设备要被主机发现,靠的是 D+ 线上那个 1.5k 上拉电阻。设备把这根线拉高,主机才认为&quot;有东西插进来了&quot;,然后开始复位和枚举。所以 gadget 能不能被看到,第一件事就是能不能控制这个上拉。</p>
 <p>S3C2410 上这颗上拉不是芯片内部的,是板子上用 GPG9 这个 GPIO 控制的。要在板级代码里给它一个回调。</p>
@@ -412,7 +412,7 @@ smdk2410_udc: Pull-up enable
 <span class="hljs-comment"># ls</span>
 </code></pre></div></code></pre>
 <p>能看到 Windows 存进去的文件。这条链路就通了:PC 写的是 FAT16 文件系统,板子这边把它当普通 vfat 分区挂载,中间所有 USB 协议、SCSI 命令、块读写,全被 gadget 框架和 Mass Storage 功能驱动吃掉了。</p>
-<p>值得注意的是,板子完全没有参与 FAT16 文件系统的管理。格式化、分配簇、写目录项,全是 Windows 干的。板子只负责把&quot;第几个扇区的读写&quot;翻译成对 mtdblock 的读写。这个分工是 Mass Storage 类的设计前提,也是它好用的原因。</p>
+<p>板子完全没有参与 FAT16 文件系统的管理。格式化、分配簇、写目录项,全是 Windows 干的。板子只负责把&quot;第几个扇区的读写&quot;翻译成对 mtdblock 的读写。这个分工是 Mass Storage 类的设计前提,也是它好用的原因。</p>
 <p>到这里,一个 U 盘 gadget 跑通了。但为什么能跑通、中间经历了什么协议、为什么需要那个 <code>udelay(800)</code>,下面几章拆开看。</p>
 <h2 id="四mass-storage-类规范" tabindex="-1">四、Mass Storage 类规范 <a class="header-anchor" href="#四mass-storage-类规范"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>U 盘不是&quot;一个能存东西的 USB 设备&quot;这么模糊的东西,它遵循一份写死的规范。</p>
@@ -689,16 +689,16 @@ smdk2410_udc: Pull-up enable
 </code></pre></div></code></pre>
 <p>四个阶段里有三个在设备发,主机只在第一步动。</p>
 <p>注意第 3 步的数据方向是被 CBW 里的 flag 决定的,不是设备自己决定的。设备要是搞反了方向,主机就会一直等,超时后复位。</p>
-<p>第八章那个 bug 就是第 4 步没做:设备发完数据,CSW 没发出去。主机拿到数据了,但不知道命令结束了,于是不出盘符。抓包能直接看出来——DI 有数据,后面没有 CSW。</p>
+<p>第八章那个 bug 就是第 4 步没做:设备发完数据,CSW 没发出去。主机拿到数据了,但不知道命令结束了,于是不出盘符。抓包能直接看出来:DI 有数据,后面没有 CSW。</p>
 <h3 id="为什么-bulk-而不是中断或等时" tabindex="-1">为什么 Bulk 而不是中断或等时 <a class="header-anchor" href="#为什么-bulk-而不是中断或等时"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Bulk 传输的特点是&quot;有带宽就用,没带宽就让&quot;。它不保证时延,但保证数据正确,而且有 CRC 和重传。</p>
 <p>U 盘的访问模式是突发的大块读写,对时延不敏感,对正确性要求极高。Bulk 正好合适。</p>
 <p>同理,命令和状态也走 Bulk,因为 CBW/CSW 也是关键数据,丢了就得重来。虽然它们很小,但正确性比速度重要。</p>
 <p>这个选择带来一个后果:Bulk 端点必须在配置阶段被激活,而且主机要先把配置选好(SET CONFIGURATION),才会有 Bulk 传输。所以枚举的顺序不能乱:先拿描述符,再设地址,再设配置,然后才能传 CBW。</p>
 <h2 id="六scsi-指令集" tabindex="-1">六、SCSI 指令集 <a class="header-anchor" href="#六scsi-指令集"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>Bulk-Only 的 CBW 里,<code>CBWCB</code> 字段的内容就是命令块描述符(Command Block Descriptor)。</p>
+<p>Bulk-Only 的 CBW 里,<code>CBWCB</code> 字段的内容就是命令描述符块(Command Descriptor Block,CDB)。</p>
 <p>SCSI-2 有三种字长的命令:6 字节、10 字节、12 字节。Windows 环境下支持 12 字节长的命令。</p>
-<p>字长不同,能表达的地址和长度范围不同。6 字节命令的 LBA 只有 21 位,最多 2TB 级别;10 字节是 32 位;12 字节是 32 位 LBA 加 32 位长度。实际用 10 字节的最多。</p>
+<p>字长不同,能表达的地址和长度范围不同。6 字节命令的 LBA 只有 21 位,最多 1GB 级别;10 字节的 LBA 是 32 位,最多 2TB 级别;12 字节是 32 位 LBA 加 32 位长度。实际用 10 字节的最多。</p>
 <h3 id="命令块里的字段" tabindex="-1">命令块里的字段 <a class="header-anchor" href="#命令块里的字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>不管几字节,结构逻辑是一样的。</p>
 <div class="table-wrap"><table><thead>
@@ -847,9 +847,9 @@ smdk2410_udc: Pull-up enable
 <h3 id="主机怎么走完识别流程" tabindex="-1">主机怎么走完识别流程 <a class="header-anchor" href="#主机怎么走完识别流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Host 会依次发出 INQUIRY、Read Capacity、Mode Sense 请求。如果上述请求的返回结果都正确,Host 会发出 READ 命令,读取文件系统 0 簇 0 扇区的 MBR 数据,进入文件系统识别阶段。</p>
 <p>这条路径很重要。它说明了为什么「只回 Inquiry」不够:盘符出来之前,主机会连问三个问题,任何一个答错都停在原地。</p>
-<p>MBR 那一步更有意思:主机读完第一个扇区,看到 <code>0x55AA</code> 结束标志和分区表,才知道这是个有文件系统的盘。如果 backing file 是空的(全是 0),主机会认为磁盘未格式化,弹窗让你格式化——这就是新 U 盘第一次插电脑的体验。</p>
+<p>MBR 那一步更有意思:主机读完第一个扇区,看到 <code>0x55AA</code> 结束标志和分区表,才知道这是个有文件系统的盘。如果 backing file 是空的(全是 0),主机会认为磁盘未格式化,弹窗让你格式化,这就是新 U 盘第一次插电脑的体验。</p>
 <h3 id="命令块的具体长相" tabindex="-1">命令块的具体长相 <a class="header-anchor" href="#命令块的具体长相"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>对于不同的命令,其命令块描述符略有不同,要求的返回内容也不同。举例看 INQUIRY。</p>
+<p>对于不同的命令,其命令描述符块略有不同,要求的返回内容也不同。举例看 INQUIRY。</p>
 <p>INQUIRY 的 CDB 是 6 字节:操作码 <code>12</code>,字节 1 是 LUN 加保留,字节 2 是 Page Code(标准查询页为 0),字节 3 保留,字节 4 是分配长度 <code>24</code>(即 0x24 = 36 字节),字节 5 是控制字节。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>字节 0: 12          操作码
 字节 1: 00          LUN + 保留
@@ -1059,16 +1059,16 @@ File-Stor Gadget
 <h3 id="怎么读这份抓包" tabindex="-1">怎么读这份抓包 <a class="header-anchor" href="#怎么读这份抓包"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>先看阶段列。<code>CTL</code> 是控制传输,<code>DI</code> 是 Data In(设备往主机发数据),<code>DO</code> 是 Data Out(主机往设备发数据),<code>USTS</code> 是 USB 状态。</p>
 <p>前面的 CTL/DI 全是标准枚举。逐段对一下。</p>
-<p><code>80 06 00 01</code> 是 GET_DESCRIPTOR,类型 <code>01</code> 是设备描述符。设备回了 18 字节:<code>12 01 10 01 00 00 00 10 25 05 a5 a4 12 03 01 02</code>。<code>12</code> 是长度,<code>01</code> 是类型,<code>10 01</code> 是 USB 1.1,<code>25 05</code> 是 VID <code>0x0525</code>,<code>a5 a4</code> 是 PID <code>0xa4a5</code>——NetChip 的 VID 加 Linux 的 mass storage PID。</p>
-<p><code>80 06 00 02</code> 是配置描述符。先只取 9 字节看总长,再取 32 字节拿完整配置。完整数据里能看到 <code>09 04 00 00 02 08 06 50 05</code>——接口描述符,<code>08</code> 类、<code>06</code> 子类、<code>50</code> 协议,完全符合第四章推出来的三个值。</p>
+<p><code>80 06 00 01</code> 是 GET_DESCRIPTOR,类型 <code>01</code> 是设备描述符。设备回了 18 字节:<code>12 01 10 01 00 00 00 10 25 05 a5 a4 12 03 01 02</code>。<code>12</code> 是长度,<code>01</code> 是类型,<code>10 01</code> 是 USB 1.1,<code>25 05</code> 是 VID <code>0x0525</code>,<code>a5 a4</code> 是 PID <code>0xa4a5</code>,NetChip 的 VID 加 Linux 的 mass storage PID。</p>
+<p><code>80 06 00 02</code> 是配置描述符。先只取 9 字节看总长,再取 32 字节拿完整配置。完整数据里能看到 <code>09 04 00 00 02 08 06 50 05</code>,接口描述符,<code>08</code> 类、<code>06</code> 子类、<code>50</code> 协议,完全符合第四章推出来的三个值。</p>
 <p><code>80 06 00 03</code> 是字符串描述符。先取语言 ID,再依次取厂商、产品、序列号。序列号那段 <code>1a 03 33 00 37 00 32 00 ...</code> 是 UTF-16,读出来一串数字。</p>
 <p>然后 <code>00 09 01 00</code> SET CONFIGURATION,<code>01 0b 00 00</code> SET INTERFACE,配置阶段完成。</p>
-<p>再是 <code>a1 fe 00 00</code>——<code>a1</code> 是方向 IN + 类请求 + 接口接收者,<code>fe</code> 是 GET_MAX_LUN(0xFE)。设备回一个 <code>00</code>,表示 1 个 LUN。到这里一切正常。</p>
+<p>再是 <code>a1 fe 00 00</code>:<code>a1</code> 是方向 IN + 类请求 + 接口接收者,<code>fe</code> 是 GET_MAX_LUN(0xFE)。设备回一个 <code>00</code>,表示 1 个 LUN。到这里一切正常。</p>
 <h3 id="问题点" tabindex="-1">问题点 <a class="header-anchor" href="#问题点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>看 <code>DO</code> 那一行:</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>26     DO      55 53 42 43 - 08 60 e0 86 - 24 00 00 00 - 80 00 06 12
 </code></pre></div></code></pre>
-<p><code>55 53 42 43</code> 是 CBW signature(<code>USBC</code>)。<code>08 60 e0 86</code> 是 tag。<code>24 00 00 00</code> 是 <code>dCBWDataTransferLength = 0x24 = 36</code> 字节。<code>80</code> 是 <code>bmCBWFlags</code>,<code>0x80</code> 表示 IN,设备要往主机发数据。<code>00</code> 是 LUN。<code>06</code> 是 <code>bCBWCBLength</code>,6 字节命令。<code>12</code> 是操作码——INQUIRY。</p>
+<p><code>55 53 42 43</code> 是 CBW signature(<code>USBC</code>)。<code>08 60 e0 86</code> 是 tag。<code>24 00 00 00</code> 是 <code>dCBWDataTransferLength = 0x24 = 36</code> 字节。<code>80</code> 是 <code>bmCBWFlags</code>,<code>0x80</code> 表示 IN,设备要往主机发数据。<code>00</code> 是 LUN。<code>06</code> 是 <code>bCBWCBLength</code>,6 字节命令。<code>12</code> 是操作码:INQUIRY。</p>
 <p>然后设备通过 DI 返回了数据:</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>26     DI      00 80 02 02 - 1f 00 00 00 - 4c 69 6e 75 - 78 20 20 20
 </code></pre></div></code></pre>
@@ -1102,7 +1102,7 @@ File-Stor Gadget
 <h3 id="调试方法论" tabindex="-1">调试方法论 <a class="header-anchor" href="#调试方法论"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>做好 USB gadget 驱动、或者 USB host 驱动调试,需要两样东西:一是掌握一定的知识基础(USB 协议、具体的类设备规范、USB 驱动程序架构、USB 设备端控制器操作);二是合理利用调试工具(USB View、Bushound,以及一些硬件 USB 信号分析仪)。</p>
 <p>这两条里第二条更实际。协议文档读一百遍,不如抓一次包。抓包能直接告诉你哪一步少了什么,比对着代码猜快十倍。</p>
-<p>再补一条这次学到的:逻辑正确不等于能跑,时序问题要靠延时和二分法试。<code>printk</code> 加进去就好了,这个现象本身就是线索——凡是加了打印就正常的 bug,九成是时序。</p>
+<p>再补一条这次学到的:逻辑正确不等于能跑,时序问题要靠延时和二分法试。<code>printk</code> 加进去就好了,这个现象本身就是线索:凡是加了打印就正常的 bug,九成是时序。</p>
 <h2 id="九udc-控制器驱动" tabindex="-1">九、UDC 控制器驱动 <a class="header-anchor" href="#九udc-控制器驱动"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>回到三层架构的最底层。</p>
 <p>Gadget 框架提出了一套标准 API。在底层,USB 设备控制器驱动实现这一套 API。不同的 UDC 需要不同的驱动,甚至基于同样的 UDC 的不同板子也需要进行代码修改。</p>
@@ -1147,7 +1147,7 @@ File-Stor Gadget
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_driver</span> <span class="hljs-title">driver</span>;</span>
 };
 </code></pre></div></code></pre>
-<p>这个结构就是第十到十二章反复出现的东西。你写一个 gadget 驱动,本质上就是填这个结构。</p>
+<p>这个结构就是第十到十二章反复出现的东西。你写一个 gadget 驱动,就是填这个结构。</p>
 <p>第三个,<code>struct usb_gadget_ops</code>,代表设备的操作集:</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">usb_gadget_ops</span> {</span>      <span class="hljs-comment">/* 代表设备的操作集 */</span>
     <span class="hljs-type">int</span> (*get_frame)(<span class="hljs-keyword">struct</span> usb_gadget *);
@@ -1259,7 +1259,7 @@ File-Stor Gadget
 </tr>
 </tbody>
 </table></div><p><code>complete</code> 的语义再展开一句。读操作以短包结束或者缓冲区填满结束,谁先到算谁。写操作结束时,另有一些数据字节在飞,常在硬件 FIFO 里。错误(读或写)会阻止队列推进,直到完成函数返回,这样被错误作废的传输可以先被出队。</p>
-<p><code>actual</code> 那一行是很多人踩过的地方:IN 传输报告 complete,不代表数据已经到主机了。第八章那个 CSW 没发出去的问题,根子就在这里——前一个请求报完成,硬件还在发,后一个请求排进去时序就错了。</p>
+<p><code>actual</code> 那一行是很多人踩过的地方:IN 传输报告 complete,不代表数据已经到主机了。第八章那个 CSW 没发出去的问题,根子就在这里:前一个请求报完成,硬件还在发,后一个请求排进去时序就错了。</p>
 <p>这些请求通过使用它们的端点来分配和释放。硬件的驱动可以在它返回的内存上加额外的 per-request 数据,这样能避免后面队列请求时单独分配内存(会失败)。Bulk 端点可以用任意大小的缓冲区,也可以用于中断传输;只支持中断的端点功能会弱很多。</p>
 <p>参考文档在 <code>http://tali.admingilde.org/linux-docbook/gadget/</code>,每个结构体的每个字段都有官方说明。查字段含义时先去那儿,比翻代码快。</p>
 <h3 id="udc-驱动要做什么" tabindex="-1">UDC 驱动要做什么 <a class="header-anchor" href="#udc-驱动要做什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1329,7 +1329,7 @@ module_init(init);
 <p><code>.driver</code> 这个内嵌的 <code>device_driver</code> 是给驱动模型用的,<code>name</code> 会出现在 <code>/sys/bus/platform/drivers/</code> 下面。<code>.owner = THIS_MODULE</code> 是引用计数,防止模块在使用中被卸载。</p>
 <p><code>.speed</code> 那个 <code>#ifdef</code> 是老代码的写法。现在用 <code>USB_SPEED_HIGH</code> 加上 <code>is_dualspeed</code> 判断更常见。</p>
 <h3 id="六个回调的分工" tabindex="-1">六个回调的分工 <a class="header-anchor" href="#六个回调的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>事实上我们的工作就是构建这个 <code>usb_gadget_driver</code> 结构。</p>
+<p>我们的工作就是构建这个 <code>usb_gadget_driver</code> 结构。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>回调</th>
@@ -1403,7 +1403,7 @@ eth_unbind(<span class="hljs-keyword">struct</span> usb_gadget *gadget)
 </code></pre></div></code></pre>
 <p>这个规律解释了第七章那个现象:为什么 <code>g_ether</code> 加载后系统里凭空多出一个 <code>usb0</code> 网卡。因为它的 <code>bind</code> 里调了 <code>register_netdev</code>。同样的道理,<code>g_serial</code> 的 <code>bind</code> 里注册 tty 设备,板子上就多出 <code>/dev/ttyGS0</code>。</p>
 <p><code>g_file_storage</code> 是个例外:它默认不注册任何内核设备,因为它的服务对象是 USB 主机,不是本地内核。加 <code>luns=</code> 或者用 configfs 才能让它在本地也可访问。</p>
-<p>这个规律也提醒我们一件事:注册和注销必须在对称的位置。<code>bind</code> 里 <code>register_netdev</code>,<code>unbind</code> 里就得 <code>unregister_netdev</code>,否则模块卸载后网卡还在,再加载就冲突。这也让我们对在设备端实现一个字符、块、网络驱动的结构有了一些了解——它就是普通的内核设备驱动,只不过注册时机由 USB 的 <code>bind</code>/<code>unbind</code> 触发。</p>
+<p>这个规律也提醒我们一件事:注册和注销必须在对称的位置。<code>bind</code> 里 <code>register_netdev</code>,<code>unbind</code> 里就得 <code>unregister_netdev</code>,否则模块卸载后网卡还在,再加载就冲突。在设备端实现一个字符、块、网络驱动也是同一个路子:它就是普通的内核设备驱动,只不过注册时机由 USB 的 <code>bind</code>/<code>unbind</code> 触发。</p>
 <h3 id="描述符的组装" tabindex="-1">描述符的组装 <a class="header-anchor" href="#描述符的组装"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>zero.c</code> 里描述符是分开定义的,最后用一张表串起来。设备描述符、端点描述符、配置描述符、接口描述符四段:</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">usb_device_descriptor</span> <span class="hljs-title">device_desc</span> =</span> {     <span class="hljs-comment">/* 设备描述符 */</span>
@@ -1519,7 +1519,7 @@ eth_unbind(<span class="hljs-keyword">struct</span> usb_gadget *gadget)
 }
 </code></pre></div></code></pre>
 <p>结构固定:三个 <code>le16_to_cpu</code> 取字段,一个 <code>switch</code> 分发,最后统一 <code>usb_ep_queue</code>。</p>
-<p><code>le16_to_cpu</code> 不能省。USB 是小端,ARM 会是大端。漏了转换在 x86 上跑得好好的,换块板子就疯。</p>
+<p><code>le16_to_cpu</code> 不能省。USB 是小端,ARM 也可以是大端。漏了转换在 x86 上跑得好好的,换块板子就疯。</p>
 <p><code>req-&gt;zero = value &lt; w_length</code> 处理短包:设备返回的数据比主机要的少时,补零长度包告诉主机动静。</p>
 <p><code>value</code> 初值 <code>-EOPNOTSUPP</code>。走完 switch 还是负数,就是不认识的请求,直接返回让控制器回 STALL。</p>
 <p><code>GET_DESCRIPTOR</code> 分支再套一层,按描述符类型分:</p>
@@ -1587,7 +1587,7 @@ eth_unbind(<span class="hljs-keyword">struct</span> usb_gadget *gadget)
     <span class="hljs-keyword">return</span> result;
 }
 </code></pre></div></code></pre>
-<p><code>usb_ep_enable()</code> 是端点从「分配了」变成「能用」的一步。分配在 <code>bind</code> 里做,激活在 <code>SET_CONFIGURATION</code> 里做。两个时机不能混——<code>bind</code> 时主机还没配置你,激活端点没有意义,有些控制器会直接报错。</p>
+<p><code>usb_ep_enable()</code> 是端点从「分配了」变成「能用」的一步。分配在 <code>bind</code> 里做,激活在 <code>SET_CONFIGURATION</code> 里做。两个时机不能混:<code>bind</code> 时主机还没配置你,激活端点没有意义,有些控制器会直接报错。</p>
 <p><code>printk(&quot;connected\n&quot;)</code> 就是第十一章测试步骤里那个 connected 的来源。</p>
 <h3 id="bind-里的完整流程" tabindex="-1">bind 里的完整流程 <a class="header-anchor" href="#bind-里的完整流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>zero_bind</code> 是资源准备的地方,步骤多但逻辑清楚:</p>
@@ -1684,7 +1684,7 @@ enomem:
 <li>只完成单向从 host 端接收数据</li>
 <li>把字符设备驱动结合在里面</li>
 </ul>
-<p>这五条约束把复杂度砍掉一大半。不用管 <code>is_dualspeed</code>,不用管多配置切换,不用管 IN 端点,只专心把&quot;主机发数据 → 设备收到 → 用户态读到&quot;这条链打通。</p>
+<p>这六条约束把复杂度砍掉一大半。不用管 <code>is_dualspeed</code>,不用管多配置切换,不用管 IN 端点,只专心把&quot;主机发数据 → 设备收到 → 用户态读到&quot;这条链打通。</p>
 <p>这需要一个 host 端的驱动,来完成向 device 端发送数据。关于在主机端编写一个简单的 USB 设备驱动程序,有很多资料。写完 gadget 端,主机端那个驱动只是配套工具。</p>
 <h3 id="两个驱动一个链路" tabindex="-1">两个驱动,一个链路 <a class="header-anchor" href="#两个驱动一个链路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>整个项目是两半:</p>
@@ -1820,7 +1820,7 @@ abcd
     <span class="hljs-type">wait_queue_head_t</span> bulkrq;
 };
 </code></pre></div></code></pre>
-<p>七个字段,各有各的用处。</p>
+<p>八个字段,各有各的用处。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
@@ -1983,11 +1983,11 @@ abcd
     wake_up_interruptible(&amp;dev-&gt;bulkrq);      <span class="hljs-comment">/* 唤醒读函数 */</span>
 }
 </code></pre></div></code></pre>
-<p>这段是全书最值得逐行读的回调。</p>
+<p>这段是全文最值得逐行读的回调。</p>
 <p><code>dev = ep-&gt;driver_data</code> 就是 <code>bind</code> 里那句 <code>ep-&gt;driver_data = dev</code> 的回报。<code>complete</code> 只有 <code>ep</code> 参数,不这么传就拿不到设备结构。</p>
 <p><code>case 0</code> 里用 <code>req-&gt;actual</code> 而不是 <code>req-&gt;length</code>。这是关键:<code>length</code> 是你请求的(128),<code>actual</code> 是实际收到的。主机发 5 字节,<code>actual</code> 就是 5。用 <code>length</code> 会拷进 123 字节垃圾。</p>
 <p>回调的顺序也值得对照着看。</p>
-<p><code>-ECONNABORTED</code> / <code>-ECONNRESET</code> / <code>-ESHUTDOWN</code> 三个是端点被复位、请求被取消、主机断开。这三种情况数据都没了,只打印。<code>-EOVERFLOW</code> 是缓冲区溢出,说明你给的 buffer 太小,要加大 <code>USB_BUFSIZ</code>。<code>-EREMOTEIO</code> 是短读,USB 里短包是正常现象,不算错误,直接 break。</p>
+<p><code>-ECONNABORTED</code> / <code>-ECONNRESET</code> / <code>-ESHUTDOWN</code> 三个是端点被复位、请求被取消、主机断开。这三种情况数据都没了,只打印。<code>-EOVERFLOW</code> 是缓冲区溢出,说明你给的 buffer 太小,要加大 <code>alloc_ep_req</code> 的长度。<code>-EREMOTEIO</code> 是短读,USB 里短包是正常现象,不算错误,直接 break。</p>
 <p><code>fall through</code> 的写法有讲究:<code>-EOVERFLOW</code> 落到 <code>default</code> 是为了统一打印,<code>default</code> 又落到 <code>-EREMOTEIO</code> 是为了统一 <code>break</code>。这个写法能省重复代码,但要注意 <code>-EREMOTEIO</code> 分支里没有 <code>printk</code>,所以短读不会刷屏。</p>
 <p>最后两句是无条件执行的:释放请求、唤醒等待的 <code>read</code>。<strong>放在 switch 外面很重要</strong>,出错路径也要唤醒,否则 <code>cat</code> 就永远睡死了。</p>
 <h3 id="递交请求" tabindex="-1">递交请求 <a class="header-anchor" href="#递交请求"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2015,7 +2015,7 @@ abcd
 }
 </code></pre></div></code></pre>
 <p><code>memset(req-&gt;buf, 0, req-&gt;length)</code> 清缓冲区。不清的话,主机发 5 字节而 <code>actual</code> 算错时会带出上一次的残留数据。<code>usb_ep_queue</code> 失败要立刻 <code>free_ep_req</code>,不释放就是内存泄漏,而且端点队列里留下一个半成品。</p>
-<p>注意 <code>status</code> 非零时 <code>req</code> 被设成 NULL 返回,但调用方 <code>usb_zero_read</code> 没有检查返回值。它照样往下走去睡等待队列——如果队列失败,永远等不到唤醒。这是个真 bug,只是测试场景里 <code>queue</code> 很少失败,没暴露出来。</p>
+<p>注意 <code>status</code> 非零时 <code>req</code> 被设成 NULL 返回,但调用方 <code>usb_zero_read</code> 没有检查返回值。它照样往下走去睡等待队列:如果队列失败,永远等不到唤醒。这是个真 bug,只是测试场景里 <code>queue</code> 很少失败,没暴露出来。</p>
 <h3 id="端点-0-的完成处理" tabindex="-1">端点 0 的完成处理 <a class="header-anchor" href="#端点-0-的完成处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">zero_setup_complete</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> usb_ep *ep, <span class="hljs-keyword">struct</span> usb_request *req)</span>
 {
@@ -2237,7 +2237,7 @@ SET_CONFIGURATION(2)       ────►  zero_setup: zero_set_config()
 <p>这张表能解释很多问题。比如为什么 <code>cat</code> 卡住不动:它在等最下面那层来数据。为什么 <code>connected</code> 在 <code>insmod</code> 之后才出现:因为最下面那层要等主机发配置命令。</p>
 <h3 id="三处设计取舍" tabindex="-1">三处设计取舍 <a class="header-anchor" href="#三处设计取舍"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>代码里有几个地方可以有不同写法,原作者选了其中一种。理解取舍比记住写法有用。</p>
-<p><strong>取舍一:控制请求只分配一个。</strong> <code>dev-&gt;req</code> 在整个驱动里只有一个,所有 SETUP 复用。这是因为控制传输天然串行——主机不会同时发两个 SETUP。省内存,也不用管并发。代价是不能在不同 SETUP 之间保留控制请求的 buffer。</p>
+<p><strong>取舍一:控制请求只分配一个。</strong> <code>dev-&gt;req</code> 在整个驱动里只有一个,所有 SETUP 复用。这是因为控制传输天然串行:主机不会同时发两个 SETUP。省内存,也不用管并发。代价是不能在不同 SETUP 之间保留控制请求的 buffer。</p>
 <p><strong>取舍二:接收缓冲区固定 128 字节。</strong> <code>data[128]</code> 和 <code>alloc_ep_req(ep, 128)</code> 硬编码。主机一次发超过 128 字节,Bulk 传输会被切成多个包,<code>actual</code> 只报第一个包的长度,后面的丢掉。要支持大块传输得把 buffer 加大,或者做环形缓冲。</p>
 <p><strong>取舍三:只用 OUT 端点。</strong> 单向接收,所以 <code>fs_loopback_function[]</code> 里只有一个端点描述符。真实的 U 盘 gadget 需要两个 Bulk 端点(一 IN 一 OUT),因为主机既要读也要写。</p>
 <h3 id="和-file_storage.c-的对照" tabindex="-1">和 file_storage.c 的对照 <a class="header-anchor" href="#和-file_storage.c-的对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2408,7 +2408,7 @@ SET_CONFIGURATION(2)       ────►  zero_setup: zero_set_config()
 <td>加 <code>udelay</code>,第八章就是这个</td>
 </tr>
 </tbody>
-</table></div><p>最后一条值得单独记。判据很简单:<strong>加了打印就正常,说明是时序</strong>。这时候不要再去查协议,直接怀疑两件事——硬件 FIFO 还没发完就排了新请求,或者主机侧等 CSW 等得太急。</p>
+</table></div><p>最后一条值得单独记。判据很简单:<strong>加了打印就正常,说明是时序</strong>。这时候不要再去查协议,直接怀疑两件事:硬件 FIFO 还没发完就排了新请求,或者主机侧等 CSW 等得太急。</p>
 <h3 id="三层架构的对应关系" tabindex="-1">三层架构的对应关系 <a class="header-anchor" href="#三层架构的对应关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>搞混层次是最常见的认知错误。一张表定位:</p>
 <div class="table-wrap"><table><thead>

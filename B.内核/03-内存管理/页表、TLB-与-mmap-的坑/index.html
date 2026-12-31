@@ -324,7 +324,7 @@
 	asid = find_next_zero_bit(asid_map, NUM_USER_ASIDS, <span class="hljs-number">1</span>);
 </code></pre></div></code></pre>
 <p><code>flush_context()</code> 会重建 ASID bitmap，把每个 CPU 上还活着的 ASID 标成 reserved，然后对本 CPU 上已经过完一代的情况做保留处理，最后一句是 <code>cpumask_setall(&amp;tlb_flush_pending)</code>。真正刷 TLB 不在 rollover 现场做，而是等到各 CPU 下一次 <code>check_and_switch_context()</code> 时看到 <code>tlb_flush_pending</code> 里有自己，才调 <code>local_flush_tlb_all()</code>。</p>
-<p>这里有个容易忽略的细节：KPTI（<code>CONFIG_UNMAP_KERNEL_AT_EL0</code>）下，每个 mm 占两个 ASID，一偶一奇，偶数给内核侧、奇数给用户侧，低一位区分。可用 ASID 数量直接腰斩。另一个细节是 pinned ASID，给 SVA/CNP 这类要把 ASID 交到用户态的场景用，上限是 <code>num_available_asids - num_possible_cpus() - 2</code>，留出的余量保证 rollover 之后一定还分得到。</p>
+<p>这里有个容易忽略的细节：KPTI（<code>CONFIG_UNMAP_KERNEL_AT_EL0</code>）下，每个 mm 占两个 ASID，一偶一奇，偶数给内核侧、奇数给用户侧，低一位区分。可用 ASID 数量直接腰斩。另一个细节是 pinned ASID，给 SVA/CNP 这类要把 ASID 交到用户态的场景用，上限是 <code>num_available_asids - num_possible_cpus() - 2</code>，留出的余量保证 rollover 之后一定还分得到。注意 pinned ASID 是后来主线才加入的能力（6.x 的 <code>context.c</code> 里才有 <code>pinned_asid_map</code>），5.10 基线上没有这一段。</p>
 <p>进程切换这条线就到这里，切换路径上的寄存器操作与实测开销去 <a href="/B.%E5%86%85%E6%A0%B8/02-%E8%BF%9B%E7%A8%8B%E4%B8%8E%E8%B0%83%E5%BA%A6/%E8%BF%9B%E7%A8%8B%E5%88%87%E6%8D%A2%EF%BC%9A%E4%B8%8A%E4%B8%8B%E6%96%87%E3%80%81TLB-%E4%B8%8E%E5%88%87%E6%8D%A2%E5%BC%80%E9%94%80/" class="wikilink">进程切换：上下文、TLB 与切换开销</a>。下面转入本文的正题：不切进程的情况下，页表被改了。</p>
 <h2 id="五tlb-的一致性从哪来" tabindex="-1">五、TLB 的一致性从哪来 <a class="header-anchor" href="#五tlb-的一致性从哪来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>TLB 是 cache，cache 就有多份拷贝，就有 coherence 问题。硬件维护 I-cache/D-cache 的一致性，但不维护 TLB 的。软件改了页表，硬件不知道，TLB 里那条旧翻译会一直躺着。所以一次正确的页表修改是三段式，缺一段都不算完：</p>

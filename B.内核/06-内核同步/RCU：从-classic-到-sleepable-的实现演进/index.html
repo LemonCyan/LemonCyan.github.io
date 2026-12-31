@@ -778,7 +778,7 @@ smp_rmb();                      <span class="hljs-comment">/* 见 rcu_start_batc
 <p><code>cpu_quiet()</code> 清掉 CPU1 那位，位图空了，<code>completed</code> 从 4 跳到 5，再 <code>rcu_start_batch(rcp, rsp, 0)</code>——因为 <code>next_pending == 0</code>，没有新批次可启动，直接返回。GP 过了，但两边的 <code>curlist</code> 都还没搬，搬迁要等各自的 tick。</p>
 <h3 id="第三步cpu0-来新请求然后-tick" tabindex="-1">第三步：CPU0 来新请求，然后 tick <a class="header-anchor" href="#第三步cpu0-来新请求然后-tick"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>新 head 挂进 CPU0 的 <code>nxtlist</code>，没批次号，不参与 GP 检测。这次 tick <code>__rcu_pending()</code> 第 1 条成立（<code>completed = 5</code>、<code>batch = 5</code>，<code>rcu_batch_before(5, 5)</code> 为假，取反为真），开头那段先把 <code>curlist</code> 搬到 <code>donelist</code>，<code>curlist</code> 空出来，接着 <code>nxtlist</code> 提成 <code>curlist</code>，分配 <code>rdp-&gt;batch = rcp-&gt;cur + 1 = 6</code>。</p>
-<p>因为 <code>next_pending</code> 还是 0，进 <code>rcu_start_batch(rcp, rsp, 1)</code>：先置 <code>next_pending = 1</code>，然后 <code>completed == cur</code>（5 == 5）成立，位图重置、<code>next_pending</code> 清 0、<code>cur++</code>。批次 5 刚完成，批次 6 又新鲜出炉，就地扶正。这次 tick 的最后，<code>donelist</code> 非空，<code>rcu_do_batch()</code> 跑掉最多 10 个 callback。</p>
+<p>因为 <code>next_pending</code> 还是 0，进 <code>rcu_start_batch(rcp, rsp, 1)</code>：先置 <code>next_pending = 1</code>，然后 <code>completed == cur</code>（5 == 5）成立，位图重置、<code>next_pending</code> 清 0、<code>cur++</code>。批次 5 刚完成，批次 6 又新鲜出炉，就地扶正。这次 tick 结束时，<code>donelist</code> 非空，<code>rcu_do_batch()</code> 跑掉最多 10 个 callback。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    cur 6   completed 5   next_pending 0
     CPU0: quiescbatch 6  passed_quiesc 0  qs_pending 1  batch 6  curlist (**)  donelist (==)
     CPU1: quiescbatch 5  passed_quiesc 1  qs_pending 0  batch 5  curlist (===)
@@ -1126,7 +1126,7 @@ kfree(p);
 <p>即使位图没了，2.6.11 定下的几个概念一直用到现在。</p>
 <p><strong>三态批次</strong>：<code>cur</code> / <code>completed</code> / <code>next_pending</code> 对应现代的 <code>gp_seq</code> 和一批状态位，语义没变——分配批次、启动 GP、广播完成是三件不同的事。</p>
 <p><strong>per-CPU 判断优先</strong>：先读本地变量决定要不要干活，只在必须改全局时才进临界区。这条是 2.6.11 相对 2.5.43 最大的改进，现在的 RCU 仍照这个原则写。</p>
-<p><strong>callback 分批执行加水位数控制</strong>：2.6.23 的 <code>blimit</code> / <code>qhimark</code> / <code>qlowmark</code> 演化成现代的 <code>qhimark</code> / <code>qlomark</code> 加 per-CPU callback 链表。</p>
+<p><strong>callback 分批执行加水位数控制</strong>：2.6.23 的 <code>blimit</code> / <code>qhimark</code> / <code>qlowmark</code> 演化成现代的 <code>qhimark</code> / <code>qlowmark</code> 加 per-CPU callback 链表。</p>
 <p><strong><code>rcu_barrier()</code></strong>：2.6.23 加的那个接口至今还在，语义没动过。</p>
 <h2 id="十七易错点速查" tabindex="-1">十七、易错点速查 <a class="header-anchor" href="#十七易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>

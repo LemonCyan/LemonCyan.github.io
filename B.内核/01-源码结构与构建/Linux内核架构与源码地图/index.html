@@ -435,7 +435,7 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 <td style="text-align:left"><code>ipc/</code>（<code>util.c</code>、<code>msg.c</code>、<code>shm.c</code>、<code>sem.c</code>）</td>
 </tr>
 </tbody>
-</table></div><p>这张表里 VFS 一行的落点是勘误过的：常见的中文资料（含本篇的素材原文）把它写成 <code>fs/vfs.c</code> 与 <code>fs/inode.c</code>，而<strong>内核树里从来没有 <code>fs/vfs.c</code> 这个文件</strong>，VFS 是散在 <code>fs/</code> 顶层的十来个文件里的一组抽象。详见文末的勘误表。</p>
+</table></div><p>这张表里 VFS 一行的落点是勘误过的：常见的中文资料（含本篇的素材原文）把它写成 <code>fs/vfs.c</code> 与 <code>fs/inode.c</code>，而<strong>内核树里从来没有 <code>fs/vfs.c</code> 这个文件</strong>，VFS 是散在 <code>fs/</code> 顶层的十来个文件里的一组抽象。本篇不单列勘误表，这类旧说法在正文里直接改掉。</p>
 <p>素材里另一组结论带版本号，必须一起记：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -638,8 +638,8 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 </tbody>
 </table></div><p>两条走法的差异很说明问题：<strong>VFS 只负责前两步</strong>——把 fd 变成 <code>file</code>、把操作分派到 <code>f_op</code>。之后的活全部由文件系统或协议栈自己干，VFS 不再参与。这就是「接口层」的含义。</p>
 <p>素材原文用 socket 举例是对的，但它把「MM 把网卡 DMA 数据拷到用户态」放在唤醒之后一步完成，实际是七步里的最后一步，中间还夹着 NAPI 与协议栈。本书按真实路径拆开了。</p>
-<h3 id="2.5-三张操作函数表是子系统解耦的通用手法" tabindex="-1">2.5 三张操作函数表，是子系统解耦的通用手法 <a class="header-anchor" href="#2.5-三张操作函数表是子系统解耦的通用手法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>整个内核反复用同一招解耦：<strong>定一个结构体装函数指针，让上层只认结构体不认实现</strong>。认出这三张表，很多代码一眼就通了：</p>
+<h3 id="2.5-四张操作函数表是子系统解耦的通用手法" tabindex="-1">2.5 四张操作函数表，是子系统解耦的通用手法 <a class="header-anchor" href="#2.5-四张操作函数表是子系统解耦的通用手法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>整个内核反复用同一招解耦：<strong>定一个结构体装函数指针，让上层只认结构体不认实现</strong>。认出这四张表，很多代码一眼就通了：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">函数表</th>
@@ -714,7 +714,7 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 <tr>
 <td style="text-align:left"><code>nsproxy</code></td>
 <td style="text-align:left"><code>struct nsproxy *</code></td>
-<td style="text-align:left">PID/NET/MNT/IPC/UTS 五类命名空间，容器隔离的开关</td>
+<td style="text-align:left">PID/NET/MNT/IPC/UTS 五类命名空间（6.x 的 <code>nsproxy</code> 里还有 cgroup、time），容器隔离的开关</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>cred</code></td>
@@ -724,7 +724,7 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 <tr>
 <td style="text-align:left"><code>signal</code></td>
 <td style="text-align:left"><code>struct signal_struct *</code></td>
-<td style="text-align:left">信号处理函数、阻塞掩码、待处理队列</td>
+<td style="text-align:left">线程组共享的信号状态（共享待处理队列 <code>shared_pending</code>、rlimit、统计等）；处理函数表在 <code>sighand-&gt;action</code>，阻塞掩码在 <code>blocked</code>、私有待处理队列在 <code>pending</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><code>sched_class</code></td>
@@ -780,7 +780,7 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 <p>两个读源码时的提醒，都是版本差异：</p>
 <ul>
 <li><code>state</code> 这个字段名在 5.14 之后没有了，代码里写的是 <code>__state</code>，通过 <code>task_state(p)</code>、<code>set_current_state()</code> 之类访问。老文章里 <code>p-&gt;state</code> 的写法现在编不过。</li>
-<li><code>thread_info</code> 是否内嵌在 <code>task_struct</code> 里取决于 <code>CONFIG_THREAD_INFO_IN_TASK</code>：x86_64 打开它，<code>thread_info</code> 就在 <code>task_struct</code> 内；arm64 把 <code>thread_info</code> 放在内核栈顶端。看到 <code>task_thread_info(p)</code> 别假设它一定是内嵌成员。</li>
+<li><code>thread_info</code> 的位置由 <code>CONFIG_THREAD_INFO_IN_TASK</code> 决定：x86_64 和 arm64 都选了这个选项（6.16 的 <code>arch/arm64/Kconfig</code> 里就是 <code>select THREAD_INFO_IN_TASK</code>），<code>thread_info</code> 就在 <code>task_struct</code> 里；只有没选的架构才留在内核栈里。看到 <code>task_thread_info(p)</code> 别假设它一定在栈上，以配置为准。</li>
 </ul>
 <h3 id="3.2-mm_struct一个进程能看见的世界" tabindex="-1">3.2 mm_struct：一个进程能看见的世界 <a class="header-anchor" href="#3.2-mm_struct一个进程能看见的世界"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>mm_struct</code> 描述整个用户地址空间。同一个进程的多个线程共享一个 <code>mm_struct</code>，这正是「线程」与「进程」在内核里的唯一实质区别：</p>
@@ -1090,8 +1090,8 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 </tr>
 <tr>
 <td style="text-align:left">加一个系统调用</td>
-<td style="text-align:left"><code>kernel/</code> + <code>arch/*/entry/syscalls/</code></td>
-<td style="text-align:left">服务函数 + 号表 <code>*.tbl</code></td>
+<td style="text-align:left"><code>kernel/</code> + <code>arch/x86/entry/syscalls/</code></td>
+<td style="text-align:left">服务函数 + 号表 <code>*.tbl</code>（arm64 的号表在 <code>include/uapi/asm-generic/unistd.h</code>）</td>
 </tr>
 <tr>
 <td style="text-align:left">改内存分配器</td>
@@ -1157,13 +1157,13 @@ PWD  := <span class="hljs-variable">$(<span class="hljs-built_in">shell</span> p
 </tr>
 <tr>
 <td style="text-align:left">系统调用号表</td>
-<td style="text-align:left"><code>arch/x86/entry/syscalls/syscall_64.tbl</code>（还有 <code>_32.tbl</code>、<code>x32.tbl</code>）</td>
+<td style="text-align:left"><code>arch/x86/entry/syscalls/syscall_64.tbl</code>（32 位是 <code>syscall_32.tbl</code>；x32 的号也写在 <code>syscall_64.tbl</code> 里、abi 标 <code>x32</code>，没有单独的 <code>x32.tbl</code>）</td>
 <td style="text-align:left"><code>include/uapi/asm-generic/unistd.h</code>（通用表）</td>
 </tr>
 <tr>
 <td style="text-align:left">硬件描述</td>
 <td style="text-align:left">ACPI 为主，可叠加 DT</td>
-<td style="text-align:left"><strong>只有</strong> DT，没有 ACPI 的板级路径</td>
+<td style="text-align:left">以 DT 为主（嵌入式/手机），服务器/SBSA 平台也支持 ACPI（<code>arch/arm64/kernel/acpi.c</code>）</td>
 </tr>
 <tr>
 <td style="text-align:left">中断控制器</td>
@@ -1397,13 +1397,13 @@ protected_mode_jump(boot_params.hdr.code32_start, (u32)&amp;boot_params + (ds() 
 </tr>
 <tr>
 <td style="text-align:center">11</td>
-<td style="text-align:left"><code>arch_call_rest_init()</code></td>
+<td style="text-align:left"><code>rest_init()</code>（5.x 经 <code>arch_call_rest_init()</code>）</td>
 <td style="text-align:left">创建 <code>kernel_init</code>（PID 1）与 <code>kthreadd</code>（PID 2）</td>
 <td style="text-align:left">用户空间</td>
 </tr>
 </tbody>
 </table></div><p><strong><code>console_init()</code> 是全篇最值得记的一个位置</strong>：它之前的所有 <code>printk</code> 都只是写进环形缓冲区，不输出到屏幕。所以「内核启动前几秒没有任何输出」不是卡住了，是控制台还没注册。调试早期启动要靠 <code>earlyprintk</code>（直接往 UART 写），而不是 <code>printk</code>。</p>
-<p><code>arch_call_rest_init()</code> 之后控制权就交给了 <code>kernel_init</code>：它先 <code>do_basic_setup()</code> 跑完所有 <code>__initcall</code>，再 <code>prepare_namespace()</code> 挂根文件系统，最后 execve 到 <code>/sbin/init</code> 变成 1 号进程。从这一刻起，内核退居幕后，只在系统调用和中断里露面。</p>
+<p><code>rest_init()</code> 之后控制权就交给了 <code>kernel_init</code>（5.x 里这一步的入口是 weak 函数 <code>arch_call_rest_init()</code>，6.16 起 <code>start_kernel()</code> 直接调 <code>rest_init()</code>）：它先 <code>do_basic_setup()</code> 跑完所有 <code>__initcall</code>，再 <code>prepare_namespace()</code> 挂根文件系统，最后 execve 到 <code>/sbin/init</code> 变成 1 号进程。从这一刻起，内核退居幕后，只在系统调用和中断里露面。</p>
 <h3 id="5.6-arm64-只要记四行差异" tabindex="-1">5.6 ARM64 只要记四行差异 <a class="header-anchor" href="#5.6-arm64-只要记四行差异"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1434,7 +1434,7 @@ protected_mode_jump(boot_params.hdr.code32_start, (u32)&amp;boot_params + (ds() 
 <td style="text-align:left"><code>__primary_switch</code> → <code>start_kernel</code></td>
 </tr>
 </tbody>
-</table></div><p>arm64 没有实模式，也没有「解压」这一步的架构意义——内核直接从 <code>primary_entry</code> 开始，前提是 MMU 已经配好且 bootloader 保证 CPU 处于 <code>EL2</code> 或 <code>EL1</code>。页表的建立细节（<code>create_idmap</code>、<code>__create_page_tables</code>）见 <a href="/A.%E7%A1%AC%E4%BB%B6%E4%B8%8E%E5%9B%BA%E4%BB%B6/03-ARM%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%82%E5%B8%B8/ARM64-%E5%86%85%E6%A0%B8%E5%90%AF%E5%8A%A8%E4%B8%8E%E9%A1%B5%E8%A1%A8%E5%BB%BA%E7%AB%8B/" class="wikilink">ARM64 内核启动与页表建立</a>，地址翻译规则与宏定义见 <a href="/A.%E7%A1%AC%E4%BB%B6%E4%B8%8E%E5%9B%BA%E4%BB%B6/03-ARM%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%82%E5%B8%B8/ARM64-%E5%9C%B0%E5%9D%80%E7%BF%BB%E8%AF%91%E4%B8%8E%E9%A1%B5%E8%A1%A8%E5%AE%8F%E5%AE%9A%E4%B9%89/" class="wikilink">ARM64 地址翻译与页表宏定义</a>。</p>
+</table></div><p>arm64 没有实模式，也没有「解压」这一步的架构意义——内核直接从 <code>primary_entry</code> 开始，前提是 bootloader 保证 CPU 处于 <code>EL2</code> 或 <code>EL1</code>，且 MMU 处于关闭状态（arm64 的 <code>booting.rst</code> 明确要求 <code>The MMU must be off</code>；页表是内核自己在 <code>__primary_switch</code> 之前建好再打开的）。页表的建立细节（<code>create_idmap</code>、<code>__create_page_tables</code>）见 <a href="/A.%E7%A1%AC%E4%BB%B6%E4%B8%8E%E5%9B%BA%E4%BB%B6/03-ARM%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%82%E5%B8%B8/ARM64-%E5%86%85%E6%A0%B8%E5%90%AF%E5%8A%A8%E4%B8%8E%E9%A1%B5%E8%A1%A8%E5%BB%BA%E7%AB%8B/" class="wikilink">ARM64 内核启动与页表建立</a>，地址翻译规则与宏定义见 <a href="/A.%E7%A1%AC%E4%BB%B6%E4%B8%8E%E5%9B%BA%E4%BB%B6/03-ARM%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%BC%82%E5%B8%B8/ARM64-%E5%9C%B0%E5%9D%80%E7%BF%BB%E8%AF%91%E4%B8%8E%E9%A1%B5%E8%A1%A8%E5%AE%8F%E5%AE%9A%E4%B9%89/" class="wikilink">ARM64 地址翻译与页表宏定义</a>。</p>
 <h2 id="六系统调用入口" tabindex="-1">六、系统调用入口 <a class="header-anchor" href="#六系统调用入口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="6.1-三种陷入方式一条分水岭" tabindex="-1">6.1 三种陷入方式，一条分水岭 <a class="header-anchor" href="#6.1-三种陷入方式一条分水岭"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>用户态不能直接干活，只能「请求」。请求的方式随架构和年代变化：</p>
@@ -1495,7 +1495,7 @@ arch/x86/include/generated/asm/syscalls_64.h → __SYSCALL(nr, sym) 展开成表
         ▼
 arch/x86/entry/syscall_64.c   const sys_call_ptr_t sys_call_table[] = { ... }
 </code></pre></div></code></pre>
-<p>号表文件里的一行长这样，<code>common</code> 表示多个 ABI（64 位、x32、ia32）共用同一个实现：</p>
+<p>号表文件里的一行长这样，<code>common</code> 表示 64 位与 x32 两个 ABI 共用这一行（这个文件里的 abi 只有 <code>common</code>、<code>64</code>、<code>x32</code>，32 位 ia32 走另一张 <code>syscall_32.tbl</code>）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>0	common	read			sys_read
 1	common	write			sys_write
 59	common	execve			sys_execve
@@ -1532,14 +1532,14 @@ arch/x86/entry/syscall_64.c   const sys_call_ptr_t sys_call_table[] = { ... }
 </tr>
 <tr>
 <td style="text-align:left">4</td>
-<td style="text-align:left">汇编入口</td>
-<td style="text-align:left">校验 <code>rax</code>：≥ <code>NR_syscalls</code> 则走 <code>syscall_return_slowpath</code> 返回 <code>-ENOSYS</code></td>
-<td style="text-align:left"><code>__NR_syscall_max</code></td>
+<td style="text-align:left">汇编入口/分派</td>
+<td style="text-align:left"><code>entry_SYSCALL_64</code> 调 <code>do_syscall_64(regs, nr)</code>，先 <code>syscall_enter_from_user_mode()</code>；6.16 的 <code>do_syscall_x64()</code> 用 <code>nr &lt; NR_syscalls</code> 判合法，越界走 <code>ni_syscall</code> 返回 <code>-ENOSYS</code></td>
+<td style="text-align:left"><code>nr</code></td>
 </tr>
 <tr>
 <td style="text-align:left">5</td>
 <td style="text-align:left">分派</td>
-<td style="text-align:left"><code>call sys_call_table(,%rax,8)</code>，跳到 <code>__x64_sys_write</code></td>
+<td style="text-align:left">5.10 在 <code>do_syscall_64()</code> 里查 <code>sys_call_table[nr]</code> 调 <code>__x64_sys_write</code>；6.16 的 x86 改成 <code>x64_sys_call()</code> 的 switch 分派（<code>sys_call_table[]</code> 只留给 ftrace 取地址）</td>
 <td style="text-align:left">表项 8 字节</td>
 </tr>
 <tr>
@@ -1561,7 +1561,7 @@ arch/x86/entry/syscall_64.c   const sys_call_ptr_t sys_call_table[] = { ... }
 <td style="text-align:left"><code>rax</code> = 返回值</td>
 </tr>
 </tbody>
-</table></div><p>第 5 步的 <code>8</code> 是 64 位表项宽度，不是 4。老资料里 <code>sys_call_table(,%eax,4)</code> 的写法来自 32 位内核，搬到 x86_64 上会算错一半的表项——这是本篇勘误表里的一条。</p>
+</table></div><p>第 5 步的 <code>8</code> 是 64 位表项宽度，不是 4。老资料里 <code>sys_call_table(,%eax,4)</code> 的写法来自 32 位内核，搬到 x86_64 上会算错一半的表项。</p>
 <h3 id="6.4-寄存器约定速查" tabindex="-1">6.4 寄存器约定速查 <a class="header-anchor" href="#6.4-寄存器约定速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>写汇编或读 <code>entry_64.S</code> 时最需要的是这张表：</p>
 <div class="table-wrap"><table><thead>
@@ -1610,7 +1610,7 @@ arch/x86/entry/syscall_64.c   const sys_call_ptr_t sys_call_table[] = { ... }
 <ol>
 <li><strong>地址合法性</strong>：<code>access_ok(VERIFY_READ, buf, count)</code> 保证区间落在用户地址空间内（x86_64 上是低于 <code>TASK_SIZE_MAX</code>）。不做这一步，用户传 <code>0xffffffff81000000</code> 就能让内核替它读内核数据。</li>
 <li><strong>拷贝守卫</strong>：真正的 <code>copy_from_user</code> / <code>copy_to_user</code> 在 <code>access_ok</code> 之上还会走 <code>stac/clac</code>（配合 <code>SMAP</code>）或 <code>uaccess_begin/end</code>（arm64 清 <code>PAN</code>），拷贝完立刻恢复。</li>
-<li><strong>指针来源校验</strong>：<code>__user</code> 标注的指针在 <code>sparse</code> 检查下不能直接解引用，必须走 <code>get_user/put_user</code> 系列。开着 <code>CONFIG_DEBUG_STRICT_USER_COPY_CHECKS</code> 时会报出越界大小。</li>
+<li><strong>指针来源校验</strong>：<code>__user</code> 标注的指针在 <code>sparse</code> 检查下不能直接解引用，必须走 <code>get_user/put_user</code> 系列。开着 <code>CONFIG_HARDENED_USERCOPY</code> 时，<code>copy_*_user</code> 的长度越过源/目标对象（slab、栈、跨页等）会在运行期被拒掉。</li>
 </ol>
 <p>这三道关不是可选的加固，是内核能不被用户态玩坏的前提。读驱动代码时看到有人直接 <code>memcpy(dst, user_ptr, n)</code> 而不经 <code>copy_from_user</code>，那是 bug，不是风格问题。</p>
 <h2 id="七中断下半部" tabindex="-1">七、中断下半部 <a class="header-anchor" href="#七中断下半部"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1910,7 +1910,7 @@ p-&gt;length = n;              <span class="hljs-comment">/* struct_size() 在 i
     <span class="hljs-comment">/* 之后才能访问 d-&gt;其它成员 */</span>
 }
 </code></pre></div></code></pre>
-<p><code>list_entry</code>、<code>rb_entry</code>、<code>hlist_entry</code>、<code>netdev_priv</code>、<code>dev_get_drvdata</code> 全是它的马甲。认出这一层，<code>list_for_each_entry(pos, head, member)</code> 这类宏就突然能读了——它在循环体里做的就是一次 <code>container_of</code>。</p>
+<p><code>list_entry</code>、<code>rb_entry</code>、<code>hlist_entry</code>、<code>netdev_priv</code> 全是它的马甲（<code>dev_get_drvdata</code> 只是读 <code>dev-&gt;driver_data</code>，不是 <code>container_of</code>）。认出这一层，<code>list_for_each_entry(pos, head, member)</code> 这类宏就突然能读了——它在循环体里做的就是一次 <code>container_of</code>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th style="text-align:left">宏</th>
@@ -2076,7 +2076,7 @@ e3 a0 20 01 &lt;e5&gt; 83 20 00 f5 7f f0 4e e3 a0 30 00 e5 c3 20 00
 </tr>
 <tr>
 <td style="text-align:left">时间戳换算</td>
-<td style="text-align:left"><code>clocksource_cyc2ns(cs, cyc)</code></td>
+<td style="text-align:left"><code>clocksource_cyc2ns(cyc, cs-&gt;mult, cs-&gt;shift)</code>（6.16 仍是三参）</td>
 <td style="text-align:left">别自己写 <code>cyc * mult &gt;&gt; shift</code>，多核下要防溢出</td>
 </tr>
 </tbody>
@@ -2168,7 +2168,7 @@ e3 a0 20 01 &lt;e5&gt; 83 20 00 f5 7f f0 4e e3 a0 30 00 e5 c3 20 00
                     
                     <a class="toc-item toc-lv3" href="#2.4-一次-read-的跨子系统穿行" data-toc-target="2.4-一次-read-的跨子系统穿行">2.4 一次 read() 的跨子系统穿行</a>
                     
-                    <a class="toc-item toc-lv3" href="#2.5-三张操作函数表是子系统解耦的通用手法" data-toc-target="2.5-三张操作函数表是子系统解耦的通用手法">2.5 三张操作函数表，是子系统解耦的通用手法</a>
+                    <a class="toc-item toc-lv3" href="#2.5-四张操作函数表是子系统解耦的通用手法" data-toc-target="2.5-四张操作函数表是子系统解耦的通用手法">2.5 四张操作函数表，是子系统解耦的通用手法</a>
                     
                     <a class="toc-item toc-lv2" href="#三三大核心数据结构" data-toc-target="三三大核心数据结构">三、三大核心数据结构</a>
                     

@@ -268,20 +268,33 @@
 <p>所以写 <code>-&gt;runtime_suspend</code> 时，第一优先级是把设备「静下来」：停 DMA、关中断上报、关时钟。真正掉不掉电，看硬件支持。</p>
 <h2 id="三struct-dev_pm_info-与设备电源状态" tabindex="-1">三、struct dev_pm_info 与设备电源状态 <a class="header-anchor" href="#三struct-dev_pm_info-与设备电源状态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct device</code> 里有个 <code>power</code> 成员，类型 <code>struct dev_pm_info</code>，定义在 <code>include/linux/pm.h</code>。设备的所有 PM 状态都堆在这里。这个结构体膨胀得很厉害：2.6.23 时代只有 4 个字段，到 3.10.29 已经是 40 多个。完整的 3.x 字段清单（含位域与条件编译块）：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/pm.h, 3.x 形态 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/pm.h, linux-3.10.29 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">dev_pm_info</span> {</span>
         <span class="hljs-type">pm_message_t</span>            power_state;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            can_wakeup:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            async_suspend:<span class="hljs-number">1</span>;
         <span class="hljs-type">bool</span>                    is_prepared:<span class="hljs-number">1</span>;
         <span class="hljs-type">bool</span>                    is_suspended:<span class="hljs-number">1</span>;
-        <span class="hljs-type">bool</span>                    is_noirq_suspended:<span class="hljs-number">1</span>;
-        <span class="hljs-type">bool</span>                    is_late_suspended:<span class="hljs-number">1</span>;
-        <span class="hljs-type">bool</span>                    no_pm:<span class="hljs-number">1</span>;
+        <span class="hljs-type">bool</span>                    ignore_children:<span class="hljs-number">1</span>;
         <span class="hljs-type">bool</span>                    early_init:<span class="hljs-number">1</span>;
-        <span class="hljs-type">bool</span>                    direct_complete:<span class="hljs-number">1</span>;
+        <span class="hljs-type">spinlock_t</span>              lock;
+<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_PM_SLEEP</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span>        <span class="hljs-title">entry</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">completion</span>       <span class="hljs-title">completion</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">wakeup_source</span>    *<span class="hljs-title">wakeup</span>;</span>
+        <span class="hljs-type">bool</span>                    wakeup_path:<span class="hljs-number">1</span>;
+        <span class="hljs-type">bool</span>                    syscore:<span class="hljs-number">1</span>;
+<span class="hljs-meta">#<span class="hljs-keyword">else</span></span>
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            should_wakeup:<span class="hljs-number">1</span>;
+<span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_PM_RUNTIME</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timer_list</span>       <span class="hljs-title">suspend_timer</span>;</span>
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           timer_expires;
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">work_struct</span>      <span class="hljs-title">work</span>;</span>
+        <span class="hljs-type">wait_queue_head_t</span>       wait_queue;
+        <span class="hljs-type">atomic_t</span>                usage_count;
+        <span class="hljs-type">atomic_t</span>                child_count;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            disable_depth:<span class="hljs-number">3</span>;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            ignore_children:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            idle_notification:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            request_pending:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            deferred_resume:<span class="hljs-number">1</span>;
@@ -292,33 +305,21 @@
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            use_autosuspend:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            timer_autosuspends:<span class="hljs-number">1</span>;
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            memalloc_noio:<span class="hljs-number">1</span>;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            usage_count;      <span class="hljs-comment">/* 引用计数 */</span>
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            child_count;      <span class="hljs-comment">/* active 子设备个数 */</span>
-        <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">rpm_request</span>        <span class="hljs-title">request</span>;</span>
-        <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">rpm_status</span>         <span class="hljs-title">runtime_status</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">rpm_request</span>       <span class="hljs-title">request</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">rpm_status</span>        <span class="hljs-title">runtime_status</span>;</span>
         <span class="hljs-type">int</span>                     runtime_error;
-        <span class="hljs-type">int</span>                     rpm_resume_delay;
-        <span class="hljs-type">int</span>                     rpm_suspend_delay;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           timer_expires;
-        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">timer_list</span>       <span class="hljs-title">timer</span>;</span>
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           total_time;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           suspend_time;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           max_time_suspended_ns;
-        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">work_struct</span>      <span class="hljs-title">work</span>;</span>
-        <span class="hljs-type">wait_queue_head_t</span>       wait_queue;
-        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">wakeup_source</span>    *<span class="hljs-title">wakeup</span>;</span>
-<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_PM_ADVANCED_DEBUG</span>
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            runtime_usage;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            runtime_active_kids;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            runtime_active_time;
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            runtime_status;   <span class="hljs-comment">/* 调试镜像 */</span>
-        ...
+        <span class="hljs-type">int</span>                     autosuspend_delay;
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           last_busy;
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           active_jiffies;
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           suspended_jiffies;
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>           accounting_timestamp;
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
-        ...
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">pm_subsys_data</span>   *<span class="hljs-title">subsys_data</span>;</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">dev_pm_qos</span>       *<span class="hljs-title">qos</span>;</span>
 };
 </code></pre></div></code></pre>
-<p><code>usage_count</code> 与 <code>child_count</code> 在 3.x 里是 <code>atomic_t</code> 还是 <code>unsigned int</code> 加锁保护，不同小版本写法不一（见附录「未验证」），语义不变。<code>CONFIG_PM_ADVANCED_DEBUG</code> 打开后多出的那几个调试计数，就是 sysfs 里 <code>runtime_usage</code>、<code>runtime_active_kids</code> 等文件的来源。</p>
-<p>字段分五组。<strong>系统 suspend</strong>：<code>power_state</code>、<code>can_wakeup</code>、<code>async_suspend</code>、<code>is_prepared</code>/<code>is_suspended</code>/<code>is_noirq_suspended</code>/<code>is_late_suspended</code> 四个阶段标志、<code>direct_complete</code>（能否跳过整个流程直接完成）、<code>no_pm</code>、<code>early_init</code>。<strong>RPM 计数与开关</strong>：<code>usage_count</code>、<code>disable_depth</code>、<code>child_count</code>、<code>ignore_children</code>、<code>runtime_auto</code>（对应 <code>/sys/devices/.../power/control</code>）、<code>runtime_status</code>、<code>runtime_error</code>、<code>idle_notification</code>、<code>request_pending</code>/<code>request</code>、<code>deferred_resume</code>。<strong>能力标志</strong>：<code>no_callbacks</code>、<code>irq_safe</code>、<code>use_autosuspend</code>、<code>timer_autosuspends</code>、<code>memalloc_noio</code>。<strong>autosuspend</strong>：<code>timer</code>、<code>timer_expires</code>、<code>rpm_resume_delay</code>、<code>rpm_suspend_delay</code>。<strong>统计与等待</strong>：<code>total_time</code>、<code>suspend_time</code>、<code>max_time_suspended_ns</code>、<code>wait_queue</code>、<code>work</code>、<code>wakeup</code>。</p>
+<p><code>usage_count</code> 与 <code>child_count</code> 在 3.10.29 里是 <code>atomic_t</code>，<code>runtime_status</code> / <code>request</code> 分别是 <code>enum rpm_status</code> / <code>enum rpm_request</code>；早期和后续版本字段有增删，上面这份以 3.10.29 为准。<code>CONFIG_PM_ADVANCED_DEBUG</code> 打开后，<code>runtime_usage</code>、<code>runtime_active_kids</code> 等 sysfs 文件才有数据来源。</p>
+<p>字段分五组。<strong>系统 suspend</strong>：<code>power_state</code>、<code>can_wakeup</code>、<code>async_suspend</code>、<code>is_prepared</code> / <code>is_suspended</code> 两个阶段标志，<code>CONFIG_PM_SLEEP</code> 下的 <code>entry</code> / <code>completion</code> / <code>wakeup</code> / <code>wakeup_path</code> / <code>syscore</code>。<strong>RPM 计数与开关</strong>：<code>usage_count</code>、<code>child_count</code>、<code>disable_depth</code>、<code>ignore_children</code>、<code>runtime_auto</code>（对应 <code>/sys/devices/.../power/control</code>）、<code>runtime_status</code>、<code>runtime_error</code>、<code>idle_notification</code>、<code>request_pending</code> / <code>request</code>、<code>deferred_resume</code>、<code>lock</code>。<strong>能力标志</strong>：<code>no_callbacks</code>、<code>irq_safe</code>、<code>use_autosuspend</code>、<code>timer_autosuspends</code>、<code>memalloc_noio</code>。<strong>autosuspend</strong>：<code>suspend_timer</code>、<code>timer_expires</code>、<code>autosuspend_delay</code>、<code>last_busy</code>。<strong>统计与等待</strong>：<code>active_jiffies</code>、<code>suspended_jiffies</code>、<code>accounting_timestamp</code>、<code>wait_queue</code>、<code>work</code>、<code>subsys_data</code>、<code>qos</code>。</p>
 <p>有一处必须背下来：新设备注册时 <code>pm_runtime_init</code> 把 <code>runtime_status</code> 初始化为 <code>RPM_SUSPENDED</code>，同时把 <code>disable_depth</code> 置 1。内核不知道硬件此刻真实状态，驱动必须先 <code>pm_runtime_set_active()</code> 或 <code>pm_runtime_set_suspended()</code> 修正，再 <code>pm_runtime_enable()</code>。顺序反了就是 bug，见第十一章。</p>
 <h2 id="四runtime-pm-的核心usage_count-与-child_count" tabindex="-1">四、Runtime PM 的核心：usage_count 与 child_count <a class="header-anchor" href="#四runtime-pm-的核心usage_count-与-child_count"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>三个计数器各管一摊，混了就写不出正确的驱动。</p>
@@ -478,7 +479,7 @@ pm_runtime_enable(dev);
 }
 </code></pre></div></code></pre>
 <p>同步版的风险就是「后果自负」：在持有自旋锁、禁中断、或调用链上层有锁时调，会把 <code>-&gt;runtime_resume</code> 里的 <code>msleep</code> 变成死锁或调度崩溃。<code>runtime.c</code> 之所以要用大半篇幅处理同步，源头就在这里。</p>
-<h2 id="七runtime_status-的五个状态" tabindex="-1">七、runtime_status 的五个状态 <a class="header-anchor" href="#七runtime_status-的五个状态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h2 id="七runtime_status-的四个状态" tabindex="-1">七、runtime_status 的四个状态 <a class="header-anchor" href="#七runtime_status-的四个状态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>enum rpm_status</code> 在 3.x 里是四个值：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">rpm_status</span> {</span>
         RPM_ACTIVE = <span class="hljs-number">0</span>,
@@ -523,162 +524,88 @@ pm_runtime_enable(dev);
 </tbody>
 </table></div><p>最后一行的归属要说清：<code>RPM_REQ_NONE</code>、<code>RPM_REQ_IDLE</code>、<code>RPM_REQ_SUSPEND</code>、<code>RPM_REQ_AUTOSUSPEND</code>、<code>RPM_REQ_RESUME</code> 属于 <code>enum rpm_request</code>，记录在 <code>dev-&gt;power.request</code>，表示「排队里有个什么请求」，不是设备的电源状态。</p>
 <p>两处新手必踩。<strong>第一，<code>runtime_status</code> 和 idle 无关</strong>：<code>-&gt;runtime_idle</code> 只是 suspend 前的一道缓冲，它本身不改变 <code>runtime_status</code>，<code>/sys/.../power/runtime_status</code> 里永远是那四个状态之一，不会出现 <code>idle</code>。<strong>第二，初始值是 <code>RPM_SUSPENDED</code></strong>：<code>pm_runtime_init</code> 无论硬件实际状态如何一律设成它。一个上电就活着的设备如果不修正，第一次 <code>pm_runtime_get_sync</code> 会老老实实调一次 <code>-&gt;runtime_resume</code>，而那个回调往往假设设备本来在挂起态（比如重新做一遍初始化），于是出现「设备被二次初始化」的怪问题。</p>
-<p><code>runtime_error</code> 是配套的：回调返回非 0 时错误码记进 <code>dev-&gt;power.runtime_error</code>，后续对该设备的 RPM 操作直接返回这个错误，直到驱动调 <code>pm_runtime_set_active()</code> 之类清掉。调试时看到一堆 <code>-EIO</code> 找不到源头，先翻 <code>runtime_error</code>。</p>
+<p><code>runtime_error</code> 是配套的：回调返回非 0 时错误码记进 <code>dev-&gt;power.runtime_error</code>，此后该设备的 RPM 操作会直接以 <code>-EINVAL</code> 失败（不是原样返回那个错误码），直到驱动调 <code>pm_runtime_set_active()</code> 之类清掉。调试时看到一堆 <code>-EIO</code> 找不到源头，先翻 <code>runtime_error</code>。</p>
 <h2 id="八自动挂起的触发idle-与-autosuspend" tabindex="-1">八、自动挂起的触发：idle 与 autosuspend <a class="header-anchor" href="#八自动挂起的触发idle-与-autosuspend"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>put</code> 把计数减到 0 后，core 走三条路之一。</p>
-<p>路径一，直接 suspend：core 调 <code>-&gt;runtime_idle</code>（如果注册了），返回 0 表示「可以挂」，接着调 <code>-&gt;runtime_suspend</code>；返回负数表示「别挂」。路径二，延时 suspend：回调里调 <code>pm_schedule_suspend(dev, delay)</code>，core 起 timer 到期再挂。路径三，autosuspend：probe 里 <code>pm_runtime_use_autosuspend(dev)</code> 加 <code>pm_runtime_set_autosuspend_delay(dev, delay)</code>，之后所有 <code>pm_runtime_put</code> 都变成「减计数 + 起 autosuspend 定时器」，期间有人 <code>get</code> 就把 timer 取消，设备根本没睡过。</p>
-<p>区别就在定时器上。autosuspend 是全局策略（一次设好，所有 put 生效），<code>pm_schedule_suspend</code> 是单次策略（只对这一次 idle 回调生效）。选哪个看设计：访问模式有稳定的「空闲间隔」特征就用 autosuspend，delay 设成那个间隔的两倍左右；只有特定路径需要保护、其他路径希望尽快睡就用 <code>pm_schedule_suspend</code>。</p>
+<p>路径一，直接 suspend：core 调 <code>-&gt;runtime_idle</code>（如果注册了），走 <code>pm_generic_runtime_idle()</code> 时返回 0 表示「可以挂」，接着调 <code>-&gt;runtime_suspend</code>；返回负数表示「别挂」。路径二，延时 suspend：回调里调 <code>pm_schedule_suspend(dev, delay)</code>，core 起 timer 到期再挂。路径三，autosuspend：probe 里 <code>pm_runtime_use_autosuspend(dev)</code> 加 <code>pm_runtime_set_autosuspend_delay(dev, delay)</code> 打开开关，之后调用 <code>pm_runtime_put_autosuspend()</code>（或同步版）时，减完计数先看 <code>last_busy + delay</code> 到没到，没到就挂 <code>suspend_timer</code>，到了才 <code>runtime_suspend</code>；期间有人 <code>get</code> 就把 timer 取消，设备根本没睡过。普通 <code>pm_runtime_put()</code> 不走这条路。</p>
+<p>区别就在定时器上。autosuspend 是「调用方式 + 全局延迟」配合的策略：<code>use_autosuspend</code> 和 delay 设一次，之后所有带 <code>RPM_AUTO</code> 的 put（<code>pm_runtime_put_autosuspend</code> 等）都生效；普通 <code>pm_runtime_put()</code> 不等延时，走 idle。<code>pm_schedule_suspend</code> 是单次策略（只对这一次 idle 回调生效）。选哪个看设计：访问模式有稳定的「空闲间隔」特征就用 autosuspend，delay 设成那个间隔的两倍左右；只有特定路径需要保护、其他路径希望尽快睡就用 <code>pm_schedule_suspend</code>。</p>
 <p>autosuspend 的接口族：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">pm_runtime_use_autosuspend</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>
 {
-        dev-&gt;power.use_autosuspend = <span class="hljs-number">1</span>;
+        __pm_runtime_use_autosuspend(dev, <span class="hljs-literal">true</span>);
 }
 
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">pm_runtime_dont_use_autosuspend</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>
 {
-        dev-&gt;power.use_autosuspend = <span class="hljs-number">0</span>;
+        __pm_runtime_use_autosuspend(dev, <span class="hljs-literal">false</span>);
 }
 
 <span class="hljs-keyword">extern</span> <span class="hljs-type">void</span> <span class="hljs-title function_">pm_runtime_set_autosuspend_delay</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">int</span> delay)</span>;
 <span class="hljs-keyword">extern</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> <span class="hljs-title function_">pm_runtime_autosuspend_expiration</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>;
 </code></pre></div></code></pre>
-<p><code>delay</code> 单位毫秒。<code>pm_runtime_autosuspend_expiration</code> 返回距定时器到期还剩多少 jiffies，可以拿来做「快到期了，再 get 一次续命」的判断。<code>use_autosuspend</code> 关掉之后，<code>pm_runtime_put_autosuspend</code> 退化成普通 <code>put</code>，不报错。实在搞不清该用哪条路时，<code>-&gt;runtime_idle</code> 干脆不实现，core 直接走 suspend，逻辑最简单。</p>
+<p><code>delay</code> 单位毫秒。<code>pm_runtime_autosuspend_expiration</code> 返回距定时器到期还剩多少 jiffies，可以拿来做「快到期了，再 get 一次续命」的判断。<code>use_autosuspend</code> 关掉之后，带 <code>RPM_AUTO</code> 的 put 不重排定时器、直接走 suspend（不再延时），不报错。实在搞不清该用哪条路时，<code>-&gt;runtime_idle</code> 干脆不实现，让默认路径直接走 suspend，逻辑最简单。</p>
 <h2 id="九回调链runtime_suspend--runtime_resume" tabindex="-1">九、回调链：runtime_suspend / runtime_resume <a class="header-anchor" href="#九回调链runtime_suspend--runtime_resume"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>RPM core 只有三个回调：<code>int (*runtime_suspend)(struct device *dev);</code>、<code>int (*runtime_resume)(struct device *dev);</code>、<code>int (*runtime_idle)(struct device *dev);</code>，都写在 <code>struct dev_pm_ops</code> 里。</p>
-<p><code>runtime_idle</code> 可省，另两个在启用了 RPM 的设备上必须有——除非调了 <code>pm_runtime_no_callbacks()</code>。<code>runtime_idle</code> 的职责很窄：判断设备现在能不能挂起。标准写法只有两种，返回 0 让 core 接着挂，或者调 <code>pm_schedule_suspend</code> 安排延时；返回负数表示别挂。<code>runtime_suspend</code> 才真正动手：停 DMA、关中断上报、gating 时钟、必要时调 regulator 降档。成功后 core 把 <code>runtime_status</code> 设成 <code>RPM_SUSPENDED</code>，然后调 <code>__pm_runtime_idle(parent)</code> 把父设备的 <code>child_count</code> 减一。<code>runtime_resume</code> 反过来：先确保 parent 醒着，再恢复时钟、恢复寄存器、打开中断，返回 0 后状态变 <code>RPM_ACTIVE</code>。</p>
-<p>核心实现在 <code>__pm_runtime_resume</code>，下面按 3.x 结构整理，逻辑是 <code>runtime.c</code> 的真实路径：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> __pm_runtime_resume(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">int</span> rpmflags)
+<p><code>runtime_idle</code> 可省，另两个在启用了 RPM 的设备上必须有——除非调了 <code>pm_runtime_no_callbacks()</code>。<code>runtime_idle</code> 的职责很窄：判断设备现在能不能挂起。走默认的 <code>pm_generic_runtime_idle()</code> 时，驱动自己的 <code>runtime_idle</code> 返回 0 会接着调 <code>pm_runtime_suspend()</code>，返回非 0 就停；也可以在自己的回调里调 <code>pm_schedule_suspend()</code> 安排延时。<code>runtime_suspend</code> 才真正动手：停 DMA、关中断上报、gate 时钟、必要时调 regulator 降档。成功后 core 把 <code>runtime_status</code> 设成 <code>RPM_SUSPENDED</code>，父设备的 <code>child_count</code> 减一，并在父设备没设 <code>ignore_children</code>、当前设备不是 <code>irq_safe</code> 时给父设备排一次 <code>rpm_idle(parent, RPM_ASYNC)</code>。<code>runtime_resume</code> 反过来：先确保 parent 醒着，再恢复时钟、恢复寄存器、打开中断，返回 0 后状态变 <code>RPM_ACTIVE</code>。</p>
+<p>入口是 <code>__pm_runtime_resume</code>，3.10.29 里它只做「加计数 + 拿锁 + 调 <code>rpm_resume()</code>」。真正干活的 <code>rpm_resume()</code> 很长，下面把它的关键逻辑拆开说：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/power/runtime.c，linux-3.10.29 */</span>
+<span class="hljs-type">int</span> __pm_runtime_resume(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">int</span> rpmflags)
 {
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
         <span class="hljs-type">int</span> retval;
 
         might_sleep_if(!(rpmflags &amp; RPM_ASYNC) &amp;&amp; !dev-&gt;power.irq_safe);
 
-        <span class="hljs-comment">/* 1. 机制被关了？直接报错 */</span>
-        <span class="hljs-keyword">if</span> (dev-&gt;power.disable_depth &gt; <span class="hljs-number">0</span>)
-                <span class="hljs-keyword">return</span> -EACCES;
+        <span class="hljs-keyword">if</span> (rpmflags &amp; RPM_GET_PUT)
+                atomic_inc(&amp;dev-&gt;power.usage_count);
 
-        <span class="hljs-comment">/* 2. 请求计数（供 pm_runtime_barrier 等判断有没有 pending） */</span>
+        spin_lock_irqsave(&amp;dev-&gt;power.lock, flags);
+        retval = rpm_resume(dev, rpmflags);
+        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
+
+        <span class="hljs-keyword">return</span> retval;
+}
+</code></pre></div></code></pre>
+<p><code>rpm_resume()</code> 的关键路径（同一份 runtime.c）：先看 <code>runtime_error</code> 返回 <code>-EINVAL</code>、看 <code>disable_depth &gt; 0</code> 返回 <code>-EACCES</code>；状态已是 <code>RPM_ACTIVE</code> 就返回 1；正在 <code>RPM_RESUMING</code> / <code>RPM_SUSPENDING</code> 时同步调用者挂到 <code>wait_queue</code> 上等；<code>RPM_ASYNC</code> 只把请求记为 <code>RPM_REQ_RESUME</code> 并 <code>queue_work(pm_wq, &amp;dev-&gt;power.work)</code>；同步路径先用 <code>pm_runtime_get_noresume(parent)</code> + <code>rpm_resume(parent, 0)</code> 把 parent 拉起来，再把状态置为 <code>RPM_RESUMING</code> 调回调。</p>
+<p>七个要点。一，<code>runtime_error</code> 非零直接 <code>-EINVAL</code>，<code>disable_depth &gt; 0</code> 直接 <code>-EACCES</code>，这就是为什么 <code>pm_runtime_enable</code> 之前调 <code>get_sync</code> 会失败。二，<code>RPM_GET_PUT</code> 在 <code>__pm_runtime_resume</code> 里直接 <code>atomic_inc(&amp;dev-&gt;power.usage_count)</code>；就算随后因为 <code>-EACCES</code> 失败，计数也已经加上，所以错误路径要 <code>pm_runtime_put_noidle()</code> 还回去。三，快速路径：已经 ACTIVE 直接返回 1，一个寄存器都不碰，绝大多数调用走这里。四，状态是 <code>RPM_RESUMING</code> 或 <code>RPM_SUSPENDING</code> 时，同步调用者在 <code>wait_queue</code> 上 <code>schedule()</code> 等前一个操作完成（<code>irq_safe</code> 则自旋重试），这就是「多个 <code>runtime_resume</code> 请求之间的同步」。五，<code>RPM_ASYNC</code> 把请求记成 <code>RPM_REQ_RESUME</code> 并 <code>queue_work(pm_wq, &amp;dev-&gt;power.work)</code>，已有 <code>request_pending</code> 时不重复入队。六，同步路径先给 parent 加一次引用并递归 <code>rpm_resume(parent, 0)</code>，返回前再 <code>pm_runtime_put(parent)</code> 还掉，保证 resume 期间 parent 是 active。七，回调成功后状态变 <code>RPM_ACTIVE</code>，给 parent 的 <code>child_count</code> 加一，并给本设备排一次 <code>rpm_idle(dev, RPM_ASYNC)</code>；回调失败则状态回滚到 <code>RPM_SUSPENDED</code>，<code>rpm_callback()</code> 把错误码写进 <code>runtime_error</code>。</p>
+<p><code>__pm_runtime_suspend</code> 也是薄壳：带 <code>RPM_GET_PUT</code> 时先减 <code>usage_count</code>，没减到 0 直接返回 0；然后进 <code>rpm_suspend()</code>。权限和状态检查都在 <code>rpm_check_suspend_allowed()</code> 里：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/power/runtime.c，linux-3.10.29 */</span>
+<span class="hljs-type">int</span> __pm_runtime_suspend(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">int</span> rpmflags)
+{
+        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
+        <span class="hljs-type">int</span> retval;
+
+        might_sleep_if(!(rpmflags &amp; RPM_ASYNC) &amp;&amp; !dev-&gt;power.irq_safe);
+
         <span class="hljs-keyword">if</span> (rpmflags &amp; RPM_GET_PUT) {
-                <span class="hljs-keyword">if</span> (!atomic_inc_not_zero(&amp;dev-&gt;power.usage_count)) {
-                        <span class="hljs-keyword">if</span> (!(rpmflags &amp; RPM_ASYNC))
-                                <span class="hljs-keyword">return</span> -EACCES;
-                }
+                <span class="hljs-keyword">if</span> (!atomic_dec_and_test(&amp;dev-&gt;power.usage_count))
+                        <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
         }
 
- retry:
         spin_lock_irqsave(&amp;dev-&gt;power.lock, flags);
+        retval = rpm_suspend(dev, rpmflags);
+        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
 
-        <span class="hljs-comment">/* 3. 已经是 ACTIVE 且没有 pending 请求 → 直接返回，快速路径 */</span>
-        <span class="hljs-keyword">if</span> (dev-&gt;power.runtime_status == RPM_ACTIVE) {
-                retval = <span class="hljs-number">0</span>;
-                <span class="hljs-keyword">goto</span> out;
-        }
-
-        <span class="hljs-comment">/* 4. 正在 RESUME → 同步等，异步直接返回 */</span>
-        <span class="hljs-keyword">if</span> (dev-&gt;power.runtime_status == RPM_RESUMING) {
-                <span class="hljs-keyword">if</span> (!(rpmflags &amp; RPM_ASYNC)) {
-                        <span class="hljs-comment">/* 等前一个 resume 完成：sleep 在 wait_queue 上 */</span>
-                        ...
-                }
-                retval = <span class="hljs-number">0</span>;
-                <span class="hljs-keyword">goto</span> out;
-        }
-
-        <span class="hljs-comment">/* 5. 异步请求：排进 work，不在这里跑回调 */</span>
-        <span class="hljs-keyword">if</span> (rpmflags &amp; RPM_ASYNC) {
-                dev-&gt;power.request = RPM_REQ_RESUME;
-                dev-&gt;power.request_pending = <span class="hljs-literal">true</span>;
-                queue_work(pm_wq, &amp;dev-&gt;power.work);
-                retval = <span class="hljs-number">0</span>;
-                <span class="hljs-keyword">goto</span> out;
-        }
-
-        <span class="hljs-comment">/* 6. 同步路径：先拉起 parent，再跑自己的回调 */</span>
-        <span class="hljs-keyword">if</span> (dev-&gt;parent &amp;&amp; dev-&gt;parent-&gt;power.disable_depth &gt; <span class="hljs-number">0</span>) {
+        <span class="hljs-keyword">return</span> retval;
+}
+</code></pre></div></code></pre>
+<p><code>rpm_check_suspend_allowed()</code> 依次检查（同一份 runtime.c）：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        <span class="hljs-keyword">if</span> (dev-&gt;power.runtime_error)
+                retval = -EINVAL;
+        <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (dev-&gt;power.disable_depth &gt; <span class="hljs-number">0</span>)
                 retval = -EACCES;
-                <span class="hljs-keyword">goto</span> out;
-        }
-
-        dev-&gt;power.runtime_status = RPM_RESUMING;
-        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
-
-        <span class="hljs-keyword">if</span> (dev-&gt;parent)
-                __pm_runtime_resume(dev-&gt;parent, RPM_GET_PUT);
-
-        retval = rpm_callback(&amp;dev-&gt;pm_domain-&gt;ops, RPM_RESUME, dev);
-
-        spin_lock_irqsave(&amp;dev-&gt;power.lock, flags);
-
-        <span class="hljs-keyword">if</span> (retval) {
-                <span class="hljs-comment">/* 失败：状态回滚，错误记进 runtime_error */</span>
-                dev-&gt;power.runtime_status = RPM_SUSPENDED;
-                dev-&gt;power.runtime_error = retval;
-        } <span class="hljs-keyword">else</span> {
-                dev-&gt;power.runtime_status = RPM_ACTIVE;
-                dev-&gt;power.runtime_error = <span class="hljs-number">0</span>;
-                <span class="hljs-keyword">if</span> (dev-&gt;parent)
-                        atomic_inc(&amp;dev-&gt;parent-&gt;power.child_count);
-        }
- out:
-        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
-        <span class="hljs-keyword">return</span> retval;
-}
-</code></pre></div></code></pre>
-<p>七个要点。一，<code>disable_depth &gt; 0</code> 立刻 <code>-EACCES</code>，这就是为什么 <code>pm_runtime_enable</code> 之前调 <code>get_sync</code> 会失败。二，<code>RPM_GET_PUT</code> 且引用计数非零时只加计数，<code>atomic_inc_not_zero</code> 的用法是「本来是零就不强行从零加到一」，配合异步路径避免「借了不还」。三，快速路径：已经 ACTIVE 无 pending 直接成功，一个寄存器都不碰，绝大多数调用走这里。四，状态是 <code>RPM_RESUMING</code> 时同步调用者挂在 <code>wait_queue</code> 上等前一个 resume 完成，这就是「多个 <code>runtime_resume</code> 请求之间的同步」。五，<code>RPM_ASYNC</code> 走 <code>queue_work(pm_wq, ...)</code>，在当前上下文跑回调的机会都没有。六，同步路径先递归拉起 parent，<code>RPM_GET_PUT</code> 保证 parent 的引用计数也加上去，递归返回后 parent 一定 active。七，回调失败时状态回滚到 <code>RPM_SUSPENDED</code> 并写 <code>runtime_error</code>，成功时给 parent 的 <code>child_count</code> 加一。</p>
-<p>第 6 步给 parent 加的计数由谁还？等子设备 suspend 时对应地还回去。<code>__pm_runtime_suspend</code> 就是镜像结构：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> __pm_runtime_suspend(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">int</span> rpmflags)
-{
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
-        <span class="hljs-type">int</span> retval;
-
-        might_sleep_if(!(rpmflags &amp; RPM_ASYNC) &amp;&amp; !dev-&gt;power.irq_safe);
-
-        <span class="hljs-keyword">if</span> (dev-&gt;power.disable_depth &gt; <span class="hljs-number">0</span>)
-                <span class="hljs-keyword">return</span> -EACCES;
-
-        spin_lock_irqsave(&amp;dev-&gt;power.lock, flags);
-
-        <span class="hljs-comment">/* 已经是 SUSPENDED → 直接成功 */</span>
-        <span class="hljs-comment">/* 正在 SUSPENDING → 同步等 / 异步返回 */</span>
-        <span class="hljs-comment">/* RPM_ASYNC → 排队 */</span>
-
-        <span class="hljs-comment">/* 同步路径的前置条件：引用计数必须为 0 */</span>
-        <span class="hljs-keyword">if</span> (atomic_read(&amp;dev-&gt;power.usage_count) &gt; <span class="hljs-number">0</span>
-            || (dev-&gt;power.ignore_children ?
-                atomic_read(&amp;dev-&gt;power.child_count) &gt; <span class="hljs-number">0</span> : <span class="hljs-number">0</span>)) {
+        <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (atomic_read(&amp;dev-&gt;power.usage_count) &gt; <span class="hljs-number">0</span>)
                 retval = -EAGAIN;
-                <span class="hljs-keyword">goto</span> out;
-        }
-
-        dev-&gt;power.runtime_status = RPM_SUSPENDING;
-        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
-
-        retval = rpm_callback(&amp;dev-&gt;pm_domain-&gt;ops, RPM_SUSPEND, dev);
-
-        spin_lock_irqsave(&amp;dev-&gt;power.lock, flags);
-
-        <span class="hljs-keyword">if</span> (retval == <span class="hljs-number">0</span>) {
-                dev-&gt;power.runtime_status = RPM_SUSPENDED;
-                dev-&gt;power.runtime_error = <span class="hljs-number">0</span>;
-                <span class="hljs-comment">/* 父设备少一个 active 的子设备，有资格睡了 */</span>
-                <span class="hljs-keyword">if</span> (dev-&gt;parent)
-                        __pm_runtime_idle(dev-&gt;parent, <span class="hljs-number">0</span>);
-        } <span class="hljs-keyword">else</span> {
-                dev-&gt;power.runtime_status = RPM_ACTIVE;
-                dev-&gt;power.runtime_error = retval;
-        }
- out:
-        spin_unlock_irqrestore(&amp;dev-&gt;power.lock, flags);
-        <span class="hljs-keyword">return</span> retval;
-}
+        <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (!pm_children_suspended(dev))
+                retval = -EBUSY;
 </code></pre></div></code></pre>
-<p>两处关键差异：suspend 要检查「还有没有人用」，<code>usage_count &gt; 0</code> 或（<code>ignore_children</code> 时）<code>child_count &gt; 0</code> 都直接 <code>-EAGAIN</code>；成功后不是加父计数，而是给父设备一次 idle 机会。第 6 步给 parent 加的计数，由子设备 suspend 时对应还回去，一加一还是一对一的。</p>
-<p><code>__pm_runtime_idle</code> 和 <code>__pm_runtime_suspend</code> 是两个不同入口：<code>idle</code> 先跑 <code>-&gt;runtime_idle</code> 再决定要不要 <code>-&gt;runtime_suspend</code>，<code>suspend</code> 直接跑 <code>-&gt;runtime_suspend</code>。<code>pm_runtime_put_sync_suspend</code> 走的后者，跳过 idle 那道缓冲。代码里的 <code>dev-&gt;pm_domain-&gt;ops</code> 是为了突出「回调来源」，实际实现走 <code>dev_pm_ops</code> 的优先级查找（第十二章展开）。父设备 <code>disable_depth &gt; 0</code> 时子设备的 resume 直接返回 <code>-EACCES</code>，这个检查在 <code>__pm_runtime_resume</code> 里出现两次，因为 parent 会在中间被 disable 掉。</p>
+<p><code>pm_children_suspended(dev)</code> 就是 <code>dev-&gt;power.ignore_children || atomic_read(&amp;dev-&gt;power.child_count) == 0</code>。所以「还有没有人用」和「子设备睡没睡」是两条检查、两个错误码：前者 <code>-EAGAIN</code>，后者 <code>-EBUSY</code>。</p>
+<p><code>rpm_suspend()</code> 走完回调后：状态改 <code>RPM_SUSPENDED</code>，父设备的 <code>child_count</code> 减一（<code>atomic_add_unless(..., -1, 0)</code>），并在父设备没设 <code>ignore_children</code>、当前设备不是 <code>irq_safe</code> 时给父设备排一次 <code>rpm_idle(parent, RPM_ASYNC)</code>。父设备在 resume 时被临时加的那份 <code>usage_count</code>，由子设备 <code>rpm_resume()</code> 末尾的 <code>pm_runtime_put(parent)</code> 还回去，而不是在 suspend 时还。</p>
+<p><code>__pm_runtime_idle</code> 和 <code>__pm_runtime_suspend</code> 是两个不同入口：<code>idle</code> 先跑 <code>-&gt;runtime_idle</code> 再决定要不要 <code>-&gt;runtime_suspend</code>，<code>suspend</code> 直接跑 <code>-&gt;runtime_suspend</code>。<code>pm_runtime_put_sync_suspend</code> 走的后者，跳过 idle 那道缓冲。回调来源按 <code>dev-&gt;pm_domain</code> → <code>dev-&gt;type</code> → <code>dev-&gt;class</code> → <code>dev-&gt;bus</code> → <code>dev-&gt;driver</code> 的 <code>dev_pm_ops</code> 优先级查找（第十二章展开）；parent 的 PM 没被 disable 也没设 <code>ignore_children</code> 时，<code>rpm_resume()</code> 会先把它拉起来，拉不起来就以 <code>-EBUSY</code> 失败。</p>
 <h2 id="十父子设备的依赖传播" tabindex="-1">十、父子设备的依赖传播 <a class="header-anchor" href="#十父子设备的依赖传播"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct device</code> 的 <code>parent</code> 指针指父设备（一般是 bus controller、host controller），设备要正常工作父设备必须在供电。RPM 对这条依赖的处理有三条规则：父设备下任何一个子设备 active，父设备必须 active；任意子设备 idle 了要通知父设备，父设备据此记录还有几个 active 的子设备；所有子设备都 idle 了，父设备才有资格 idle。</p>
-<p>这三条 core 全自动完成，驱动不用写代码。实现就是前面代码里那几个动作：子设备 <code>__pm_runtime_resume</code> 成功时 <code>atomic_inc(&amp;parent-&gt;power.child_count)</code>（parent 的 <code>usage_count</code> 也在递归里加一），子设备 <code>__pm_runtime_suspend</code> 成功时 <code>__pm_runtime_idle(parent, 0)</code>（parent 的 <code>usage_count</code> 与 <code>child_count</code> 各减一）。</p>
-<p><code>child_count</code> 和 <code>usage_count</code> 是联动的两层，所以父设备的 <code>usage_count</code> 里始终包含「我的子设备个数」这一份。</p>
+<p>这三条 core 全自动完成，驱动不用写代码。实现就在前面那几个动作里：子设备 <code>rpm_resume()</code> 成功时 <code>atomic_inc(&amp;parent-&gt;power.child_count)</code>，父设备在 resume 期间被 <code>pm_runtime_get_noresume(parent)</code> 临时加的那份引用，末尾由 <code>pm_runtime_put(parent)</code> 还掉；子设备 <code>rpm_suspend()</code> 成功时把父设备的 <code>child_count</code> 减一（<code>atomic_add_unless(..., -1, 0)</code>），并在父设备没设 <code>ignore_children</code>、当前设备不是 <code>irq_safe</code> 时给父排一次 <code>rpm_idle(parent, RPM_ASYNC)</code>。</p>
+<p><code>child_count</code> 是独立于 <code>usage_count</code> 的一层：父设备的 <code>usage_count</code> 不长期包含子设备个数，子设备 active 时父设备靠 <code>pm_children_suspended()</code> 里的 <code>child_count</code> 检查被拦住；只有子设备 resume 期间才临时借一份父设备的引用，结束后还掉。</p>
 <p>有个开关能打破这条链：<code>ignore_children</code>。驱动调 <code>pm_runtime_ignore_children(dev)</code> 之后，父设备忽略 <code>child_count</code>，即使子设备还活着也能挂起。适用场景是「父设备只是总线控制器，子设备各自独立供电，父设备关机不影响子设备」的硬件。用错了就是灾难——父设备挂起后子设备还在工作，访问必然出错。旧接口名 <code>pm_suspend_ignore_children</code>，新内核统一成 <code>dev_pm_suspend_ignore_children</code> / <code>pm_runtime_ignore_children</code> 这一类，具体哪个版本改的名「未验证」。</p>
 <p>父子链还有个隐性约束：<strong>只有 parent 先睡，child 才能睡</strong>。睡眠顺序必然自下而上，唤醒顺序必然自上而下。这个顺序和系统 PM 正好相反（系统 PM 是先 parent 后 child）。</p>
 <h2 id="十一runtime-pm-的典型使用模板" tabindex="-1">十一、Runtime PM 的典型使用模板 <a class="header-anchor" href="#十一runtime-pm-的典型使用模板"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -706,8 +633,8 @@ pm_runtime_enable(dev);
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>三步的顺序有讲究。<code>pm_runtime_set_active()</code> 必须在 <code>enable()</code> 之前：它直接把 <code>runtime_status</code> 写成 <code>RPM_ACTIVE</code> 并清掉 <code>runtime_error</code>。反了的话，设备就有资格在初始化完成前被人挂起。中间一步是策略配置，<code>use_autosuspend</code> 置位后所有 <code>pm_runtime_put</code> 都自动带延时。最后 <code>pm_runtime_enable()</code> 把 <code>disable_depth</code> 从初始的 1 减到 0，RPM 才真正工作。</p>
-<p>remove 必须倒着来，<code>pm_runtime_disable</code> 把 <code>disable_depth</code> 加回 1，<code>pm_runtime_dont_use_autosuspend</code> 关策略，<code>pm_runtime_set_suspended</code> 让状态归位防止 remove 后残留。<code>pm_runtime_disable</code> 内部会 <code>flush_work</code> 等待已排队的工作项完成，所以它会睡，别在原子上下文里调。</p>
+<p>三步的顺序有讲究。<code>pm_runtime_set_active()</code> 必须在 <code>enable()</code> 之前：它直接把 <code>runtime_status</code> 写成 <code>RPM_ACTIVE</code> 并清掉 <code>runtime_error</code>。反了的话，设备就有资格在初始化完成前被人挂起。中间一步是策略配置，<code>use_autosuspend</code> 置位后，带 <code>RPM_AUTO</code> 的 put（如 <code>pm_runtime_put_autosuspend</code>）才会按延时挂起。最后 <code>pm_runtime_enable()</code> 把 <code>disable_depth</code> 从初始的 1 减到 0，RPM 才真正工作。</p>
+<p>remove 必须倒着来，<code>pm_runtime_disable</code> 把 <code>disable_depth</code> 加回 1，<code>pm_runtime_dont_use_autosuspend</code> 关策略，<code>pm_runtime_set_suspended</code> 让状态归位防止 remove 后残留。<code>pm_runtime_disable</code> 在 <code>disable_depth</code> 从 0 变 1 时会走 <code>__pm_runtime_barrier()</code>：取消挂起的 work（<code>cancel_work_sync</code>）并等待进行中的 resume/suspend 结束，所以它会睡，别在原子上下文里调。</p>
 <p>运行期的典型写法：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">ssize_t</span> <span class="hljs-title function_">foo_write</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> file *filp, <span class="hljs-type">const</span> <span class="hljs-type">char</span> __user *buf,
                          <span class="hljs-type">size_t</span> count, <span class="hljs-type">loff_t</span> *ppos)</span>
@@ -731,9 +658,9 @@ pm_runtime_enable(dev);
         <span class="hljs-keyword">return</span> ret &lt; <span class="hljs-number">0</span> ? ret : count;
 }
 </code></pre></div></code></pre>
-<p>三个细节。<code>pm_runtime_get_sync</code> 失败时不能只 return，要补 <code>pm_runtime_put_noidle</code>——<code>get_sync</code> 在返回错误前已经把 <code>usage_count</code> 加过了，不还回去就永远差一。<code>pm_runtime_mark_last_busy</code> 更新 <code>dev-&gt;power.timer_expires</code>，把 autosuspend 定时器从现在重新算起，没有它延时就从上一次 put 开始算，设备刚 put 就到期。<code>pm_runtime_put_autosuspend</code> 是「减计数 + 按 delay 安排挂起」，前面没启用 autosuspend 时它等价于普通 <code>pm_runtime_put</code>。</p>
+<p>三个细节。<code>pm_runtime_get_sync</code> 失败时不能只 return，要补 <code>pm_runtime_put_noidle</code>——<code>get_sync</code> 在返回错误前已经把 <code>usage_count</code> 加过了，不还回去就永远差一。<code>pm_runtime_mark_last_busy</code> 更新的是 <code>dev-&gt;power.last_busy</code>（<code>ACCESS_ONCE(last_busy) = jiffies</code>），autosuspend 的到期时间按 <code>last_busy + autosuspend_delay</code> 算；没有它，延时就从上一次 busy 的时间戳算起，设备刚 put 就可能到期。<code>pm_runtime_put_autosuspend</code> 是「减计数 + 带 <code>RPM_AUTO</code> 请求挂起」，没启用 autosuspend 时它不等延时，直接走 suspend。</p>
 <p>中断处理里换成异步版，<code>pm_runtime_get</code> / <code>pm_runtime_put</code>，因为中断上下文不能睡。确实需要在中断里同步唤醒设备的，先调 <code>pm_runtime_irq_safe(dev)</code> 声明这个能力——它会改变 core 的锁策略，<code>runtime.c</code> 里大量 <code>if (!dev-&gt;power.irq_safe)</code> 判断就是为它服务的。</p>
-<p>还有条经验：<code>pm_runtime_put()</code> 之后的代码会在 <code>runtime_idle</code> 之后才执行，<strong>重要的收尾工作放在 <code>put</code> 之前做完</strong>，别指望 put 之后的代码还在设备醒着的窗口里。</p>
+<p>还有条经验：<code>pm_runtime_put()</code> 是异步的，它返回时 <code>runtime_idle</code> / <code>runtime_suspend</code> 可能还没跑、也可能随后在 <code>pm_wq</code> 里跑，put 之后的代码不能指望设备还醒着。<strong>重要的收尾工作放在 <code>put</code> 之前做完</strong>。</p>
 <h2 id="十二驱动电源管理的三层回调" tabindex="-1">十二、驱动电源管理的三层回调 <a class="header-anchor" href="#十二驱动电源管理的三层回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>换掉 runtime 的视角，看整个驱动侧电源管理怎么组织。旧时光里驱动只需要在 <code>struct platform_driver</code> 里填 <code>.suspend</code> / <code>.resume</code> / <code>.shutdown</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">foo_suspend</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> platform_device *pdev, <span class="hljs-type">pm_message_t</span> state)</span>
@@ -809,7 +736,7 @@ dev-&gt;driver-&gt;pm       ← 最低优先级
 </code></pre></div></code></pre>
 <p><code>USE_PLATFORM_PM_SLEEP_OPS</code> 把 suspend/resume、freeze/thaw、poweroff/restore 以及它们的 <code>_late</code>、<code>_noirq</code> 变体批量指向 <code>platform_pm_*</code> 系列。platform 是虚拟总线，除了转发没别的事可做；物理总线（I2C、SPI、PCI）就会在 bus 层做真动作——控制器要保存总线状态、处理片选、配置总线电源管理。优先级这么设计的原因也就清楚了：越靠近 domain 的层越知道设备的真实供电状态，越靠近 driver 的层越知道设备该做什么。</p>
 <h2 id="十三dev_pm_ops-的成员" tabindex="-1">十三、dev_pm_ops 的成员 <a class="header-anchor" href="#十三dev_pm_ops-的成员"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>struct dev_pm_ops</code> 在 <code>include/linux/pm.h</code>，3.10.29 里位于第 276 行。24 个回调：</p>
+<p><code>struct dev_pm_ops</code> 在 <code>include/linux/pm.h</code>，3.10.29 里位于第 276 行。23 个回调：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/pm.h, 3.10.29 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">dev_pm_ops</span> {</span>
         <span class="hljs-type">int</span> (*prepare)(<span class="hljs-keyword">struct</span> device *dev);
@@ -1118,7 +1045,7 @@ resume_noirq → resume_early → resume → complete
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> <span class="hljs-title function_">dev_pm_opp_get_voltage</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> dev_pm_opp *opp)</span>;
 <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> <span class="hljs-title function_">dev_pm_opp_get_freq</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> dev_pm_opp *opp)</span>;
 </code></pre></div></code></pre>
-<p>从句子柄里读电压和频率，都是纯读。规矩：<strong>所有 <code>dev_pm_opp_find_*</code> 返回的句柄，用完必须 <code>dev_pm_opp_put()</code> 还回去</strong>。3.x 早期实现靠 RCU 读，句柄不需要立刻还，4.5 之后改成引用计数，漏 put 会泄漏；确切分界版本「未验证」，按有 <code>dev_pm_opp_put</code> 的规则写准没错。</p>
+<p>从句子柄里读电压和频率，都是纯读。规矩：<strong>所有 <code>dev_pm_opp_find_*</code> 返回的句柄，用完必须 <code>dev_pm_opp_put()</code> 还回去</strong>。3.x 到 4.9 的旧实现靠 RCU 读，句柄不需要立刻还；<code>struct opp_table</code>、<code>dev_pm_opp_put()</code> 和引用计数这套 OPP 重构在 v4.10 才出现（v4.5 的 pm_opp.h 里还没有 put），有 <code>dev_pm_opp_put()</code> 的内核漏 put 会泄漏。</p>
 <p>从 DTS 初始化：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">if</span> defined(CONFIG_PM_OPP) &amp;&amp; defined(CONFIG_OF)</span>
 <span class="hljs-type">int</span> <span class="hljs-title function_">of_init_opp_table</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>;
@@ -1178,8 +1105,8 @@ resume_noirq → resume_early → resume → complete
 }
 </code></pre></div></code></pre>
 <p>顺序是关键。升频时先升压，否则新频率下电压不够会跑飞；降频时先降频，否则降压后旧频率跑不动。反过来会死机。</p>
-<p>手写流程太容易错，每个驱动都在重复同样的三件事。内核在 4.5 之后加了 <code>dev_pm_opp_set_rate()</code> 把这段逻辑收进库：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.5+ 形态，具体引入版本与签名以新版 pm_opp.h 为准 */</span>
+<p>手写流程太容易错，每个驱动都在重复同样的三件事。内核在 v4.6 引入了 <code>dev_pm_opp_set_rate()</code> 把这段逻辑收进库：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.6+ 形态：dev_pm_opp_set_rate 自 v4.6，opp_table / set_regulators 自 v4.10，set_clkname 自 v4.13 */</span>
 <span class="hljs-type">int</span> <span class="hljs-title function_">dev_pm_opp_set_rate</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> target_freq)</span>;
 
 <span class="hljs-keyword">struct</span> opp_table *<span class="hljs-title function_">dev_pm_opp_set_regulators</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev,
@@ -1194,7 +1121,7 @@ resume_noirq → resume_early → resume → complete
 <span class="hljs-type">void</span> <span class="hljs-title function_">dev_pm_opp_put_supported_hw</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> opp_table *opp_table)</span>;
 </code></pre></div></code></pre>
 <p>调用 <code>dev_pm_opp_set_rate</code> 之前，设备要先用上面几个接口把依赖绑好。它内部做的事就是把那段伪代码自动化：查表 → 判断方向 → 按正确顺序调 regulator 和 clk → 处理失败回滚。<code>supported_hw</code> 用于同一颗 SoC 的不同速度等级（speed bin），不同 bin 的 OPP 表不同。</p>
-<p>这套 API 和 3.x 差别很大。3.x 里没有 <code>opp_table</code> 这个概念，4.x 把它显式化成对象并用引用计数管理生命周期。4.5 到 4.10 之间还改过几轮，<strong>具体哪个版本引入了哪个接口，我们没逐版本核对，写「未验证」</strong>。唯一确定的是：面对 3.18 及更早的内核，<code>dev_pm_opp_set_rate</code> 不存在，必须手写升压升频逻辑。整条链路：</p>
+<p>这套 API 和 3.x 差别很大。3.x 里没有 <code>opp_table</code> 这个概念，4.x 把它显式化成对象并用引用计数管理生命周期。逐版本核对下来：<code>dev_pm_opp_set_rate()</code> 自 v4.6，<code>struct opp_table</code>、<code>dev_pm_opp_put()</code>、<code>dev_pm_opp_set_regulators()</code> 自 v4.10，<code>dev_pm_opp_set_clkname()</code> 自 v4.13；更老的内核只能手写升压升频逻辑。整条链路：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>DTS operating-points
     ↓ of_init_opp_table()
 OPP 库内部链表 (device_opp → dev_pm_opp...)
@@ -1203,7 +1130,7 @@ struct dev_pm_opp * 句柄
     ↓ dev_pm_opp_get_voltage() / dev_pm_opp_get_freq()
 目标电压 + 目标频率
     ↓ regulator_set_voltage() + clk_set_rate()   [3.x 手写]
-    ↓ dev_pm_opp_set_rate()                       [4.5+ 库代劳]
+    ↓ dev_pm_opp_set_rate()                       [4.6+ 库代劳]
 硬件实际频率与电压
 </code></pre></div></code></pre>
 <p>最后一跳之后硬件是不是真的到位，需要 <code>clk_get_rate()</code> 和 <code>regulator_get_voltage()</code> 回读确认，这属于 cpufreq 或驱动自身的职责，OPP 库不管。</p>
@@ -1244,7 +1171,7 @@ struct dev_pm_opp * 句柄
         POWER_SUPPLY_TYPE_USB_ACA,    <span class="hljs-comment">/* Accessory Charger Adapters */</span>
 };
 </code></pre></div></code></pre>
-<p><code>BATTERY</code> 是电池，嵌入式最常见；<code>UPS</code> 是不间断电源，交流电和蓄电池组合，断电时电池顶上，多用于服务器；<code>MAINS</code> 是主供电，笔记本适配器那一类，能单独供电，它断了才轮到电池。后面四个 USB 类型的差别全在充电电流限制上，由 USB Battery Charge Spec 规定：<code>SDP</code> 标准下行口、<code>DCP</code> 专用充电口、<code>CDP</code> 充电下行口、<code>ACA</code> 附件充电适配器。这几个类型存在的意义是让用户空间的充电逻辑知道「我现在能拉多大电流」。4.13 前后这个枚举被扩展过，加了 <code>POWER_SUPPLY_TYPE_USB_TYPE_C</code>、<code>POWER_SUPPLY_TYPE_USB_PD</code> 等等，具体加了哪些、哪个版本加的「未验证」，但上面这 8 个在 3.x 里是完整的。</p>
+<p><code>BATTERY</code> 是电池，嵌入式最常见；<code>UPS</code> 是不间断电源，交流电和蓄电池组合，断电时电池顶上，多用于服务器；<code>MAINS</code> 是主供电，笔记本适配器那一类，能单独供电，它断了才轮到电池。后面四个 USB 类型的差别全在充电电流限制上，由 USB Battery Charge Spec 规定：<code>SDP</code> 标准下行口、<code>DCP</code> 专用充电口、<code>CDP</code> 充电下行口、<code>ACA</code> 附件充电适配器。这几个类型存在的意义是让用户空间的充电逻辑知道「我现在能拉多大电流」。这个枚举后续被扩展过：v4.6 里已经有 <code>POWER_SUPPLY_TYPE_USB_TYPE_C</code>、<code>POWER_SUPPLY_TYPE_USB_PD</code>，<code>POWER_SUPPLY_TYPE_APPLE_BRICK_ID</code> 到 v4.13 才出现；上面这 8 个在 3.10.29 里是完整的。</p>
 <h2 id="二十struct-power_supply-与它的属性" tabindex="-1">二十、struct power_supply 与它的属性 <a class="header-anchor" href="#二十struct-power_supply-与它的属性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>3.x 形态的 <code>struct power_supply</code>，所有字段都在这：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/power_supply.h, 3.x 形态 */</span>
@@ -1272,6 +1199,7 @@ struct dev_pm_opp * 句柄
         <span class="hljs-type">void</span> (*external_power_changed)(<span class="hljs-keyword">struct</span> power_supply *psy);
         <span class="hljs-type">void</span> (*set_charged)(<span class="hljs-keyword">struct</span> power_supply *psy);
 
+        <span class="hljs-type">bool</span> no_thermal;
         <span class="hljs-comment">/* For APM emulation, think legacy userspace. */</span>
         <span class="hljs-type">int</span> use_for_apm;
 
@@ -1303,8 +1231,8 @@ struct dev_pm_opp * 句柄
 <p><strong>级联类</strong>：<code>supplied_to</code> 是字符串数组，存<strong>由我供电</strong>的 PSY 名字，这些 PSY 叫 supplicant（乞求者），<code>num_supplicants</code> 是个数；<code>supplied_from</code> 反向，存<strong>给我供电</strong>的 PSY 名字，叫 supply（提供者），<code>num_supplies</code> 是个数；<code>of_node</code> 是 DTS 节点指针。</p>
 <p><strong>回调类</strong>：<code>get_property</code> / <code>set_property</code> 是驱动必须重点实现的两个，sysfs 读写最终都落到这里；<code>property_is_writeable</code> 决定某个属性在 sysfs 里能不能写；<code>external_power_changed</code> 在「给我供电的那台设备属性变了（比如 online/offline）」时被 class 调用；<code>set_charged</code> 的场景比较奇怪——外部模块通知 PSY 驱动「你的状态变了」，自己变了自己不知道，还得外部通知。</p>
 <p><strong>私有类</strong>：<code>dev</code> 指向对应的 <code>struct device</code>；<code>changed_work</code> + <code>changed_lock</code> + <code>changed</code> 是一套 workqueue 机制，状态变了就排一个 work，在 work 里查一遍并通知所有 supplicant；<code>use_for_apm</code> 是老式 APM 模拟用的开关，桌面系统才碰。<strong>外挂类</strong>：<code>tzd</code> / <code>tcd</code> 是 thermal 框架的挂钩，PSY 若有温度属性就注册 thermal zone 和 cooling device；<code>LEDS_TRIGGERS</code> 那一大串是 LED 指示，把「充电中」「充满」「在线」这些状态映射成 LED trigger。</p>
-<h3 id="属性枚举" tabindex="-1">◆属性枚举 <a class="header-anchor" href="#属性枚举"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>enum power_supply_property</code> 在 3.x 里有 68 个成员，前 63 个是 <code>int</code> 类型，后 3 个是 <code>const char *</code> 类型：</p>
+<h3 id="属性枚举" tabindex="-1">属性枚举 <a class="header-anchor" href="#属性枚举"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p><code>enum power_supply_property</code> 以 linux-3.18 为例有 65 个成员：前 62 个是 <code>int</code> 类型，后 3 个是 <code>const char *</code> 类型（3.10.29 还只有 58 个，后面新增了 VOLTAGE_BOOT、CURRENT_BOOT、INPUT_CURRENT_LIMIT、CHARGE_TERM_CURRENT、CALIBRATE 等）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">power_supply_property</span> {</span>
         <span class="hljs-comment">/* Properties of type `int&#x27; */</span>
         POWER_SUPPLY_PROP_STATUS = <span class="hljs-number">0</span>,
@@ -1375,7 +1303,7 @@ struct dev_pm_opp * 句柄
         POWER_SUPPLY_PROP_SERIAL_NUMBER,
 };
 </code></pre></div></code></pre>
-<p>按语义归类，比死记 68 个名字有用：</p>
+<p>按语义归类，比死记 65 个名字有用：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>类别</th>
@@ -1464,14 +1392,14 @@ struct dev_pm_opp * 句柄
 </tr>
 </tbody>
 </table></div><p><code>POWER_SUPPLY_PROP_TYPE</code> 是特例：值存在 <code>psy-&gt;type</code> 里，不在 <code>properties</code> 数组中，注释自己就写了 <code>use power_supply.type instead</code>，<code>get_property</code> 里必须为它单独开一个 case 转手返回 <code>psy-&gt;type</code>。</p>
-<h3 id="4.13-的重构power_supply_desc" tabindex="-1">◆4.13 的重构：power_supply_desc <a class="header-anchor" href="#4.13-的重构power_supply_desc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>3.x 那个结构有个设计问题：驱动要初始化的字段（<code>name</code>、<code>type</code>、<code>properties</code>、<code>get_property</code>）和 class 私有的运行时字段（<code>changed_work</code>、<code>changed_lock</code>、<code>dev</code>）混在一起，驱动必须 <code>kzalloc</code> 一整个 <code>power_supply</code>，还得知道哪些字段是「别人的」。4.13 前后做了拆分，静态描述部分抽到 <code>struct power_supply_desc</code>，<code>struct power_supply</code> 只留运行时状态：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.13+ 形态，字段名以新版 power_supply.h 为准，未逐行核对 */</span>
+<h3 id="4.1-的重构power_supply_desc" tabindex="-1">4.1 的重构：power_supply_desc <a class="header-anchor" href="#4.1-的重构power_supply_desc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>3.x 那个结构有个设计问题：驱动要初始化的字段（<code>name</code>、<code>type</code>、<code>properties</code>、<code>get_property</code>）和 class 私有的运行时字段（<code>changed_work</code>、<code>changed_lock</code>、<code>dev</code>）混在一起，驱动必须 <code>kzalloc</code> 一整个 <code>power_supply</code>，还得知道哪些字段是「别人的」。v4.1 做了拆分（v3.19/v4.0 还是旧结构，v4.1 已经有 <code>struct power_supply_desc</code>），静态描述部分抽到 <code>struct power_supply_desc</code>，<code>struct power_supply</code> 只留运行时状态：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.1+ 形态，字段以 linux-4.13 的 power_supply.h 为准 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">power_supply_desc</span> {</span>
         <span class="hljs-type">const</span> <span class="hljs-type">char</span> *name;
         <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">power_supply_type</span> <span class="hljs-title">type</span>;</span>
         <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">power_supply_property</span> *<span class="hljs-title">properties</span>;</span>
-        <span class="hljs-type">int</span> num_properties;
+        <span class="hljs-type">size_t</span> num_properties;
         <span class="hljs-type">int</span> (*get_property)(<span class="hljs-keyword">struct</span> power_supply *psy,
                             <span class="hljs-keyword">enum</span> power_supply_property psp,
                             <span class="hljs-keyword">union</span> power_supply_propval *val);
@@ -1486,14 +1414,14 @@ struct dev_pm_opp * 句柄
         <span class="hljs-type">int</span> use_for_apm;
 };
 </code></pre></div></code></pre>
-<p>配对的 <code>struct power_supply</code> 变成不透明的运行时容器，字段包括 <code>desc</code>（指回描述）、<code>dev</code>、<code>changed_work</code>、<code>changed_lock</code>、<code>initialized</code>、<code>tzd</code>、<code>tcd</code>、<code>of_node</code>、<code>use_for_apm</code> 等。<code>supplied_to</code> / <code>supplied_from</code> 这两个数组在新版里彻底消失了，改成设备树或 <code>device_link</code> 表达供电关系。具体替代机制是 <code>power_supply_get_by_name</code> 加 <code>power_supply_am_i_supplied</code> 的组合，还是完全依赖 <code>fwnode</code> 的 <code>power-supplies</code> 属性，<strong>「未验证」</strong>——我们只确认这两个字段在 4.13 之后的 <code>power_supply</code> 结构里不再存在。</p>
+<p>配对的 <code>struct power_supply</code> 变成不透明的运行时容器，字段包括 <code>desc</code>（指回描述）、<code>dev</code>、<code>changed_work</code>、<code>changed_lock</code>、<code>initialized</code>、<code>tzd</code>、<code>tcd</code>、<code>of_node</code>、<code>use_for_apm</code> 等。<code>supplied_to</code> / <code>supplied_from</code> 这两个数组<strong>并没有随 desc 拆分消失</strong>：4.13、4.19、5.2.8 的 <code>struct power_supply</code> 里都还在，只是 <code>supplied_to</code> 一般通过 <code>struct power_supply_config</code> 传入，由 <code>power_supply_register()</code> 拷进 <code>psy</code>，不再是驱动手写 <code>struct power_supply</code> 的主路径。它们后来在哪个版本被删，未逐一核对。</p>
 <p>注册接口也跟着变了，2 参数形式变成接收 <code>desc</code>：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.13+ 形态，未逐版本核对 */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 4.1+ 形态 */</span>
 <span class="hljs-keyword">struct</span> power_supply *<span class="hljs-title function_">power_supply_register</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *parent,
                                            <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> power_supply_desc *desc,
                                            <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> power_supply_config *cfg)</span>;
 </code></pre></div></code></pre>
-<p>返回指针而不是 <code>int</code>，失败用 <code>IS_ERR()</code> 判断。配对的是 <code>power_supply_unregister(psy)</code> 和一个新的 <code>power_supply_put(psy)</code>，因为 <code>power_supply_get_by_name</code> 现在也带引用计数了。写驱动的建议：先看手上内核版本。3.x 按老结构写，4.13+ 按 <code>desc</code> 写，中间的 4.0~4.12 两者都有过渡形态（<code>power_supply_register</code> 仍有 2 参数版但内部已经拆了 desc），<strong>这一段的准确断代「未验证」</strong>，以 <code>include/linux/power_supply.h</code> 的实际定义为准。</p>
+<p>返回指针而不是 <code>int</code>，失败用 <code>IS_ERR()</code> 判断。配对的是 <code>power_supply_unregister(psy)</code> 和一个新的 <code>power_supply_put(psy)</code>，因为 <code>power_supply_get_by_name</code> 现在也带引用计数了。写驱动的建议：先看手上内核版本。3.19 及更早按老结构写，4.1+ 按 <code>desc</code> 写；<code>power_supply_desc</code> 拆分在 v4.1 完成，不存在「4.0~4.12 两者并存」的过渡期（以 <code>include/linux/power_supply.h</code> 的实际定义为准）。</p>
 <h2 id="二十一power_supply-的注册与通知" tabindex="-1">二十一、power_supply 的注册与通知 <a class="header-anchor" href="#二十一power_supply-的注册与通知"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">extern</span> <span class="hljs-type">int</span> <span class="hljs-title function_">power_supply_register</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *parent,
                                  <span class="hljs-keyword">struct</span> power_supply *psy)</span>;
@@ -1549,7 +1477,7 @@ struct dev_pm_opp * 句柄
 <td>在指定设备 sysfs 目录下建 <code>powers</code> 符号链接</td>
 </tr>
 </tbody>
-</table></div><p><code>power_supply_is_system_supplied</code> 这个名字骗了不少人。它不是「系统有没有电」，而是「有没有一个在线的外部供电源」。返回值 0 在嵌入式场景意味着「纯电池供电」，在桌面场景意味着「没有电池，只有市电」——两种情况返回值相同但含义相反，调用方必须结合板级配置判断。</p>
+</table></div><p><code>power_supply_is_system_supplied</code> 这个名字骗了不少人。它问的是「有没有一个在线的非电池供电源」，不是「系统有没有电」。3.10.29 里：系统有 power_supply 设备时，任一非电池 PSY 的 <code>ONLINE</code> 为真就返回非 0，否则返回 0（纯电池供电）；如果一个 power_supply 设备都没有（典型桌面），它直接返回 1，按市电处理。所以 0 只对应「有 PSY 但都不在线」，并不是纯电池和纯市电都会出现。</p>
 <p>notifier 是两个函数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">extern</span> <span class="hljs-type">int</span> <span class="hljs-title function_">power_supply_reg_notifier</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> notifier_block *nb)</span>;
 <span class="hljs-keyword">extern</span> <span class="hljs-type">void</span> <span class="hljs-title function_">power_supply_unreg_notifier</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> notifier_block *nb)</span>;
@@ -1686,13 +1614,13 @@ POWER_SUPPLY_xxx2=xxx
 </tr>
 </tbody>
 </table></div><p><code>power/control</code> 单独说：值只有 <code>on</code> 和 <code>auto</code>，<code>on</code> 表示禁止自动挂起（等价 <code>pm_runtime_forbid</code>），<code>auto</code> 表示允许（等价 <code>pm_runtime_allow</code>），默认 <code>auto</code>。调试时设成 <code>on</code>，设备一直醒着，功耗高但行为可控，这是定位「睡了之后起不来」的第一招。</p>
-<p><code>runtime_status</code> 这个文件需要 <code>CONFIG_PM_ADVANCED_DEBUG</code>，没开的话目录里只有 <code>control</code>、<code>runtime_enabled</code> 这几个基本文件。另外几个 debugfs 接口值得记：<code>/sys/kernel/debug/pm_genpd/</code> 看 genpd 成员与电源状态，<code>/sys/kernel/debug/clk/clk_summary</code> 看时钟开关，<code>/sys/kernel/debug/regulator/regulator_summary</code> 看 regulator 状态。这几个配合 <code>runtime_status</code> 是最快的功耗问题定位组合。</p>
+<p><code>runtime_enabled</code>、<code>runtime_usage</code>、<code>runtime_active_kids</code> 这几个文件需要 <code>CONFIG_PM_ADVANCED_DEBUG</code>；<code>runtime_status</code>、<code>control</code>、<code>runtime_active_time</code>、<code>runtime_suspended_time</code>、<code>autosuspend_delay_ms</code> 不受它控制，3.10.29 一直存在。另外几个 debugfs 接口值得记：<code>/sys/kernel/debug/pm_genpd/</code> 看 genpd 成员与电源状态，<code>/sys/kernel/debug/clk/clk_summary</code> 看时钟开关，<code>/sys/kernel/debug/regulator/regulator_summary</code> 看 regulator 状态。这几个配合 <code>runtime_status</code> 是最快的功耗问题定位组合。</p>
 <h2 id="二十四易错点速查" tabindex="-1">二十四、易错点速查 <a class="header-anchor" href="#二十四易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排序。</p>
 <p><strong>1. <code>usage_count</code> 和 <code>disable_depth</code> 当成一回事。</strong> 前者是「有几个人在用」，后者是「机制关没关」。<code>pm_runtime_disable</code> 加的是 <code>disable_depth</code>，<code>pm_runtime_get</code> 加的是 <code>usage_count</code>；<code>pm_runtime_enable</code> 之后不自动 idle，要补 <code>pm_request_idle</code>。</p>
 <p><strong>2. probe 里忘了 <code>pm_runtime_set_active</code>。</strong> 初始状态是 <code>RPM_SUSPENDED</code>，硬件实际却是活的，第一次 <code>get_sync</code> 会多调一次 <code>runtime_resume</code>。</p>
 <p><strong>3. <code>get_sync</code> 失败后没补 <code>put_noidle</code>。</strong> 计数永久差一，设备永远不睡。</p>
-<p><strong>4. <code>pm_runtime_put()</code> 后面的代码以为设备还醒着。</strong> 异步 put 之后回调在另一个线程跑完了。</p>
+<p><strong>4. <code>pm_runtime_put()</code> 后面的代码以为设备还醒着。</strong> 异步 put 只是入队，回调可能随后才在另一个线程里跑。</p>
 <p><strong>5. 在中断里调同步接口。</strong> 除非 <code>pm_runtime_irq_safe()</code> 声明过，否则 <code>might_sleep()</code> 会告警甚至崩。</p>
 <p><strong>6. <code>runtime_error</code> 粘住。</strong> 一次回调失败后后续所有 RPM 操作都返回同一个错误，要 <code>pm_runtime_set_active</code> 之类清掉。</p>
 <p><strong>7. <code>ignore_children</code> 用错。</strong> 父设备挂起后子设备还在工作，访问硬件必错。</p>
@@ -1702,7 +1630,7 @@ POWER_SUPPLY_xxx2=xxx
 <p><strong>11. power_supply 属性表和枚举错位。</strong> 两边顺序必须严格一致，插一个漏一个就全体错位。</p>
 <p><strong>12. <code>temp</code> 属性直接用。</strong> 单位是 0.1 摄氏度，25.3℃ 读出来是 253。</p>
 <p><strong>13. <code>power_supply_changed</code> 忘了调。</strong> 值变了用户空间不知道，电池图标不更新。</p>
-<p><strong>14. <code>power_supply_is_system_supplied</code> 返回值理解反。</strong> 0 在纯电池板和纯市电板上都会出现。</p>
+<p><strong>14. <code>power_supply_is_system_supplied</code> 返回值理解反。</strong> 0 表示有 PSY 但都不在线（纯电池）；一个 PSY 都没有的桌面环境返回 1。</p>
 
                   </div>
                   
@@ -1787,7 +1715,7 @@ POWER_SUPPLY_xxx2=xxx
                     
                     <a class="toc-item toc-lv2" href="#六pm_runtime_get_sync-与异步版本" data-toc-target="六pm_runtime_get_sync-与异步版本">六、pm_runtime_get_sync 与异步版本</a>
                     
-                    <a class="toc-item toc-lv2" href="#七runtime_status-的五个状态" data-toc-target="七runtime_status-的五个状态">七、runtime_status 的五个状态</a>
+                    <a class="toc-item toc-lv2" href="#七runtime_status-的四个状态" data-toc-target="七runtime_status-的四个状态">七、runtime_status 的四个状态</a>
                     
                     <a class="toc-item toc-lv2" href="#八自动挂起的触发idle-与-autosuspend" data-toc-target="八自动挂起的触发idle-与-autosuspend">八、自动挂起的触发：idle 与 autosuspend</a>
                     
@@ -1815,9 +1743,9 @@ POWER_SUPPLY_xxx2=xxx
                     
                     <a class="toc-item toc-lv2" href="#二十struct-power_supply-与它的属性" data-toc-target="二十struct-power_supply-与它的属性">二十、struct power_supply 与它的属性</a>
                     
-                    <a class="toc-item toc-lv3" href="#属性枚举" data-toc-target="属性枚举">◆属性枚举</a>
+                    <a class="toc-item toc-lv3" href="#属性枚举" data-toc-target="属性枚举">属性枚举</a>
                     
-                    <a class="toc-item toc-lv3" href="#4.13-的重构power_supply_desc" data-toc-target="4.13-的重构power_supply_desc">◆4.13 的重构：power_supply_desc</a>
+                    <a class="toc-item toc-lv3" href="#4.1-的重构power_supply_desc" data-toc-target="4.1-的重构power_supply_desc">4.1 的重构：power_supply_desc</a>
                     
                     <a class="toc-item toc-lv2" href="#二十一power_supply-的注册与通知" data-toc-target="二十一power_supply-的注册与通知">二十一、power_supply 的注册与通知</a>
                     

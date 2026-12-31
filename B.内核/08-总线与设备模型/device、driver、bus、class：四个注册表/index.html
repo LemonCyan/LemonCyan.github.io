@@ -323,10 +323,10 @@
 <li><code>name</code>，bus 名称，在 sysfs 里就是目录名。platform bus 表现为 <code>/sys/bus/platform</code>。</li>
 <li><code>dev_name</code>，给懒得起名的设备用的名字前缀。USB 这类批量设备经常留空 <code>init_name</code>，核心逻辑就用「<code>bus-&gt;dev_name</code> + device ID」生成名称。</li>
 <li><code>dev_root</code>，注释说它是 bus 的默认父设备，但实际实现里只和一个叫 subsystem 的功能有关，别按注释想当然。</li>
-<li><code>bus_attrs</code>、<code>dev_attrs</code>、<code>drv_attrs</code>，三组默认属性，分别在 bus、device、driver 加入内核时自动建文件。这里是 3.x 写法，新内核改成 <code>bus_groups</code>、<code>dev_groups</code>、<code>drv_groups</code> 三个 <code>const struct attribute_group **</code>，旧的单指针并入了属性组模型（4.x 起，具体版本未验证）。</li>
+<li><code>bus_attrs</code>、<code>dev_attrs</code>、<code>drv_attrs</code>，三组默认属性，分别在 bus、device、driver 加入内核时自动建文件。这是 3.10 的写法；3.12 起新增了 <code>bus_groups</code>、<code>dev_groups</code>、<code>drv_groups</code> 三个 <code>const struct attribute_group **</code>，旧的单指针字段保留并标了 use ... instead，后面版本才删掉。</li>
 <li><code>match</code>，具体 bus 实现的核心回调。任何属于该 bus 的 device 或 device_driver 加入内核时，核心都会调它。配上了返回非零，bus 模块接着做后续处理。这是全文的主轴。</li>
 <li><code>uevent</code>，设备发生添加、移除或其它动作时调用，bus 驱动借此修改环境变量。</li>
-<li><code>probe</code>、<code>remove</code>，bus 级别的初始化与收尾。存在意义是顺序保证：driver 的 probe 之前要先跑 bus 的 probe，remove 反着来。platform bus 本身是虚拟的，直接留空。</li>
+<li><code>probe</code>、<code>remove</code>，老式总线级回调。<code>really_probe()</code> 里是 <code>if (dev-&gt;bus-&gt;probe) ret = dev-&gt;bus-&gt;probe(dev); else if (drv-&gt;probe) ret = drv-&gt;probe(dev);</code>，二选一，不是先跑 <code>bus-&gt;probe</code> 再跑 <code>drv-&gt;probe</code>。PCI、I2C 的总线实现了 <code>.probe</code>（<code>pci_device_probe</code>、<code>i2c_device_probe</code>），由它们在内部再调驱动自己的 probe；platform、SPI 留空，内核直接调 <code>drv-&gt;probe</code>。两边都提供时 <code>driver_register()</code> 还会打印 needs updating 警告。</li>
 <li><code>shutdown</code>、<code>suspend</code>、<code>resume</code>、<code>pm</code>，电源管理，原理与 <code>probe</code>/<code>remove</code> 类似，本文不展开。</li>
 <li><code>iommu_ops</code>，IOMMU 相关，本文不展开。</li>
 <li><code>p</code>，<code>struct subsys_private</code> 私有数据，下一节细看。</li>
@@ -454,7 +454,7 @@
 <li><code>parent</code>，父设备，一般是该设备从属的 bus 控制器或上游设备。<code>/sys/devices</code> 那棵树的层级就由它决定。</li>
 <li><code>p</code>，<code>struct device_private</code> 私有数据。子设备链表、挂到 bus/driver/parent 上的链表头都塞在这里，具体看源码。</li>
 <li><code>kobj</code>，对应的 <code>struct kobject</code>。设备在 sysfs 里的身份来自它。</li>
-<li><code>init_name</code>，设备名。名称的重要性前面说过：注册必须有合法名称，可初始化时给，也可由内核用「bus name + device ID」造。新版内核把 <code>init_name</code> 在 <code>device_add</code> 之后置空，名字改存 <code>kobj.name</code>，所以运行期读名字要用 <code>dev_name()</code>（4.x 起的行为，具体版本未验证）。</li>
+<li><code>init_name</code>，设备的初始名字。注册必须有合法名称，可初始化时给，也可由内核用「bus name + device ID」造。<code>device_add()</code> 里 <code>dev_set_name()</code> 之后立刻把它置 NULL（至少 v3.10 就是这样），名字改存 <code>kobj.name</code>，所以 <code>device_add</code> 之后（包括 probe 里）读名字要用 <code>dev_name()</code>，<code>dev-&gt;init_name</code> 已经是 NULL。</li>
 <li><code>type</code>，<code>struct device_type</code>，和 <code>kobj_type</code> 对 <code>kobject</code> 的关系一样。</li>
 <li><code>mutex</code>，保护对该设备及其驱动的调用，<code>probe</code> 期间也靠它串行化。</li>
 <li><code>bus</code>，设备属于哪个总线。</li>
@@ -601,14 +601,14 @@
 ├── kobject_uevent(&amp;dev-&gt;kobj, KOBJ_ADD)       # 广播 udev，用户空间看到新设备
 └── bus_probe_device(dev)                      # ★ 触发匹配
 </code></pre></div></code></pre>
-<p>倒数第二步和最后一步的顺序值得盯一眼：<strong>先广播 uevent，再 probe</strong>。用户空间先于驱动 probe 看到设备目录，所以脚本别指望 <code>uevent</code> 一到设备就能用。</p>
+<p>倒数第二步和最后一步的顺序注意一下：<strong>先广播 uevent，再 probe</strong>。用户空间先于驱动 probe 看到设备目录，所以脚本别指望 <code>uevent</code> 一到设备就能用。</p>
 <p><code>bus_add_device</code> 是 bus 模块负责的部分（<code>drivers/base/base.h</code> 声明、<code>drivers/base/bus.c</code> 实现）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/base.h, line 106 */</span>
 <span class="hljs-keyword">extern</span> <span class="hljs-type">int</span> <span class="hljs-title function_">bus_add_device</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>;
 </code></pre></div></code></pre>
 <p>四步：调内部 <code>device_add_attrs</code>，把 <code>bus-&gt;dev_attrs</code> 的默认属性加到设备目录下（<code>/sys/devices/xxx/xxx_device/</code>）；<code>sysfs_create_link</code> 把设备的真实目录链接进 bus 的 devices 目录，得到 <code>/sys/bus/spi/devices/spi1.0 -&gt; ../../../devices/platform/s3c64xx-spi.1/spi_master/spi1/spi1.0</code>；<code>sysfs_create_link</code> 在设备目录里建一个名为 <code>subsystem</code> 的链接指向 bus 目录，得到 <code>/sys/devices/platform/alarm/subsystem -&gt; ../../../bus/platform</code>；把设备指针塞进 <code>bus-&gt;priv-&gt;klist_devices</code>。</p>
 <p>最后一步是整个设备模型的关键动作之一：<strong>这条 klist 就是后面 <code>driver_attach</code> 遍历的对象</strong>。设备进了链表，新驱动注册时才能找到它。</p>
-<p><code>dev_set_name</code> 那里有个坑：3.x 里 <code>init_name</code> 一直可用，4.x 之后 <code>device_add</code> 结束时会把 <code>init_name</code> 置为 NULL，此后名字只能从 <code>kobject</code> 里取。你在驱动里缓存 <code>dev-&gt;init_name</code> 指针会在 4.x 上拿到 NULL（具体重构版本未验证）。</p>
+<p><code>dev_set_name</code> 那里有个坑：<code>device_add()</code> 先把 <code>init_name</code> 拷进 <code>kobject</code>，紧接着就把它置 NULL（v3.10 <code>core.c</code> 第 1024-1026 行就是这样），不是 4.x 才有的行为。你在驱动里缓存 <code>dev-&gt;init_name</code> 指针，<code>device_add</code> 之后拿到的是 NULL；名字只能从 <code>kobject</code> 里取。</p>
 <p>设备注册还有个变体 <code>device_create</code>，把分配、初始化、注册打包：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/device.h（3.x 形态，原型示意） */</span>
 <span class="hljs-keyword">struct</span> device *<span class="hljs-title function_">device_create</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> class *class, <span class="hljs-keyword">struct</span> device *parent,
@@ -656,7 +656,7 @@
 <p><code>platform_driver_register</code> 做的事是填好内嵌的 <code>struct device_driver</code> 的 <code>bus</code> 指针（指向 <code>platform_bus_type</code>），然后调 <code>driver_register</code>。<strong><code>bus</code> 指针必须在 <code>driver_register</code> 之前设好</strong>，因为 <code>bus_add_driver</code> 第一件事就是解引用 <code>drv-&gt;bus-&gt;p</code>。自己手写裸 <code>device_driver</code> 忘了填 <code>bus</code>，会在 <code>bus_add_driver</code> 里直接崩。</p>
 <p><code>driver_register</code> 的返回值只反映「驱动对象是否注册成功」，<strong>不反映「有没有配到设备」</strong>：<code>driver_attach</code> 的返回值被丢弃，连 <code>-EPROBE_DEFER</code> 都传不出来。判断配没配到，看 sysfs 里那条符号链接，或者在自己 probe 里打日志。第十二章展开。</p>
 <h2 id="八匹配的核心bus_type-match" tabindex="-1">八、匹配的核心：bus_type-&gt;match <a class="header-anchor" href="#八匹配的核心bus_type-match"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>匹配的全部逻辑可以压成一句话：<strong>遍历对方那条 klist，对每个候选调一次 <code>bus-&gt;match(dev, drv)</code>，返回非零就 bind</strong>。</p>
+<p>匹配的全部逻辑就是：<strong>遍历对方那条 klist，对每个候选调一次 <code>bus-&gt;match(dev, drv)</code>，返回非零就 bind</strong>。</p>
 <p>所谓双向，是两个入口各走一遍：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>方向 A：设备先到，驱动后到
   device_register → device_add → bus_probe_device(dev) → device_attach(dev)
@@ -670,8 +670,8 @@
             └─ 对 bus-&gt;p-&gt;klist_devices 里每个 dev：
                   bus_match(dev, drv)  → 命中则 really_probe(dev, drv)
 </code></pre></div></code></pre>
-<p>两个方向最终汇到同一个 <code>really_probe</code>，但<strong>遍历的对象不同</strong>。写驱动最常见的错判就是「我的驱动 register 返回 0，怎么 probe 没跑」——因为设备还没注册，方向 A 没触发，方向 B 又在那时没找到对象。反过来，设备注册时驱动模块还没 insmod，那一次 <code>device_attach</code> 也没配到。两边必须都到齐。</p>
-<p><code>bus_match</code> 本身的实现很薄：它加锁、在驱动的设备链表和 bus 之间做一致性检查，然后转手调 <code>bus-&gt;match</code>。真正决定成败的是各 bus 自己的 <code>match</code> 实现。以素材里 platform bus 的形态为例：</p>
+<p>两个方向最终汇到同一个 <code>really_probe</code>，但<strong>遍历的对象不同</strong>。写驱动最常见的错判就是「我的驱动 register 返回 0，怎么 probe 没跑」：设备还没注册，方向 A 没触发，方向 B 又在那时没找到对象。反过来，设备注册时驱动模块还没 insmod，那一次 <code>device_attach</code> 也没配到。两边必须都到齐。</p>
+<p>v3.10 里负责这一步的是 <code>drivers/base/base.h</code> 的 <code>driver_match_device(drv, dev)</code>，实现只有一行：<code>return drv-&gt;bus-&gt;match ? drv-&gt;bus-&gt;match(dev, drv) : 1;</code>，没有加锁也没有一致性检查；bus 没实现 <code>match</code> 时默认算匹配。真正决定成败的是各 bus 自己的 <code>match</code> 实现。以素材里 platform bus 的形态为例：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/platform.c（3.x 形态，示意） */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">platform_match</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-keyword">struct</span> device_driver *drv)</span>
 {
@@ -808,7 +808,7 @@
 </tr>
 </tbody>
 </table></div><p>最后一种很特殊：它跳过 <code>match</code>，直接把驱动绑上去。<code>device_bind_driver</code> 只做绑定和 probe，不做任何匹配判定。自己写虚拟总线或做兼容适配时才会用，普通驱动别用。</p>
-<p>为什么 probe 是 bus 模块实现的？因为 device 和 device_driver 都挂 bus 上，只有 bus 知道该给谁配谁。这个解释在素材里就一句话，但它决定了代码归属：<code>really_probe</code>、<code>driver_probe_device</code>、<code>device_attach</code>、<code>driver_attach</code> 全在 <code>drivers/base/dd.c</code>（<code>dd</code> = driver/driver binding &amp; device driver），不在 <code>core.c</code> 也不在 <code>bus.c</code>。</p>
+<p>为什么 probe 是 bus 模块实现的？因为 device 和 device_driver 都挂 bus 上，只有 bus 知道该给谁配谁。这个解释在素材里只有一句，但它决定了代码归属：<code>really_probe</code>、<code>driver_probe_device</code>、<code>device_attach</code>、<code>driver_attach</code> 全在 <code>drivers/base/dd.c</code>（<code>dd</code> = device/driver 绑定），不在 <code>core.c</code> 也不在 <code>bus.c</code>。</p>
 <p><code>drivers_autoprobe</code> 是唯一的全局开关。每个 bus 一个，默认 1，开放到 <code>/sys/bus/&lt;bus&gt;/drivers_autoprobe</code>。置 0 之后新注册的设备和驱动都不会自动 probe，得手动触发：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>echo 0 &gt; /sys/bus/platform/drivers_autoprobe
 echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设备的匹配
@@ -825,17 +825,18 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
 <p><code>really_probe</code> 是最终的绑定动作。素材给的是 3.x 形态：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>really_probe(dev, drv)
 ├── dev-&gt;driver = drv                       # 先把指针挂上
+├── pinctrl_bind_pins(dev)                  # 绑定引脚（3.10 就有）
 ├── driver_sysfs_add(dev)                   # 建 dev/driver 双向符号链接
-├── bus-&gt;probe(dev)（非空时）                # 总线级初始化，失败回滚
-├── drv-&gt;probe(dev)                         # ★ 真正的驱动入口
-├── 成功：dev-&gt;driver 保持不变，返回 0
-└── 失败：devres_release_all / drv-&gt;remove / pm 清理 → dev-&gt;driver = NULL
+├── if (dev-&gt;bus-&gt;probe) dev-&gt;bus-&gt;probe(dev);      # 二选一
+│   else if (drv-&gt;probe) drv-&gt;probe(dev);           # ★ platform/SPI 走这条
+├── 成功：driver_bound(dev)，返回 1
+└── 失败：devres_release_all → driver_sysfs_remove → dev-&gt;driver = NULL → dev_set_drvdata(NULL)
 </code></pre></div></code></pre>
 <p>几处版本差异必须逐处标：</p>
 <ul>
-<li><code>driver_sysfs_add</code> 的位置在 4.x 被重构过。3.x 里它紧跟在 <code>dev-&gt;driver = drv</code> 之后、<code>bus-&gt;probe</code> 之前；4.x 之后挪到了 <code>call_driver_probe</code> 之后（4.21 附近，版本未完全验证）。后果是 sysfs 里 <code>driver</code> 符号链接出现的时机变了。</li>
+<li><code>driver_sysfs_add</code> 一直在 probe 调用之前：3.10 里在 <code>dev-&gt;driver = drv</code>、<code>pinctrl_bind_pins</code> 之后，<code>bus-&gt;probe</code>/<code>drv-&gt;probe</code> 之前；5.10 顺序相同；6.1 把 probe 抽成 <code>call_driver_probe()</code>，<code>driver_sysfs_add(dev)</code> 仍在它之前。并没有挪到 probe 之后。</li>
 <li><code>really_probe</code> 的签名保留 <code>(dev, drv)</code>，但 4.x 末/5.x 起内部多了 <code>dev-&gt;links</code> 的遍历（<code>device_links</code> 见第十二章）。</li>
-<li><code>devres_release_all</code> 的失败清理在 3.x 里只做 <code>dev-&gt;driver = NULL</code>；<code>drv-&gt;remove</code> 的调用条件在 4.x 后变过。写驱动时按「失败清理会发生」来假设，别依赖具体调了几次。</li>
+<li>probe 失败的清理（3.10）：<code>devres_release_all(dev)</code> → <code>driver_sysfs_remove(dev)</code> → <code>dev-&gt;driver = NULL</code> → <code>dev_set_drvdata(dev, NULL)</code>，最后把返回码统一改回 0 让下一个驱动再试；这一路并不调 <code>drv-&gt;remove</code>（<code>remove</code> 只在之后的 unbind 路径由 <code>device_release_driver()</code> 调）。返回 <code>-EPROBE_DEFER</code> 时打印 <code>Driver %s requests probe deferral</code> 并挂进 deferred 链表。</li>
 </ul>
 <p><code>driver_sysfs_add</code> 建的两条链接长这样：<code>/sys/bus/platform/drivers/xxx/a010000.serial -&gt; ../../../../devices/platform/a010000.serial</code>，反过来设备目录下有 <code>/sys/devices/platform/a010000.serial/driver -&gt; ../../../bus/platform/drivers/xxx</code>。两条链接互为证据。<strong>判断一个设备是否绑上驱动，看设备目录下有没有 <code>driver</code> 链接就够了</strong>。</p>
 <p>完整时序串起来（假设驱动模块先 insmod、设备后注册）：</p>
@@ -901,8 +902,8 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
   → 有设备 probe 成功 → driver_deferred_probe_trigger()
       → 调度 deferred_probe_work → 对 pending 里每个 dev 重跑 device_attach
 </code></pre></div></code></pre>
-<p>要点三个：重试次数无上限，<code>deferred_probe_timeout</code> 可配（debugfs 下）；超时后打一条 <code>probe deferral</code> 警告并把 pending/active 列表 dump 到 dmesg，这是排查「某设备一直没起来」的第一手材料。返回 <code>-EPROBE_DEFER</code> 是<strong>驱动自己的决定</strong>，不是 bus 的，典型场景是 <code>regulator_get</code>、<code>clk_get</code>、<code>reset_control_get</code>、<code>gpiod_get</code> 拿不到资源。3.x 之前没有这套机制，代码要么靠 <code>initcall</code> 顺序硬凑，要么在 probe 里返 <code>-ENODEV</code> 让设备彻底失败——读老代码看到「靠 link order 保证 probe 顺序」的注释，那就是 pre-deferred-probe 时代的遗留。</p>
-<p>deferred probe 与 <code>device_links</code> 的关系：<code>device_links</code>（设备间显式依赖，consumer/supplier）是 5.x 才引入的（5.0 附近的 <code>struct device_link</code>，版本未验证）。3.x 没这个概念，deferred probe 只靠重试而不是依赖图。所以老内核上依赖环表现为无限重试加超时警告，新内核上 device_links 能把环检测出来。</p>
+<p>要点三个：重试次数无上限。3.10 里只有 pending/active 链表，没有超时；后来版本（如 5.10 有 <code>driver_deferred_probe_timeout</code>）才加了超时，并把设备列在 debugfs 的 <code>devices_deferred</code> 里，这是排查「某设备一直没起来」的第一手材料。返回 <code>-EPROBE_DEFER</code> 是<strong>驱动自己的决定</strong>，不是 bus 的，典型场景是 <code>regulator_get</code>、<code>clk_get</code>、<code>reset_control_get</code>、<code>gpiod_get</code> 拿不到资源。3.x 之前没有这套机制，代码要么靠 <code>initcall</code> 顺序硬凑，要么在 probe 里返 <code>-ENODEV</code> 让设备彻底失败。读老代码看到「靠 link order 保证 probe 顺序」的注释，那就是 pre-deferred-probe 时代的遗留。</p>
+<p>deferred probe 与 <code>device_links</code> 的关系：<code>device_links</code>（设备间显式依赖，consumer/supplier）不是 5.x 才有的：v4.9 的 <code>device.h</code> 里还没有，v4.14 已经有了（两者的中间版本引入，具体 commit 未核）。3.x 没这个概念，deferred probe 只靠重试而不是依赖图，所以老内核上依赖环表现为无限重试；新内核上 device_links 能把依赖关系描述出来（环检测是否由它拦下，未逐行验证）。</p>
 <p><code>driver_register</code> 与 deferred 的关系说全：<code>driver_attach</code> 内部对每个设备的尝试是串行 <code>driver_probe_device</code>，返回值（包括 <code>-EPROBE_DEFER</code>）在 <code>bus_for_each_dev</code> 回调里被当作「继续下一个」，最终 <code>driver_attach</code> 返回 0。<strong>从 <code>driver_register</code> 的返回值永远看不出 defer 发生过</strong>。要判断，只能看 <code>/sys/devices/.../driver</code> 链接在不在，或者 dmesg 里的 <code>probe deferral</code>。</p>
 <h2 id="十三驱动的注销与设备的移除" tabindex="-1">十三、驱动的注销与设备的移除 <a class="header-anchor" href="#十三驱动的注销与设备的移除"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这两个动作是 <code>register</code> 的镜像，但顺序与对称性不同。</p>
@@ -921,18 +922,20 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
 <p><code>bus_remove_driver</code> 的步骤：从 bus 的 <code>klist_drivers</code> 里摘掉；遍历这个驱动已绑上的所有设备（<code>driver_private-&gt;klist_devices</code>），对每个调 <code>device_release_driver(dev)</code>，最终 <code>drv-&gt;remove(dev)</code> 并清 <code>dev-&gt;driver</code>；删除 sysfs 里的 driver 目录以及 <code>bind</code>/<code>unbind</code>/<code>uevent</code>；释放 <code>driver_private</code>。</p>
 <p>顺序上有个细节：驱动注销时<strong>先解绑所有设备，再删自己的目录</strong>。所以 <code>remove</code> 回调执行时，sysfs 里驱动目录还在，设备目录里的 <code>driver</code> 链接也还在。在 <code>remove</code> 里靠这两条链接判断状态的代码是安全的。</p>
 <p>设备的移除：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/core.c（3.x 形态，示意） */</span>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* drivers/base/core.c（3.10 形态，按实际顺序节选） */</span>
 <span class="hljs-type">void</span> <span class="hljs-title function_">device_del</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev)</span>
 {
-    kobject_uevent(&amp;dev-&gt;kobj, KOBJ_REMOVE);   <span class="hljs-comment">/* 1. 先通知，后干活 */</span>
+    <span class="hljs-comment">/* 先通知 bus_notifier、清 devtmpfs 节点、撤 dpm 目录 */</span>
     ...
-    device_release_driver(dev);          <span class="hljs-comment">/* 2. 解绑，内部调 drv-&gt;remove(dev) */</span>
-    bus_remove_device(dev);              <span class="hljs-comment">/* 摘 bus 链表、删 devices 链接 */</span>
-    device_remove_class_symlinks(dev);   <span class="hljs-comment">/* 删 class 链接 */</span>
-    device_remove_file(dev, &amp;dev_attr_uevent);   <span class="hljs-comment">/* 3. 撤 sysfs 属性与目录 */</span>
+    device_remove_class_symlinks(dev);   <span class="hljs-comment">/* 调 class_interface 的 remove_dev，摘 class 链接 */</span>
+    device_remove_file(dev, &amp;uevent_attr);   <span class="hljs-comment">/* 撤 uevent 属性 */</span>
     device_remove_attrs(dev);
-    dpm_sysfs_remove(dev);
+    bus_remove_device(dev);              <span class="hljs-comment">/* 摘 bus 链表/devices 链接；里面调 device_release_driver → drv-&gt;remove */</span>
     device_pm_remove(dev);
+    driver_deferred_probe_del(dev);
+    ...
+    kobject_uevent(&amp;dev-&gt;kobj, KOBJ_REMOVE);   <span class="hljs-comment">/* 最后才广播 */</span>
+    cleanup_device_parent(dev);
     kobject_del(&amp;dev-&gt;kobj);             <span class="hljs-comment">/* /sys/devices 下目录消失 */</span>
     ...
 }
@@ -943,7 +946,7 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
     put_device(dev);                     <span class="hljs-comment">/* 引用计数减一，归零走 release */</span>
 }
 </code></pre></div></code></pre>
-<p>顺序上和 <code>device_add</code> 相反，但有个不对称必须记住：<strong><code>device_del</code> 先发 <code>KOBJ_REMOVE</code> 再解绑</strong>。用户空间收到「设备消失」通知时，<code>drv-&gt;remove</code> 还没跑。udev 规则里做卸载清理的脚本要预期这个窗口。</p>
+<p>顺序上和 <code>device_add</code> 相反（3.10 的实际顺序见上面的节选）：<strong><code>bus_remove_device()</code> 里先 <code>device_release_driver()</code> 解绑并调 <code>drv-&gt;remove</code>，然后才 <code>kobject_uevent(KOBJ_REMOVE)</code></strong>。所以用户空间收到「设备消失」通知时，驱动通常已经解绑了；反过来说，<code>remove</code> 回调执行期间设备目录还在，可以读 sysfs 属性。</p>
 <p><code>device_release_driver</code> 内部对 <code>dev-&gt;mutex</code> 加锁，再调 <code>drv-&gt;remove</code>。所以 <code>remove</code> 回调的上下文与 <code>probe</code> 一致：进程上下文、持 <code>dev-&gt;mutex</code>。</p>
 <p>注销路径最容易踩的两个坑：</p>
 <ul>
@@ -952,7 +955,7 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
 </ul>
 <h2 id="十四struct-class-的字段与作用" tabindex="-1">十四、struct class 的字段与作用 <a class="header-anchor" href="#十四struct-class-的字段与作用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前三个注册表都对应实实在在的东西，<code>class</code> 是虚拟的，纯粹为了抽象设备共性。</p>
-<p>用班级打比方：一群知识需求相似的人聚在一起就是个班。班级有自己的名称（比如 295），但离开学生（device）就没有存在意义。班级存在的最大意义是课程——老师讲一遍，全班都听到。如果每个学生各自在家学，就要为每人请一个老师讲一遍相同内容。</p>
+<p>用班级打比方：一群知识需求相似的人聚在一起就是个班。班级有自己的名称（比如 295），但离开学生（device）就没有存在意义。班级存在的最大意义是课程：老师讲一遍，全班都听到。如果每个学生各自在家学，就要为每人请一个老师讲一遍相同内容。</p>
 <p>设备模型里的 <code>class</code> 提供的就是这个：相似的 device（学生）需要向用户空间提供相似的接口（课程）。每个设备的驱动自己实现一遍，内核就有大量冗余代码。class 说，我来实现，你们会用就行。内核注释写得很清楚：<code>A class is a higher-level view of a device that abstracts out low-level implementation details</code>（<code>include/linux/device.h</code>，素材标 line 326）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/device.h, line 332（3.x 形态） */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-keyword">class</span> {</span>
@@ -1049,8 +1052,8 @@ echo xxx_device &gt; /sys/bus/platform/drivers_probe      # 手动触发某设�
 };
 </code></pre></div></code></pre>
 <p>它允许 class 的使用方在「该 class 下有设备添加或移除」时收到通知。回调里做什么都行，例如改名、补节点，由具体实现决定。<code>add_dev</code> 返回 <code>int</code>、<code>remove_dev</code> 返回 <code>void</code>，两个签名不对称，写的时候别照抄错。</p>
-<p>设备注册时与 class 相关的动作，全部在 <code>device_add</code>（<code>drivers/base/core.c</code>）里：调 <code>device_add_class_symlinks</code> 建符号链接（class 目录下指向设备的链接，设备目录下名为 <code>subsystem</code> 指向 class 的链接）；调 <code>device_add_attrs</code> 添加 <code>class-&gt;dev_attrs</code> 指定的属性；该 class 若有 <code>add_dev</code> 回调就调它。</p>
-<p>第三条要盯一眼：<strong><code>class_interface</code> 的回调在设备注册路径上同步调用</strong>，不在独立工作队列里。<code>add_dev</code> 里做耗时操作会拖慢 <code>device_register</code>。</p>
+<p>设备注册时与 class 相关的动作，全部在 <code>device_add</code>（<code>drivers/base/core.c</code>）里：调 <code>device_add_class_symlinks</code> 建符号链接（class 目录下指向设备的链接，设备目录下名为 <code>subsystem</code> 指向 class 的链接）；<code>device_add_attrs</code> 里把 <code>class-&gt;dev_attrs</code>（新内核是 <code>dev_groups</code>）的属性加进来；挂在 class 上的每个 <code>class_interface</code>，若有 <code>add_dev</code> 回调也会被同步调用（v3.10 里这一步在 <code>bus_probe_device()</code> 之后）。</p>
+<p>第三条要注意：<strong><code>class_interface</code> 的回调在设备注册路径上同步调用</strong>，不在独立工作队列里。<code>add_dev</code> 里做耗时操作会拖慢 <code>device_register</code>。</p>
 <p>class 注册的完整用法，写到驱动里就三段：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-keyword">class</span> *<span class="hljs-title">xxx_class</span>;</span>
 
@@ -1268,7 +1271,7 @@ device_register(&amp;x-&gt;dev);        <span class="hljs-comment">/* 内部含 
 </tbody>
 </table></div><p>「设备发现」这部分每一层的实现都在各自的 bus 里，本文只讲它们和四个注册表的交界：</p>
 <ul>
-<li>PCI：<code>pci_scan_bus</code> 走配置空间，每个 function 建一个 <code>struct pci_dev</code>（内嵌 <code>struct device</code>），最后 <code>pci_bus_add_devices</code> 逐个 <code>device_register</code>。bus 是 <code>pci_bus_type</code>，<code>match</code> 用 <code>pci_device_id</code> 表。</li>
+<li>PCI：<code>pci_scan_bus</code> 走配置空间，每个 function 建一个 <code>struct pci_dev</code>（内嵌 <code>struct device</code>），<code>pci_device_add()</code> 里就调 <code>device_add(&amp;dev-&gt;dev)</code>；之后 <code>pci_bus_add_devices</code> 逐个 <code>device_attach</code> 触发绑定。bus 是 <code>pci_bus_type</code>，<code>match</code> 用 <code>pci_device_id</code> 表。</li>
 <li>USB：<code>usb_new_device</code> 读设备描述符，<code>usb_set_configuration</code> 里为每个 interface 建 <code>struct usb_interface</code>，然后 <code>device_add</code>。bus 是 <code>usb_bus_type</code>，<code>match</code> 先比 <code>id_table</code> 的 VID/PID/class，再比 device class。</li>
 <li>平台设备：设备树在 <code>of_platform_populate</code> 时把每个 <code>compatible</code> 节点展开成 <code>platform_device</code>；老写法靠板级文件里一张表。细节见《设备树》。</li>
 </ul>
@@ -1281,7 +1284,7 @@ device_register(&amp;x-&gt;dev);        <span class="hljs-comment">/* 内部含 
       → 按 MODALIAS 调 modprobe 加载驱动
 </code></pre></div></code></pre>
 <p><code>MODALIAS</code> 是自动加载的钩子。<code>modprobe</code> 读 <code>/lib/modules/$(uname -r)/modules.alias</code>，里面是 <code>alias platform:xxx xxx_driver</code> 这样的行，由 <code>MODULE_DEVICE_TABLE(platform, xxx_id_table)</code> 生成。所以驱动里漏了这个宏，热插拔时设备永远等不到驱动，只能手动 <code>insmod</code>，而且表面上看不出任何错误。</p>
-<p><code>uevent</code> 的回调链有三层，按顺序叠加：<code>bus_type-&gt;uevent</code>（bus 特有变量）→ <code>device_type-&gt;uevent</code>（类型特有）→ <code>class-&gt;dev_uevent</code>（功能特有）。三层都能往 <code>env</code> 里加键值，冲突时后者覆盖前者（具体顺序见 <code>drivers/base/core.c</code> 的 <code>dev_uevent</code>，此处未逐行验证）。</p>
+<p><code>uevent</code> 的回调链有三层，v3.10 的 <code>dev_uevent()</code> 里顺序是：<code>bus_type-&gt;uevent</code>（bus 特有变量）→ <code>class-&gt;dev_uevent</code>（功能特有，排在 type 前面）→ <code>device_type-&gt;uevent</code>（类型特有）。三层都用 <code>add_uevent_var()</code> 往 env 里加键值，重复的 key 不会被覆盖，而是各占一项，所以别在不同层级重复加同一个键。</p>
 <p>热插拔排查的四步：设备有没有被发现（dmesg 里有枚举日志吗）→ 注册成功了吗（<code>/sys/devices/...</code> 目录在吗）→ 配到驱动了吗（<code>/sys/devices/.../driver</code> 链接在吗）→ 用户空间收到通知了吗（<code>udevadm monitor</code> 里有没有 <code>KOBJ_ADD</code>）。第 3 步失败最常见，原因就三类：<code>name</code>/<code>id_table</code> 写错、<code>MODULE_DEVICE_TABLE</code> 漏了、驱动模块没装进 initramfs。</p>
 <h2 id="二十易错点速查" tabindex="-1">二十、易错点速查 <a class="header-anchor" href="#二十易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排，每条都对应前面某一章。</p>
@@ -1327,7 +1330,7 @@ device_register(&amp;x-&gt;dev);        <span class="hljs-comment">/* 内部含 
 <tr>
 <td>6</td>
 <td><code>probe</code> 里读 <code>dev-&gt;init_name</code> 是 NULL</td>
-<td>4.x 起 <code>device_add</code> 结束时置空</td>
+<td><code>device_add</code> 设完名字就把它置空，至少 3.10 已如此</td>
 <td>用 <code>dev_name(dev)</code></td>
 </tr>
 <tr>
@@ -1375,17 +1378,17 @@ device_register(&amp;x-&gt;dev);        <span class="hljs-comment">/* 内部含 
 <tr>
 <td>14</td>
 <td><code>remove</code> 里访问已释放的 <code>drvdata</code></td>
-<td><code>device_del</code> 先发 <code>KOBJ_REMOVE</code> 再解绑，用户空间与 <code>remove</code> 并发</td>
+<td>设备注销路径（<code>bus_remove_device → device_release_driver</code>）调 <code>remove</code> 后还会继续清理，用户空间也可能同时在用</td>
 <td>清理逻辑按「随时被调」写；用 <code>devm_*</code> 管资源</td>
 </tr>
 <tr>
 <td>15</td>
 <td>自定义 bus 的 <code>match</code> 返回非零但 probe 不跑</td>
-<td><code>bus-&gt;probe</code> 存在且返回失败</td>
-<td>虚拟 bus 就把 <code>bus-&gt;probe</code>/<code>remove</code> 留空</td>
+<td><code>bus-&gt;probe</code> 非空时内核调它并跳过 <code>drv-&gt;probe</code>；它没实现或返回失败时驱动都不会跑</td>
+<td>虚拟 bus 就把 <code>bus-&gt;probe</code>/<code>remove</code> 留空，让内核走 <code>drv-&gt;probe</code></td>
 </tr>
 </tbody>
-</table></div><p>最后一条要展开一句：<code>really_probe</code> 里 <code>bus-&gt;probe(dev)</code> 是<strong>先于</strong> <code>drv-&gt;probe(dev)</code> 的，bus 的 probe 失败会直接回滚，<code>drv-&gt;probe</code> 根本不会被调用。自定义虚拟总线时如果随手写了 <code>bus-&gt;probe</code> 又没写好返回值，会出现「匹配成功但驱动不执行」的怪现象。</p>
+</table></div><p>最后一条要展开一句：<code>really_probe</code> 里是 <code>if (dev-&gt;bus-&gt;probe) ret = dev-&gt;bus-&gt;probe(dev); else if (drv-&gt;probe) ret = drv-&gt;probe(dev);</code>，<strong>二选一</strong>，不是先后各调一次。platform、SPI 的 <code>bus_type</code> 没实现 <code>probe</code>，所以走 <code>drv-&gt;probe</code>；PCI、I2C 的 <code>bus_type</code> 实现了 <code>probe</code>（<code>pci_device_probe</code>、<code>i2c_device_probe</code>），由它们在内部再调驱动注册的 probe。自定义虚拟总线时如果随手写了 <code>bus-&gt;probe</code> 又没在里面调驱动的 probe，就会出现「匹配成功但驱动 probe 不执行」的怪现象。</p>
 
                   </div>
                   

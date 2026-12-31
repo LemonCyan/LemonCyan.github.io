@@ -246,7 +246,7 @@ Type 2：hypervisor 是宿主 OS 上的进程或模块。KVM 属于这一类，�
 <li><code>KVM_INTERRUPT</code>：注入中断（x86 老接口）。</li>
 <li><code>KVM_SET_CPUID2</code>：设置 CPUID。</li>
 </ul>
-<p>三者的生命周期：系统 fd 常驻，VM fd 可以多个（一个进程可以管多台 VM），vCPU fd 每个 vCPU 一个。fd 关闭顺序有讲究：先关 vCPU，再关 VM，最后关 <code>/dev/kvm</code>。反过来的话内核里引用计数残留，模块可能卸载不掉。这是坑，记着。</p>
+<p>三者的生命周期：系统 fd 常驻，VM fd 可以多个（一个进程可以管多台 VM），vCPU fd 每个 vCPU 一个。fd 都是引用计数的，进程退出时内核自动清干净，一般不用操心关闭顺序。</p>
 <h3 id="ioctl-编号" tabindex="-1">ioctl 编号 <a class="header-anchor" href="#ioctl-编号"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>KVM 的 ioctl 走 <code>_IO(KVMIO, nr)</code> 编码，<code>KVMIO</code> 是 <code>0xAE</code>。比如：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> KVM_GET_API_VERSION       _IO(KVMIO,   0x00)</span>
@@ -303,8 +303,8 @@ Type 2：hypervisor 是宿主 OS 上的进程或模块。KVM 属于这一类，�
         } mmio;
         <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span> <span class="hljs-comment">/* KVM_EXIT_FAIL_ENTRY */</span>
             __u64 hardware_entry_failure_reason;
-            __u32 hardware_entry_failure_reason_msr;
-            __u8 padding[<span class="hljs-number">4</span>];
+            __u32 cpu;          <span class="hljs-comment">/* KVM_RUN_X86_SMM 置位时表示 CPU 号 */</span>
+            __u32 padding[<span class="hljs-number">6</span>];
         } fail_entry;
         <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span> <span class="hljs-comment">/* KVM_EXIT_IOAPIC_EOI */</span>
             __u8 <span class="hljs-built_in">vector</span>;
@@ -1145,7 +1145,7 @@ perf kvm --guest top                  <span class="hljs-comment"># Guest 内 hot
 <h3 id="常见瓶颈" tabindex="-1">常见瓶颈 <a class="header-anchor" href="#常见瓶颈"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ol>
 <li><strong>网络小包</strong>：每包一次 kick + 一次中断。上 vhost-net，开 <code>VIRTIO_NET_F_MRG_RXBUF</code>，调大 ring size，开 GRO/GSO。</li>
-<li><strong>块 IO 延迟</strong>：QEMU 线程模型是单线程，一个 vCPU 一个线程，IO 走 io-thread。用 <code>-object iothread</code> 加多队列。</li>
+<li><strong>块 IO 延迟</strong>：QEMU 的主循环是单线程的，vCPU 各占一个线程，IO 可配独立 iothread 线程。用 <code>-object iothread</code> 加多队列。</li>
 <li><strong>内存带宽</strong>：EPT 走两次翻译，TLB miss 翻倍。开大页（<code>-mem-prealloc</code> + hugetlbfs），绑 NUMA。</li>
 <li><strong>CPU 抢占</strong>：vCPU 线程被宿主调度走，Guest 里看到 steal time。用 <code>isolcpus</code>、<code>tuned</code>、<code>nohz_full</code>。</li>
 <li><strong>中断风暴</strong>：网卡中断全打到 CPU0。开 MSI-X 多向量，配 IRQ affinity。</li>

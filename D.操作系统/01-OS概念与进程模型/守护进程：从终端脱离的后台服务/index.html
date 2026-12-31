@@ -562,7 +562,7 @@ $ ps -o pid,ppid,pgid,sid,<span class="hljs-built_in">tty</span>,cmd -p $$
 </code></pre></div></code></pre>
 <p>这段代码里有几处容易被抄错。</p>
 <p><code>_exit(0)</code> 不是 <code>exit(0)</code>。<code>exit</code> 会刷 stdio 缓冲、跑 <code>atexit</code> 钩子，而此时缓冲区里还有父进程留下的半行日志，刷两遍就重复了。<code>_exit</code> 直接走系统调用。</p>
-<p><code>close_all_fds</code> 从 3 开始，不能碰 0、1、2。这两个数字后面要交给 <code>dup2</code> 重新占位。</p>
+<p><code>close_all_fds</code> 从 3 开始，不能碰 0、1、2。这三个编号后面要交给 <code>dup2</code> 重新占位。</p>
 <p><code>dup2</code> 之后必须 <code>close(fd)</code>，前提是 <code>fd &gt; 2</code>。否则 fd 3 也指向 <code>/dev/null</code>，白占一个。更麻烦的是如果先 <code>close(0)</code> 再 <code>open(&quot;/dev/null&quot;)</code>，新 fd 正好拿到 0，此时 <code>dup2(fd, 0)</code> 等于自己复制自己，<code>close(fd)</code> 就把唯一的标准输入也关了。</p>
 <p><code>SIGPIPE</code> 要忽略。守护进程往一个已关闭的 socket 写日志，默认动作是直接终止进程。</p>
 <p>七步里第 4 到 7 步可以按需裁剪。第 1 到 3 步不行，缺一步就留隐患，下一章讲为什么。</p>
@@ -791,7 +791,7 @@ dup2(fd, STDERR_FILENO);
 }
 </code></pre></div></code></pre>
 <p><code>printf</code>、<code>malloc</code>、<code>syslog</code> 都不是异步信号安全的。信号打断主循环时，这些函数的内部状态正处在半成品阶段，在 handler 里再调一次就会破坏它。<code>syslog</code> 尤其危险，它内部有锁和 socket 状态。所以 handler 只置 <code>volatile sig_atomic_t</code>，实际动作留给主循环。</p>
-<p><code>SA_RESTART</code> 让被信号打断的系统调用自动重启，省掉一堆 <code>EINTR</code> 判断。代价是 <code>pause()</code>、<code>sleep()</code> 这类调用不再被信号唤醒，得配 <code>sigsuspend()</code> 或者换 <code>signalfd()</code>。</p>
+<p><code>SA_RESTART</code> 让被信号打断的系统调用自动重启，省掉一堆 <code>EINTR</code> 判断。但 <code>pause()</code> 不受它影响——无论设没设 <code>SA_RESTART</code>，<code>pause()</code> 都会被信号唤醒并返回 <code>EINTR</code>，<code>sleep()</code> 同理提前返回。所以上面骨架里「置 flag + <code>pause()</code>」的写法配不配 <code>SA_RESTART</code> 都能工作；需要自动重启的是 <code>read()</code>/<code>write()</code> 这类慢系统调用。真正要阻塞等信号，用 <code>sigsuspend()</code> 或者换 <code>signalfd()</code>。</p>
 <p>多线程进程里，信号递送给哪个线程是不确定的。要么在启动线程前统一屏蔽，要么用 <code>sigwait</code> 专门开一个线程收信号。单线程的守护进程不用管这个。</p>
 <h2 id="十一日志记录syslog-与-journald" tabindex="-1">十一、日志记录：syslog 与 journald <a class="header-anchor" href="#十一日志记录syslog-与-journald"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>守护进程没有终端可写，日志必须交给系统。传统答案是 <code>syslog(3)</code> 三件套。</p>
@@ -969,7 +969,7 @@ journalctl -u mydaemon.service -o json-pretty
 <td><code>exec</code></td>
 <td><code>execve()</code> 成功之后才算</td>
 <td>想捕获「二进制不存在」这类错误</td>
-<td>未验证</td>
+<td>240</td>
 </tr>
 <tr>
 <td><code>forking</code></td>

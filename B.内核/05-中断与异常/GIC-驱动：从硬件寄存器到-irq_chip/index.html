@@ -920,7 +920,7 @@ IRQCHIP_DECLARE(msm_qgic2, <span class="hljs-string">&quot;qcom,msm-qgic2&quot;<
 <td>全部关闭</td>
 </tr>
 </tbody>
-</table></div><p>偏移算式拆开看：<code>GICD_ICFGRn</code> 一个字管 16 个中断，组号 <code>i/16</code>、字节偏移 <code>(i/16)*4 = i/4</code>；<code>GICD_IPRIORITYRn</code> 一字节管一个中断，第 <code>i</code> 个就在基址 <code>+i</code>；<code>GICD_ICENABLERn</code> 一位管一个中断，组号 <code>i/32</code>、字节偏移 <code>(i/32)*4 = i/8</code>。优先级 <code>0xa0</code>，数值越小优先级越高，<code>0xa0</code> 属于偏低的中间档。这些都是缺省值，后面各设备驱动初始化时还会按需改，触发类型尤其常被 DTS 里 <code>interrupts</code> 的第三格覆盖。<code>GIC_DIST_CONFIG</code> 那趟写 0 的语义：<code>GICD_ICFGRn</code> 每 2 位里低 1 位是配置位，高位在 SPI 上是保留位，写 0 表示 level-sensitive。注释里那句 <code>active low</code> 是照抄来的措辞，<code>GICD_ICFGRn</code> 只管 level / edge，极性由外设侧信号决定，这条注释容易误导。</p>
+</table></div><p>偏移算式拆开看：<code>GICD_ICFGRn</code> 一个字管 16 个中断，组号 <code>i/16</code>、字节偏移 <code>(i/16)*4 = i/4</code>；<code>GICD_IPRIORITYRn</code> 一字节管一个中断，第 <code>i</code> 个就在基址 <code>+i</code>；<code>GICD_ICENABLERn</code> 一位管一个中断，组号 <code>i/32</code>、字节偏移 <code>(i/32)*4 = i/8</code>。优先级 <code>0xa0</code>，数值越小优先级越高，<code>0xa0</code> 属于偏低的中间档。这些都是缺省值，后面各设备驱动初始化时还会按需改，触发类型尤其常被 DTS 里 <code>interrupts</code> 的第三格覆盖。<code>GIC_DIST_CONFIG</code> 那趟写 0 的语义：<code>GICD_ICFGRn</code> 每 2 位里高 1 位（bit 2n+1）是配置位，0 表示 level-sensitive、1 表示 edge；低 1 位（bit 2n）在 SPI 上是保留位，写 0 不碰它（<code>confmask = 0x2 &lt;&lt; ((irq % 16) * 2)</code> 取的就是这个高位）。注释里那句 <code>active low</code> 是照抄来的措辞，<code>GICD_ICFGRn</code> 只管 level / edge，极性由外设侧信号决定，这条注释容易误导。</p>
 <h2 id="十cpu-interface-初始化gic_cpu_init" tabindex="-1">十、CPU Interface 初始化：gic_cpu_init <a class="header-anchor" href="#十cpu-interface-初始化gic_cpu_init"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">gic_cpu_init</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gic_chip_data *gic)</span>
 {
@@ -1170,13 +1170,13 @@ IRQCHIP_DECLARE(msm_qgic2, <span class="hljs-string">&quot;qcom,msm-qgic2&quot;<
 </tr>
 <tr>
 <td>7</td>
-<td><code>handle_fasteoi_irq</code> → mask_irq → handler</td>
+<td><code>handle_fasteoi_irq</code> → <code>handle_irq_event</code> 直接调 handler（只有 <code>IRQS_ONESHOT</code> 才先 <code>mask_irq</code>）</td>
 <td><code>handle_percpu_devid_irq</code> → handler</td>
 </tr>
 <tr>
 <td>8</td>
-<td>unmask_irq</td>
-<td>不 unmask，per-CPU 中断常驻使能</td>
+<td>非 oneshot 不 mask / unmask，handler 返回后直接进 EOI</td>
+<td>不 mask / unmask，per-CPU 中断常驻使能</td>
 </tr>
 <tr>
 <td>9</td>
@@ -1189,7 +1189,7 @@ IRQCHIP_DECLARE(msm_qgic2, <span class="hljs-string">&quot;qcom,msm-qgic2&quot;<
 <td>同左</td>
 </tr>
 </tbody>
-</table></div><p>第 7 步的 mask 是 fasteoi 形态带来的：它在 handler 执行期间把中断线关掉，防止同一来源在还没 EOI 的时候再进来。所以 SPI 的完整序列是 mask → handler → unmask → eoi。第 8 步 PPI 不 unmask，因为 per-CPU 中断的使能位在 <code>gic_cpu_config</code> 里一次性配好了，flow handler 不带 mask 语义，这一条和第十六小节呼应。第 9 步 EOI 的顺序很要命：level 中断的正确收尾是先清设备侧中断源、再 EOI，反了就进第五小节说的「EOI 完立刻又 pending」，中断风暴现场。</p>
+</table></div><p>fasteoi 形态的 SPI 没有每次中断都套 mask / unmask：读 <code>GICC_IAR</code> 时硬件已把中断转成 active，同一条中断在 EOI 之前不会再送给 CPU，所以 handler 直接跑，跑完 <code>cond_unmask_eoi_irq()</code> 直接调 <code>irq_eoi</code>；只有 <code>IRQS_ONESHOT</code> 才在 handler 前 <code>mask_irq</code>，跑完再补 unmask。PPI 走 <code>handle_percpu_devid_irq</code>，同样不带 mask 语义，使能位在 <code>gic_cpu_config</code> 里一次性配好，这一条和第十六小节呼应。第 9 步 EOI 的顺序很要命：level 中断的正确收尾是先清设备侧中断源、再 EOI，否则会进第五小节说的「EOI 完立刻又 pending」，中断风暴现场。</p>
 <h2 id="十四gic_set_type触发类型怎么配" tabindex="-1">十四、gic_set_type：触发类型怎么配 <a class="header-anchor" href="#十四gic_set_type触发类型怎么配"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">gic_set_type</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> irq_data *d, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> type)</span>
 {
@@ -1239,7 +1239,8 @@ IRQCHIP_DECLARE(msm_qgic2, <span class="hljs-string">&quot;qcom,msm-qgic2&quot;<
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><strong>两个前置拒绝。</strong> <code>gicirq &lt; 16</code> 直接 <code>-EINVAL</code>：SGI 固定边沿语义，配置位没有可改的余地。<code>type</code> 只接受 <code>IRQ_TYPE_LEVEL_HIGH</code> 和 <code>IRQ_TYPE_EDGE_RISING</code>，别的组合一律拒，低电平触发和下降沿触发在这版驱动里没有代码路径。<strong>位域定位。</strong> <code>GICD_ICFGRn</code> 每 2 位管一个中断，<code>(gicirq % 16) * 2</code> 定位到字内偏移。<code>confmask = 0x2 &lt;&lt; ...</code> 里的 <code>0x2</code> 有讲究：2 位里 bit0 是配置位（1 = edge，0 = level），bit1 在 SPI 上是保留位；写 <code>0x2</code> 而不是 <code>0x3</code>，就是只动配置位、不碰保留位。<code>confoff = (gicirq / 16) * 4</code> 是一组 16 个中断、每组 4 字节。</p>
+<p>3.17 里这段代码拆在两个文件：<code>irq-gic.c</code> 的 <code>gic_set_type()</code> 只做 <code>gicirq &lt; 16</code>、类型检查并加锁，真正读写 <code>GICD_ICFGRn</code> 的代码在 <code>irq-gic-common.c</code> 的 <code>gic_configure_irq()</code> 里，逻辑与上面一致。</p>
+<p><strong>两个前置拒绝。</strong> <code>gicirq &lt; 16</code> 直接 <code>-EINVAL</code>：SGI 固定边沿语义，配置位没有可改的余地。<code>type</code> 只接受 <code>IRQ_TYPE_LEVEL_HIGH</code> 和 <code>IRQ_TYPE_EDGE_RISING</code>，别的组合一律拒，低电平触发和下降沿触发在这版驱动里没有代码路径。<strong>位域定位。</strong> <code>GICD_ICFGRn</code> 每 2 位管一个中断，<code>(gicirq % 16) * 2</code> 定位到字内偏移。<code>confmask = 0x2 &lt;&lt; ...</code> 里的 <code>0x2</code> 有讲究：2 位里 bit1（每对里的高位）是配置位（1 = edge，0 = level），bit0 在 SPI 上是保留位；写 <code>0x2</code> 而不是 <code>0x3</code>，就是只动配置位、不碰保留位。<code>confoff = (gicirq / 16) * 4</code> 是一组 16 个中断、每组 4 字节。</p>
 <p><strong>读-改-写。</strong> <code>val</code> 读出来、改那 2 位、写回去，因为一个 32 位字装 16 个中断的配置，不能只写自己那两位而把别人的抹掉。<strong>disable → 改 → enable。</strong> 先读 <code>GICD_ISENABLERn</code> 判断当前是不是使能（那个寄存器可读，读回的是当前使能位图）；使能就先往 <code>GICD_ICENABLERn</code> 写 1 关掉，记下 <code>enabled = true</code>；改配置；再按 <code>enabled</code> 恢复。这是规范建议的顺序，理由很实在：<code>GICD_ICFGRn</code> 描述硬件怎么解释那根信号线，在一条已使能、正处在 pending 或 active 的线上中途改语义，硬件看到的是一个自相矛盾的状态。</p>
 <p><strong>厂商钩子在配置之前。</strong> 有些 SoC 的 GIC 集成需要额外动作（配 IO 复用、改外部 crossbar 极性），先让厂商代码铺好路，再改 GIC 自己的配置位。<code>val</code> 是读回来的完整字，只有自己那 2 位被动过，不会改别人的位；但两个核同时给同一个字里的不同中断配类型时，<code>irq_controller_lock</code> 保证串行。</p>
 <h2 id="十五gic_set_affinity中断绑到哪个核" tabindex="-1">十五、gic_set_affinity：中断绑到哪个核 <a class="header-anchor" href="#十五gic_set_affinity中断绑到哪个核"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1307,8 +1308,8 @@ IRQCHIP_DECLARE(msm_qgic2, <span class="hljs-string">&quot;qcom,msm-qgic2&quot;<
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><strong>(a)</strong> <code>irq_set_percpu_devid()</code> 打上 per-CPU devid 标记：per-CPU 中断的「已申请」状态是每核独立的，<code>request_percpu_irq()</code> 才能用。<strong>(b)</strong> handler 用 <code>handle_percpu_devid_irq</code>，不做 mask / unmask，直接在本地核上调 handler——PPI 本来就是本核的。<strong>(c)</strong> <code>IRQF_NOAUTOEN</code>：<code>request_irq</code> 之后不自动使能，PPI 的使能由驱动自己控制。<strong>(d)</strong> SPI 用 <code>handle_fasteoi_irq</code>，配 <code>IRQF_PROBE</code> 允许探测。<strong>(e)</strong> crossbar 型 SoC 的额外映射，<code>gic_routable_irq_domain_ops</code> 为 NULL 时这行要跳过（3.17 里靠编译配置或提前判空，逐字以本地源码为准）。</p>
-<p><strong>同一个 <code>gic_chip</code>，两种 flow handler。</strong> PPI 和 SPI 的 mask / unmask / eoi 语义其实一样，差别在通用层的处理流程：fasteoi 会替你做 mask-unmask 包裹，percpu devid 不做。这就是第十三小节那张时序表里第 7、8 步不同的原因。</p>
+<p><strong>(a)</strong> <code>irq_set_percpu_devid()</code> 打上 per-CPU devid 标记：per-CPU 中断的「已申请」状态是每核独立的，<code>request_percpu_irq()</code> 才能用。<strong>(b)</strong> handler 用 <code>handle_percpu_devid_irq</code>，不做 mask / unmask，直接在本地核上调 handler——PPI 本来就是本核的。<strong>(c)</strong> <code>IRQF_NOAUTOEN</code>：<code>request_irq</code> 之后不自动使能，PPI 的使能由驱动自己控制。<strong>(d)</strong> SPI 用 <code>handle_fasteoi_irq</code>，配 <code>IRQF_PROBE</code> 允许探测。<strong>(e)</strong> crossbar 型 SoC 的额外映射；3.17 的 <code>gic_routable_irq_domain_ops</code> 默认指向一套空实现，不会为 NULL。</p>
+<p><strong>同一个 <code>gic_chip</code>，两种 flow handler。</strong> PPI 和 SPI 的 mask / unmask / eoi 语义其实一样，差别在通用层的处理流程：fasteoi 对非 oneshot 中断不套 mask / unmask，handler 后直接 <code>irq_eoi</code>，oneshot 才包一层 mask / unmask；percpu devid 也不做。这就是第十三小节那张时序表里第 7、8 步不同的原因。</p>
 <h3 id="使能位banked-与非-banked" tabindex="-1">使能位：banked 与非 banked <a class="header-anchor" href="#使能位banked-与非-banked"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>PPI 和 SGI 的使能位（<code>GICD_ISENABLERn</code> 第 0 组）是 banked 的：每个核访问同一个地址，写的是自己那份。<code>gic_cpu_config()</code> 里那两个常量正因此才安全：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>writel_relaxed(<span class="hljs-number">0xffff0000</span>, base + GIC_DIST_ENABLE_CLEAR);  <span class="hljs-comment">/* 关 ID 16~31，只关本核的 PPI */</span>
@@ -1382,7 +1383,7 @@ writel_relaxed(<span class="hljs-number">0x0000ffff</span>, base + GIC_DIST_ENAB
 <td>触发方式，位域见下</td>
 </tr>
 </tbody>
-</table></div><p><strong>(a) 这里的 <code>+16</code> 只能对 PPI 成立。</strong> PPI 编号从 0 开始、硬件上占 16~31，加 16 正好对上；SPI 的编号从 0 开始、硬件上占 32 起，加 16 只到 16 起，差了一个 16。素材摘录的这段代码不完整，原文没给 SPI 分支。<strong>SPI 的偏移量本篇标为未验证</strong>，读源码时以 <code>irq-gic.c</code> 里 <code>gic_irq_domain_xlate</code> 的完整实现为准。<strong>(b)</strong> <code>IRQ_TYPE_SENSE_MASK</code> 取低 4 位得到触发方式，这个值最终传到 <code>gic_set_type()</code>：</p>
+</table></div><p><strong>(a) PPI 加 16，SPI 还要再加 16。</strong> PPI 编号从 0 开始、硬件上占 16~31，加 16 正好对上。SPI 在 <code>intspec[0] == 0</code> 时多走一步 <code>gic_routable_irq_domain_ops-&gt;xlate()</code>：默认实现 <code>gic_routable_irq_domain_xlate()</code> 只有一句 <code>*out_hwirq += 16</code>，所以 SPI 合计 <code>intspec[1] + 16 + 16 = intspec[1] + 32</code>，正好落在 32 起的硬件 SPI 区；crossbar 型 SoC 换掉这套 routable ops，算法跟着换。上面代码块是摘录，缺了 SPI 这一段。<strong>(b)</strong> <code>IRQ_TYPE_SENSE_MASK</code> 取低 4 位得到触发方式，这个值最终传到 <code>gic_set_type()</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>值</th>
@@ -1480,7 +1481,7 @@ writel_relaxed(<span class="hljs-number">0x0000ffff</span>, base + GIC_DIST_ENAB
         │
         └─ 回到 gic_handle_irq 循环顶部，再读 IAR
 </code></pre></div></code></pre>
-<p>这张图就是本篇所有章节的合流点。</p>
+<p>图里有两处要按正文修正：一是 <code>DTS: interrupts = &lt;0 42 4&gt;</code> 经 xlate 后 <code>hwirq = 42 + 32 = 74</code>（不是 42 + 16）；二是 <code>handle_fasteoi_irq</code> 对非 oneshot 的 SPI 不调 <code>gic_mask_irq()</code> / <code>gic_unmask_irq()</code>，直接是 <code>my_handler()</code> 后 <code>gic_eoi_irq()</code>。这张图就是本篇所有章节的合流点。</p>
 <h2 id="十八易错点速查" tabindex="-1">十八、易错点速查 <a class="header-anchor" href="#十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>

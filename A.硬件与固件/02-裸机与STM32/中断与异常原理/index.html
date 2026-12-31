@@ -892,8 +892,8 @@
 <li><strong>EINT</strong>：一部分中断线从中断控制器直接引出到 SoC 外面的芯片管脚，即外部中断管脚，可以灵活接按键这类外设；这根线上的有效信号可自定义（高电平 / 低电平 / 上升沿 / 下降沿 / 双边沿）。</li>
 <li><strong>中断号</strong>：SoC 里每个中断源连到中断控制器的线按固定顺序编号，这个号就是中断号。</li>
 </ul>
-<h2 id="九s3c2440-的外部中断vic-时代" tabindex="-1">九、S3C2440 的外部中断（VIC 时代） <a class="header-anchor" href="#九s3c2440-的外部中断vic-时代"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>2440 用的是老式 VIC，外部中断由四个寄存器管：</p>
+<h2 id="九s3c2440-的外部中断gic-之前" tabindex="-1">九、S3C2440 的外部中断（GIC 之前） <a class="header-anchor" href="#九s3c2440-的外部中断gic-之前"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<p>2440 的中断控制器是三星自研的（SRCPND / INTPND / PRIORITY 那套，见 batch_099 那篇），并不是 ARM PrimeCell VIC。外部中断由三个寄存器管：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>寄存器</th>
@@ -902,39 +902,35 @@
 </thead>
 <tbody>
 <tr>
-<td>EXTINT</td>
-<td>外部中断标志</td>
+<td>EXTINT0~EXTINT2</td>
+<td>触发方式配置：每引脚 2~3 位编码，000 低电平 / 001 高电平 / 01x 下降沿 / 10x 上升沿 / 11x 双边沿</td>
 </tr>
 <tr>
-<td>EXTWAKEUP / INTWAKE</td>
-<td>唤醒使能：让 EINT 把 CPU 从<strong>掉电模式</strong>叫醒</td>
+<td>EINTMASK</td>
+<td>外部中断屏蔽</td>
 </tr>
 <tr>
-<td>EXTMODE</td>
-<td>每个管脚选择<strong>电平 / 边沿</strong>触发</td>
-</tr>
-<tr>
-<td>EXTPOLAR</td>
-<td>极性：哪种电平或边沿有效</td>
+<td>EINTPEND</td>
+<td>外部中断挂起标志，<strong>写 1 清除</strong></td>
 </tr>
 </tbody>
-</table></div><p>注意 2440 把「触发方式」和「极性」<strong>拆成两个寄存器</strong>（EXTMODE + EXTPOLAR），而后面 4412 用一个 EXT_INT_CON 编码——这是两代芯片最直观的差别。</p>
-<h3 id="9.1-extint-的清除规则最容易踩的坑" tabindex="-1">9.1 EXTINT 的清除规则（最容易踩的坑） <a class="header-anchor" href="#9.1-extint-的清除规则最容易踩的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+</table></div><p>素材里出现的 EXTMODE / EXTPOLAR / EXTWAKEUP 这三个名字是 NXP LPC 系手册的寄存器（LPC 把「电平/边沿」和「极性」拆成两个寄存器），串到了 2440 这节里。2440 的极性与触发方式合在 EXTINT 的同一组编码里，和 4412 的 EXT_INT_CON 一样走编码路线，差别只在编码位数。</p>
+<h3 id="9.1-eintpend-的清除规则最容易踩的坑" tabindex="-1">9.1 EINTPEND 的清除规则（最容易踩的坑） <a class="header-anchor" href="#9.1-eintpend-的清除规则最容易踩的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ul>
-<li>向 EXTINT 的 EINT0~EINT3 位<strong>写 1 清除</strong>；</li>
-<li><strong>电平触发方式下，只有该管脚处于无效状态时才能清掉标志</strong>；</li>
-<li>一旦某位被置位并已执行处理代码，<strong>必须清零</strong>，否则这个 EINT 以后触发的事件<strong>不会被识别</strong>。</li>
+<li>向 EINTPEND 的对应位<strong>写 1 清除</strong>；</li>
+<li><strong>电平触发方式下，管脚电平仍有效时，清了也会立刻重新置位</strong>——先撤电平或改配置，再清标志；</li>
+<li>挂起位长期不清，后果是反复误触发。</li>
 </ul>
-<p>典型事故：用 EINT0 低电平把系统从掉电模式唤醒后，程序忘了复位 EINT0。结果<strong>以后任何唤醒掉电模式的操作都会失败</strong>——因为唤醒标志一直是「已触发」状态。</p>
-<h3 id="9.2-intwake唤醒与中断是解耦的" tabindex="-1">9.2 INTWAKE：唤醒与中断是解耦的 <a class="header-anchor" href="#9.2-intwake唤醒与中断是解耦的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>INTWAKE 使能 EINT / BOD / RTC 把 CPU 从掉电模式唤醒。但它和「中断能不能产生」是两件事：</p>
+<p>素材原文写的是「电平方式下只有管脚无效时才能清掉标志」「唤醒后必须复位标志，否则再也进不了掉电模式」——这两条的语义出自 LPC 系手册（EXTINT 与 EXTWAKE 的行为），在 2440 上的对应说法我没有逐条复核，标「未验证」。2440 侧通用的做法是：唤醒或处理完，把 EINTPEND 的相关位清一遍。</p>
+<h3 id="9.2-唤醒与中断是解耦的" tabindex="-1">9.2 唤醒与中断是解耦的 <a class="header-anchor" href="#9.2-唤醒与中断是解耦的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>素材用的寄存器名 INTWAKE 同样是 LPC 系的，2440 手册里没有这个寄存器。但「唤醒」与「中断」解耦这个观察本身成立：</p>
 <ul>
 <li>相关 EINTn <strong>必须映射到管脚</strong>才能实现掉电唤醒；</li>
-<li>但<strong>中断并不需要为了唤醒而在 VIC 中被使能</strong>。</li>
+<li>但<strong>中断并不需要为了唤醒而在中断控制器里被使能</strong>。</li>
 </ul>
-<p>于是有两种合法用法：① 只唤醒不产生中断（简单恢复场景）；② 产生中断但不唤醒。进入掉电模式前要重新编程管脚外部中断功能、选好触发方式与极性；唤醒后要把管脚恢复成原有的外设复用功能。</p>
-<h3 id="9.3-改-extmode--extpolar-的规则" tabindex="-1">9.3 改 EXTMODE / EXTPOLAR 的规则 <a class="header-anchor" href="#9.3-改-extmode--extpolar-的规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>当某中断在 VICIntEnable 中被禁止时，软件<strong>只能</strong>改 EXTMODE / EXTPOLAR 中对应位；<strong>重新使能前必须先向 EXTINT 写 1 清标志</strong>——因为改变激活方式或极性这个动作本身就可能把 EXTINT 位置位。漏这一步的症状是「改完触发方式，中断立刻误触发一次」。</p>
+<p>于是有两种合法用法：① 只唤醒不产生中断（简单恢复场景）；② 产生中断但不唤醒。进入掉电模式前要重新编程管脚外部中断功能、选好触发方式与极性；唤醒后要把管脚恢复成原有的外设复用功能。2440 上唤醒源的具体控制位我没有逐条核到，标「未验证」。</p>
+<h3 id="9.3-改触发方式配置的规则" tabindex="-1">9.3 改触发方式配置的规则 <a class="header-anchor" href="#9.3-改触发方式配置的规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>素材这条规则（中断被禁止时才能改配置；重新使能前必须先清挂起标志，因为改触发方式这个动作本身可能置标志）出自 LPC 系手册，VICIntEnable、EXTMODE、EXTPOLAR 都是 LPC 的寄存器名。2440 上的对应操作方向一致：改 EXTINT0~2 之前先清 EINTPEND、再开 INTMSK。确切的时序约束我没有在 2440 手册里逐条核到，标「未验证」。漏清标志的症状倒是通用的：「改完触发方式，中断立刻误触发一次」。</p>
 <h2 id="十exynos4412-的外部中断gpio--gic-全流程" tabindex="-1">十、Exynos4412 的外部中断：GPIO + GIC 全流程 <a class="header-anchor" href="#十exynos4412-的外部中断gpio--gic-全流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="10.1-gpio-侧四步" tabindex="-1">10.1 GPIO 侧四步 <a class="header-anchor" href="#10.1-gpio-侧四步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ol>
@@ -1052,7 +1048,7 @@ gic_handle_irq -&gt; handle_IRQ -&gt; generic_handle_irq() -&gt; generic_handle_
 </tr>
 <tr>
 <td>触发方式</td>
-<td>EXTMODE（电平/边沿）+ EXTPOLAR（极性）两个寄存器</td>
+<td>EXTINT0~2 双位编码（电平/边沿/极性一体）</td>
 <td>EXT_INT_CON 一个配置 + GIC 的 ICDICFR</td>
 <td>EXTI-&gt;RTSR / FTSR 两条寄存器</td>
 </tr>
@@ -1070,7 +1066,7 @@ gic_handle_irq -&gt; handle_IRQ -&gt; generic_handle_irq() -&gt; generic_handle_
 </tr>
 <tr>
 <td>取中断号</td>
-<td>读 VIC 地址寄存器</td>
+<td>读 INTOFFSET</td>
 <td>ICCIAR 低 10 bit</td>
 <td>读 SCB-&gt;ICSR 的 VECTACTIVE</td>
 </tr>
@@ -1100,8 +1096,8 @@ gic_handle_irq -&gt; handle_IRQ -&gt; generic_handle_irq() -&gt; generic_handle_
 <li><strong>裸机装向量表要求 0 地址可写</strong>，否则得用高端向量（CP15 C1 bit13 或外部管脚）。</li>
 <li><strong>GIC 漏 EOI → 永久不再进中断</strong>。</li>
 <li><strong>电平触发要先清外设源再 EOI</strong>，否则中断风暴。</li>
-<li><strong>2440 电平方式下只有引脚无效时才能清 EXTINT</strong>；唤醒后必须复位 EINT0，否则再也进不了掉电模式。</li>
-<li><strong>2440 改 EXTMODE/EXTPOLAR 后要先写 1 清 EXTINT 再重新使能</strong>，改极性本身会置标志。</li>
+<li><strong>2440 的挂起位在 EINTPEND，写 1 清</strong>；电平触发下电平未撤销会立刻重新置位。唤醒标志类行为素材出自 LPC 系手册，未在 2440 上复核。</li>
+<li><strong>改触发方式配置前先清挂起标志再重新使能</strong>（素材寄存器名串自 LPC 系；2440 对应操作是清 EINTPEND），改配置本身可能置标志。</li>
 <li><strong>4412 关上下拉写 PUD=0x0</strong>，不是 0x3。</li>
 <li><strong>中断号换算</strong>：使能位 = irq % 32，IPTR 字节偏移 = (irq % 4) × 8。</li>
 <li><strong>handle_arch_irq / desc-&gt;handle_irq / action-&gt;handler 三层别混</strong>。</li>
@@ -1223,13 +1219,13 @@ gic_handle_irq -&gt; handle_IRQ -&gt; generic_handle_irq() -&gt; generic_handle_
                     
                     <a class="toc-item toc-lv3" href="#8.5-eint-与中断号" data-toc-target="8.5-eint-与中断号">8.5 EINT 与中断号</a>
                     
-                    <a class="toc-item toc-lv2" href="#九s3c2440-的外部中断vic-时代" data-toc-target="九s3c2440-的外部中断vic-时代">九、S3C2440 的外部中断（VIC 时代）</a>
+                    <a class="toc-item toc-lv2" href="#九s3c2440-的外部中断gic-之前" data-toc-target="九s3c2440-的外部中断gic-之前">九、S3C2440 的外部中断（GIC 之前）</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.1-extint-的清除规则最容易踩的坑" data-toc-target="9.1-extint-的清除规则最容易踩的坑">9.1 EXTINT 的清除规则（最容易踩的坑）</a>
+                    <a class="toc-item toc-lv3" href="#9.1-eintpend-的清除规则最容易踩的坑" data-toc-target="9.1-eintpend-的清除规则最容易踩的坑">9.1 EINTPEND 的清除规则（最容易踩的坑）</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.2-intwake唤醒与中断是解耦的" data-toc-target="9.2-intwake唤醒与中断是解耦的">9.2 INTWAKE：唤醒与中断是解耦的</a>
+                    <a class="toc-item toc-lv3" href="#9.2-唤醒与中断是解耦的" data-toc-target="9.2-唤醒与中断是解耦的">9.2 唤醒与中断是解耦的</a>
                     
-                    <a class="toc-item toc-lv3" href="#9.3-改-extmode--extpolar-的规则" data-toc-target="9.3-改-extmode--extpolar-的规则">9.3 改 EXTMODE / EXTPOLAR 的规则</a>
+                    <a class="toc-item toc-lv3" href="#9.3-改触发方式配置的规则" data-toc-target="9.3-改触发方式配置的规则">9.3 改触发方式配置的规则</a>
                     
                     <a class="toc-item toc-lv2" href="#十exynos4412-的外部中断gpio--gic-全流程" data-toc-target="十exynos4412-的外部中断gpio--gic-全流程">十、Exynos4412 的外部中断：GPIO + GIC 全流程</a>
                     

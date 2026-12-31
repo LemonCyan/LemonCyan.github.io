@@ -292,7 +292,7 @@ h_0 ──→ │h │ ───→ │h │ ───→ │h │ ── ... �
 <p>拿 MNIST 走一遍，把形状对齐。</p>
 <p>一张图 28×28，可以当成 28 个时刻，每个时刻读一行 28 个像素。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>输入:  [batch=128, n_steps=28, n_input=28]
-W_xh:  [28, 128]        → 128*128 + 28*128 = 20224 个参数
+W_xh:  [28, 128]        → 28*128 = 3584 个参数
 W_hh:  [128, 128]       → 128*128 = 16384 个参数
 b_h:   [128]
 输出层 W_hy: [128, 10]  → 1280 个参数
@@ -450,7 +450,7 @@ result, sta, gruout, grusta = sess.run(
          ↑ h 传下去   ↑ h 传下去   ↑ h 传下去
          梯度只在本段内回流
 </code></pre></div></code></pre>
-<p>第二章那个回声信号实战就是 50000 长的序列切成 15 一段，每段反向 15 步。这个 <code>truncated_backprop_length = 15</code> 就是截断长度，它跟 RAM 消耗、记忆能力都直接挂钩。</p>
+<p>第十二章那个回声信号实战的序列只有 20 步，还用不上截断。处理长序列时常见的做法是每 15 步切成一段、每段反向 15 步，这个截断长度（<code>truncated_backprop_length = 15</code>）跟 RAM 消耗、记忆能力都直接挂钩。</p>
 <p>截断带来一个必须接受的代价：<strong>模型能学到的依赖长度，上限就是截断长度</strong>。设成 15，它就没法学会「第 20 步之前那个信号决定现在输出什么」，因为梯度根本传不到那里。想学更长的依赖，要么加大截断长度（显存换的），要么上 LSTM（第五章讲的加性通路换的）。</p>
 <p>段之间传递 <code>h</code> 有个坑。训练时用 <code>tf.placeholder</code> 接上一段最后的状态、喂给下一段，这是对的。但 <code>plot</code> 或者推理时你要是忘了传，每次都从 0 开始，模型学到的「跨段记忆」就废了。回声那个例子里 <code>init_state: _current_state</code> 就是干这个的。</p>
 <h3 id="梯度检验" tabindex="-1">梯度检验 <a class="header-anchor" href="#梯度检验"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -736,7 +736,7 @@ C_t = f_t ⊙ C_{t-1} + i_t ⊙ C̃_t
 <p><strong>第一，遗忘是主动行为，不是被动衰减。</strong> 普通 RNN 的 <code>h</code> 每步都被 <code>W_hh</code> 和 <code>tanh</code> 重新加工一遍，旧信息是「被动地、不可控地」被冲掉。LSTM 的遗忘是被一个学出来的门控制的——模型学会了「这个话题结束了，清空」，就会把 <code>f</code> 压到 0。清空动作从副作用变成了显式能力。</p>
 <p><strong>第二，<code>f_t</code> 是逐维的。</strong> 一个 128 维的 <code>C</code>，可以做到「第 1-40 维保留（主语信息），第 41-80 维清空（上一句的修饰语），第 81-128 维半保留（时态）」。这种细粒度是 LSTM 表达力的核心来源。想象一下用一个标量门会怎样：要么全忘要么全记，非常僵硬。</p>
 <p><strong>第三，<code>f_t</code> 依赖 <code>h_{t-1}</code>，而 <code>h_{t-1}</code> 是 <code>C_{t-1}</code> 的投影。</strong> 所以遗忘的决定本身就是「看了当前输入和当前上下文之后」做出的。这个反馈回路让 LSTM 能实现「读完一个从句就清空从句内部状态」这类操作。</p>
-<p>论文里有个著名的现象叫「遗忘门的饱和」。训练收敛后，很多维度上的 <code>f_t</code> 会稳定在接近 1 或接近 0 的极端值，很少停在 0.5 附近。这说明模型学到的是一批「准二值」的开关——要么长期保留，要么彻底清掉。中间态反而是少数，多出现在需要做渐进式衰减的位置（比如计数的场景）。</p>
+<p>论文里有个著名的现象叫「遗忘门的饱和」。训练收敛后，多个维度上的 <code>f_t</code> 会稳定在接近 1 或接近 0 的极端值，很少停在 0.5 附近。这说明模型学到的是一批「准二值」的开关——要么长期保留，要么彻底清掉。中间态反而是少数，多出现在需要做渐进式衰减的位置（比如计数的场景）。</p>
 <h3 id="输入门与候选记忆的配合" tabindex="-1">输入门与候选记忆的配合 <a class="header-anchor" href="#输入门与候选记忆的配合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>i_t</code> 和 <code>C̃_t</code> 是一对。<code>C̃_t</code> 说「我想写入这些内容」，<code>i_t</code> 说「其中的多少真的写进去」。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>i_t  = σ( W_i · [x_t, h_{t-1}] + b_i )
@@ -776,7 +776,7 @@ h_t = o_t ⊙ tanh(C_t)
 <h3 id="变体之间到底差多少" tabindex="-1">变体之间到底差多少 <a class="header-anchor" href="#变体之间到底差多少"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这个问题有实证答案。Greff 等人在 2015 年做了系统的消融对比，把 8 个变体在同等条件下跑到收敛。结论是<strong>差别不大</strong>，几个主要发现：</p>
 <ul>
-<li>三个门每一个都不可或缺，去掉任何一个都明显掉点。遗忘门最敏感。</li>
+<li>三个门每一个都重要，去掉任何一个都明显掉点。遗忘门最敏感。</li>
 <li>Peephole 连接的收益微乎其微，可以不用。</li>
 <li><code>tanh</code> 换成别的激活函数，效果没有稳定改善。</li>
 <li>输出激活函数（<code>h_t</code> 那个）如果能学出来，收益很小。</li>
@@ -810,7 +810,7 @@ h_t = o_t ⊙ tanh(C_t)
 <p>关键差别：GRU 里「不参考历史」和「不保留历史」是<strong>两个独立动作</strong>（<code>r</code> 和 <code>z</code>）。LSTM 里这两件事都得靠 <code>f</code> 加 <code>i</code> 配合。所以严格说，GRU 不是「LSTM 的弱化版」，它是换了一种分工方式。</p>
 <p><code>r_t</code> 还有一个经常被忽略的作用：它能防止梯度在无关信息上乱传。序列里大段是噪声时，把 <code>r</code> 压到 0，候选状态就不受这些噪声影响，梯度也就不会从这些位置流回去。</p>
 <h3 id="手写一个-gru-cell" tabindex="-1">手写一个 GRU cell <a class="header-anchor" href="#手写一个-gru-cell"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>想确认自己真懂了，就照着 <code>RNNCell</code> 的接口自己实现一个。这也是第六章说的「实现 LN 需要改写 cell」的准备工作。</p>
+<p>想确认自己真懂了，就照着 <code>RNNCell</code> 的接口自己实现一个。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">import</span> tensorflow <span class="hljs-keyword">as</span> tf
 <span class="hljs-keyword">from</span> tensorflow.contrib.rnn <span class="hljs-keyword">import</span> RNNCell
 
@@ -883,7 +883,7 @@ Cell 写好了，用起来跟官方的一模一样：
     <span class="hljs-keyword">return</span> hiddens, states
 </code></pre></div></code></pre>
 <p>换成 <code>MyGRUCell(num_units=n_hidden)</code> 也能跑，说明接口实现对了。</p>
-<p><code>tf.transpose(hiddens, [1, 0, 2])</code> 这步在静态和动态写法里都得做，因为 <code>dynamic_rnn</code> 默认返回 <code>[batch, time, hidden]</code>，而后面接全连接层时我们要取最后一个时刻，用 <code>hiddens[-1]</code> 更直观。别嫌麻烦，这个转置忘了会拿到 <code>[batch, hidden]</code> 里错误的那一行。</p>
+<p><code>tf.transpose(hiddens, [1, 0, 2])</code> 这步在动态写法里得做，因为 <code>dynamic_rnn</code> 默认返回 <code>[batch, time, hidden]</code>，而后面接全连接层时我们要取最后一个时刻，用 <code>hiddens[-1]</code> 更直观。别嫌麻烦，这个转置忘了会拿到 <code>[batch, hidden]</code> 里错误的那一行。</p>
 <h2 id="八lstm-与-gru-的对比" tabindex="-1">八、LSTM 与 GRU 的对比 <a class="header-anchor" href="#八lstm-与-gru-的对比"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="逐项对照" tabindex="-1">逐项对照 <a class="header-anchor" href="#逐项对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -1491,7 +1491,7 @@ train_op = tf.train.AdamOptimizer(lr).minimize(loss)
 <h3 id="这个例子的启示" tabindex="-1">这个例子的启示 <a class="header-anchor" href="#这个例子的启示"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>把借位换成「当前句子的主语是单数还是复数」，把减法换成「动词该用 is 还是 are」——<strong>这就是 RNN 在自然语言里的用法</strong>。状态里装的是前文信息，输出依赖它。</p>
 <h2 id="十二实战二回声信号拟合" tabindex="-1">十二、实战二：回声信号拟合 <a class="header-anchor" href="#十二实战二回声信号拟合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这个例子用 RNN 学一个更贴身的问题：<strong>输出不仅看当前输入，还要看前面若干步的输入</strong>。</p>
+<p>这个例子用 RNN 学一个更贴近实际的问题：<strong>输出不仅看当前输入，还要看前面若干步的输入</strong>。</p>
 <h3 id="问题设定" tabindex="-1">问题设定 <a class="header-anchor" href="#问题设定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>模拟一段二进制信号，经过「碰到障碍反弹」后，接收端收到的是原信号叠加了一段延迟的回声：</p>
 <pre><code><div class="code-block"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>原始信号: 1 0 1 1 0 0 1 ...

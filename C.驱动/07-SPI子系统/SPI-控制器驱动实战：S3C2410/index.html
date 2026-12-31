@@ -216,9 +216,9 @@
 </tr>
 <tr>
 <td>中断号</td>
-<td><code>IRQ_SPI0</code>（28）</td>
-<td><code>IRQ_SPI1</code>（29）</td>
-<td>原文只明确给出 SPI1 = 29，SPI0 = 28 为推算，未逐个核对</td>
+<td><code>IRQ_SPI0</code>（38）</td>
+<td><code>IRQ_SPI1</code>（45）</td>
+<td>按 v5.2 <code>irqs.h</code> 核实：<code>IRQ_SPI0=S3C2410_IRQ(22)</code>、<code>IRQ_SPI1=S3C2410_IRQ(29)</code>，<code>S3C2410_IRQ(x)=x+16</code></td>
 </tr>
 <tr>
 <td>数据引脚</td>
@@ -304,27 +304,27 @@
 <tbody>
 <tr>
 <td><code>SPCON</code></td>
-<td>[1:0]</td>
-<td>—</td>
-<td>SMOD：00 从机 / 01 主机 / 10 固件模式</td>
+<td>[6:5]</td>
+<td><code>S3C2410_SPCON_SMOD_*</code></td>
+<td>SMOD：00 轮询 / 01 中断 / 10 DMA</td>
+</tr>
+<tr>
+<td><code>SPCON</code></td>
+<td>[4]</td>
+<td><code>S3C2410_SPCON_ENSCK</code></td>
+<td>SCK 使能，收发期间必须置位</td>
 </tr>
 <tr>
 <td><code>SPCON</code></td>
 <td>[3]</td>
-<td><code>SPCON_DEFAULT</code> 含 <code>1&lt;&lt;3</code></td>
-<td>中断模式使能</td>
+<td><code>S3C2410_SPCON_MSTR</code></td>
+<td>主机模式选择，<code>SPCON_DEFAULT</code> 含此位（<code>1&lt;&lt;3</code>）</td>
 </tr>
 <tr>
 <td><code>SPCON</code></td>
-<td>[5]</td>
-<td>—</td>
-<td>原文注释称为「主机模式位」，<strong>宏里并未置位</strong>，见第七章勘误</td>
-</tr>
-<tr>
-<td><code>SPCON</code></td>
-<td>[6]</td>
-<td><code>S3C2410_SPCON_ENSCK</code></td>
-<td>SCK 使能，收发期间必须置位</td>
+<td>[2] / [1]</td>
+<td><code>S3C2410_SPCON_CPOL_*</code> / <code>CPHA_*</code></td>
+<td>时钟极性 / 相位</td>
 </tr>
 <tr>
 <td><code>SPSTA</code></td>
@@ -334,15 +334,15 @@
 </tr>
 <tr>
 <td><code>SPSTA</code></td>
-<td>bit2</td>
-<td><code>S3C2410_SPSTA_DCOL</code></td>
-<td>Data Collision，多主冲突</td>
+<td>bit1</td>
+<td><code>S3C2410_SPSTA_MULD</code></td>
+<td>Multi Master 错误，原文未使用</td>
 </tr>
 <tr>
 <td><code>SPSTA</code></td>
-<td>bit3</td>
-<td><code>S3C2410_SPSTA_MULD</code></td>
-<td>Multi Master 错误，原文未使用</td>
+<td>bit2</td>
+<td><code>S3C2410_SPSTA_DCOL</code></td>
+<td>Data Collision，收发冲突</td>
 </tr>
 </tbody>
 </table></div><p>这张家底决定了后面所有代码形状：<strong>没有硬件片选</strong>，所以片选只能落到 GPIO 上，<code>s3c2410_spi_info</code> 里才有 <code>pin_cs</code>；<strong>收发共用一个就绪位</strong>，所以中断里读写必须成对，且只能靠 <code>hw-&gt;count</code> 自己数到哪了。</p>
@@ -827,11 +827,11 @@
 <p>逐句拆：</p>
 <p><strong><code>clk_enable(hw-&gt;clk)</code></strong>。注释写得很直白：<code>for the moment, permanently enable the clock</code>，即「先这么凑合着，时钟常开」。这是 2009 年那版的临时方案，到 5.2.8 都没改。两个问题：没有 <code>clk_prepare_enable</code>（<code>prepare</code>/<code>enable</code> 是两级，能睡眠的必须在进程上下文先 prepare）；<code>remove</code> 里也没配对关掉。结果就是 S3C24XX 的 SPI 时钟一旦开了永不关闭。</p>
 <p><strong><code>writeb(0xff, SPPRE)</code></strong>。分频系数先给最大值 255，最慢的 SCK。安全默认值：还没人说要跑多快，先保证不超从设备上限。</p>
-<p><strong><code>writeb(SPPIN_DEFAULT, SPPIN)</code></strong>。<code>SPPIN</code> 控制空闲时各脚是否上拉、以及是否启用硬件 CS 自动控制。5.2.8 里 <code>SPPIN_DEFAULT</code> 是 <code>S3C2410_SPPIN_ENMUL | S3C2410_SPPIN_KEEP</code>，即「多主错误检测使能 + 数据保持」。</p>
-<p><strong><code>writeb(SPCON_DEFAULT, SPCON)</code></strong>。原文注释写「主机模式、中断查询 <code>1&lt;&lt;5 || 1&lt;&lt;3</code>」。要纠三点：<code>||</code> 是笔误应为 <code>|</code>；两位或起来是 <code>0x28</code>；而 5.2.8 的实际定义是 <code>(S3C2410_SPCON_MODE_TX_RX | S3C2410_SPCON_INT_EN)</code>，即「收发模式 + 中断使能」，对应注释里的 <code>1&lt;&lt;3</code>。<strong>注释说的 <code>1&lt;&lt;5</code> 主机位在这个宏里并没有置位</strong>，主机身份靠 [1:0] 的 SMOD 字段。照着注释读寄存器会读错，这是原文最误导的一处。</p>
+<p><strong><code>writeb(SPPIN_DEFAULT, SPPIN)</code></strong>。<code>SPPIN</code> 控制空闲时各脚是否上拉、以及是否启用硬件 CS 自动控制。5.2.8 里 <code>SPPIN_DEFAULT</code> 只有 <code>S3C2410_SPPIN_KEEP</code>（Master Out keep，最后一位保持）；<code>S3C2410_SPPIN_ENMUL</code>（多主错误检测使能，bit2）不在默认值里。</p>
+<p><strong><code>writeb(SPCON_DEFAULT, SPCON)</code></strong>。原文注释写「主机模式、中断查询 <code>1&lt;&lt;5 || 1&lt;&lt;3</code>」。要纠的只有一处：<code>||</code> 是笔误应为 <code>|</code>。5.2.8 的实际定义是 <code>#define SPCON_DEFAULT (S3C2410_SPCON_MSTR | S3C2410_SPCON_SMOD_INT)</code>，展开正是 <code>1&lt;&lt;3 | 1&lt;&lt;5 = 0x28</code>：bit3 是 <code>MSTR</code> 主机位，bit5 是 SMOD 的高位（SMOD 在 [6:5]，<code>01</code> 为中断模式）。原文注释除 <code>||</code> 笔误外内容是对的。</p>
 <p><strong><code>gpio_direction_output(pin_cs, 1)</code></strong>。片选默认拉高即不选中。高低电平哪个算选中取决于 <code>SPI_CS_HIGH</code>，先给「非选中」的值。</p>
 <p><strong><code>gpio_setup(hw-&gt;pdata, 1)</code></strong>。三个数据脚复用到 SPI1。不一定要在寄存器编程之后，但必须在 <code>spi_bitbang_start</code> 之前，否则从设备一出现就即有传输打到没配置的引脚上。</p>
-<p>Initialsetup 之后的寄存器状态：<code>SPPRE</code> = <code>0xff</code>（分频 256，SCK 最慢）、<code>SPPIN</code> = <code>SPPIN_DEFAULT</code>、<code>SPCON</code> = <code>SPCON_DEFAULT</code>（收发 + 中断使能，等设备 setup 再定模式）、<code>SPTDAT</code>/<code>SPRDAT</code> 未动、片选 GPIO 输出高（不选中）、GPG5/6/7 已复用 SPI1。</p>
+<p>Initialsetup 之后的寄存器状态：<code>SPPRE</code> = <code>0xff</code>（分频 256，SCK 最慢）、<code>SPPIN</code> = <code>SPPIN_DEFAULT</code>、<code>SPCON</code> = <code>SPCON_DEFAULT</code>（主机 + 中断模式，等设备 setup 再补极性相位）、<code>SPTDAT</code>/<code>SPRDAT</code> 未动、片选 GPIO 输出高（不选中）、GPG5/6/7 已复用 SPI1。</p>
 <h2 id="八spi_controller-的分配与填充" tabindex="-1">八、spi_controller 的分配与填充 <a class="header-anchor" href="#八spi_controller-的分配与填充"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>spi_alloc_master(&amp;pdev-&gt;dev, sizeof(struct s3c24xx_spi))</code> 干两件事：分配 <code>struct spi_master</code>，再额外分配 <code>size</code> 大小的私有区挂在 <code>master-&gt;dev.driver_data</code>；<code>spi_master_get_devdata()</code> 取回来就是 <code>hw</code>。5.2.8 的 <code>spi_alloc_master</code> 内部走 <code>__spi_alloc_controller(dev, size, false)</code>，第二参 <code>false</code> 表示「非 slave 模式」——所以分出来的其实是 controller，只是符号名还叫 master。私有区刚好是 <code>sizeof(struct s3c24xx_spi)</code>，因为 <code>hw</code> 要存全部运行时状态，而 <code>bitbang</code> 又在 <code>hw</code> 里；这也再次解释了 <code>bitbang</code> 必须放第一个。</p>
 <p><code>master</code> 侧要填的字段，按原文代码逐项列：</p>
@@ -894,7 +894,7 @@
 <td>因为 <code>txrx_bufs</code> 已给，走不到 <code>spi_bitbang_cleanup</code></td>
 </tr>
 </tbody>
-</table></div><p><code>SPI_BPW_MASK(8)</code> 展开是 <code>BIT(8) - 1</code>，等于 <code>0x80</code>。原文注释写「设置为 <code>bit_per_world</code> 的掩码，等于 <code>bits_per_word-1</code>，比如这里就是 7」——<strong>这句是错的</strong>。掩码是「第 8 位为 1」即 <code>0x80</code>，不是 7；<code>7</code> 是 <code>SPI_BPW_MASK(3)</code>。字段名是 <code>bits_per_word_mask</code>，注释拼成 <code>bit_per_world</code> 也是笔误。</p>
+</table></div><p><code>SPI_BPW_MASK(8)</code> 的定义是 <code>#define SPI_BPW_MASK(bits) BIT((bits) - 1)</code>，所以展开是 <code>BIT(7)</code>，等于 <code>0x80</code>。原文注释写「设置为 <code>bit_per_world</code> 的掩码，等于 <code>bits_per_word-1</code>，比如这里就是 7」——<strong>这句是错的</strong>。掩码是「第 8 位为 1」即 <code>0x80</code>，不是 7；<code>7</code> 对应的是 <code>SPI_BPW_RANGE_MASK(1, 3)</code>（支持 1~3 位字长），而 <code>SPI_BPW_MASK(3)</code> 是 <code>BIT(2)</code> 即 4。字段名是 <code>bits_per_word_mask</code>，注释拼成 <code>bit_per_world</code> 也是笔误。</p>
 <p><code>hw-&gt;bitbang</code> 四个回调与 <code>master-&gt;setup</code> 的填法分别是 <code>master</code>/<code>setup_transfer = s3c24xx_spi_setupxfer</code>/<code>chipselect = s3c24xx_spi_chipsel</code>/<code>txrx_bufs = s3c24xx_spi_txrx</code>，外加 <code>hw-&gt;master-&gt;setup = s3c24xx_spi_setup</code>。设计上有一点要注意：S3C24XX 是<strong>真硬件 SPI</strong>（有移位器、有中断、有 FIFO 语义），但没走纯硬件驱动那条路，而是借道 <code>spi_bitbang</code> 框架。原因是 2009 年写这版时 <code>transfer_one</code>/<code>transfer_one_message</code> 这套逐 transfer 的接口还不成熟，bitbang 提供了现成的 message 队列、片选管理和 <code>setup_transfer</code> 钩子。收益是代码量小，代价是每个 <code>spi_transfer</code> 都要过一次 <code>spi_bitbang_transfer_one</code> 的公共逻辑；对一次最长几十字节的场景完全无所谓。</p>
 <p><code>hw-&gt;dev = &amp;pdev-&gt;dev</code> 与 <code>platform_set_drvdata(pdev, hw)</code> 方向相反：前者往上查父设备，后者往下挂私有数据。中断处理、<code>dev_dbg</code> 都靠 <code>hw-&gt;dev</code>。</p>
 <p><code>hw-&gt;pdata = pdata = dev_get_platdata(&amp;pdev-&gt;dev)</code> 之后立刻判空，<code>NULL</code> 就 <code>-ENOENT</code> 退出。结构体注释里那句「<code>pdata</code> 默认初始化为 <code>&amp;default_spi_data</code>」在 5.2.8 这条路径上不成立：没有兜底默认值，漏填 platform data 就跑不起来。</p>
@@ -1054,7 +1054,7 @@ out:
 </code></pre></div></code></pre>
 <p>六个判定点走一遍：
 <strong>判定点 1、2：<code>DCOL</code> 冲突与 <code>READY</code> 未就绪。</strong> 前者是总线上两个设备同时驱动 MISO，数据不可信；后者是伪中断或硬件异常。两者都直接 <code>complete()</code> 收工，且都不更新 <code>hw-&gt;count</code>，于是 <code>txrx_bufs</code> 返回「完成了一部分」，<code>spi_bitbang_transfer_one</code> 转成 <code>-EREMOTEIO</code>，上层能感知失败。</p>
-<p>这两个分支都用 <code>goto irq_done</code> 跳过正常流程，但<strong>没有清 <code>SPSTA</code> 的错误位</strong>。S3C2410 的 <code>SPSTA</code> 靠「读一次 <code>SPRDAT</code>」清错误位。原文没清，下次传输如果错误位还在会立刻再走一次冲突分支。这是原文代码的缺陷，实践中要补一次 <code>readb(SPRDAT)</code>。</p>
+<p>这两个分支都用 <code>goto irq_done</code> 跳过正常流程，但<strong>没有清 <code>SPSTA</code> 的错误位</strong>。S3C2410 的 <code>SPSTA</code> 靠「读一次 <code>SPRDAT</code>」清错误位（这一清除机制按原文说法转述，未对照 S3C2410 手册逐句核实）。原文没清，下次传输如果错误位还在会立刻再走一次冲突分支。这是原文代码的缺陷，实践中要补一次 <code>readb(SPRDAT)</code>。</p>
 <p><strong>判定点 3：<code>count</code> 与 <code>hw-&gt;count</code> 的配合。</strong> 局部 <code>count</code> 是进中断时 <code>hw-&gt;count</code> 的快照。<code>hw-&gt;count++</code> 后，<code>rx[count]</code> 正好是第 N+1 字节的位置，<code>count++</code> 后是下一个要发的下标。以 <code>len = 4</code> 走一遍：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1216,8 +1216,8 @@ out:
 <td>97.7 kHz</td>
 </tr>
 </tbody>
-</table></div><p>反向计算：<code>div = PCLK / speed_hz / 2</code>（向下取整），<code>SPPRE = clamp(div - 1, 0, 255)</code>。实际选取要在「不超过从设备上限」的前提下取最接近的值，也就是让 <code>SPPRE</code> 尽量小。</p>
-<p><code>s3c24xx_spi_update_state</code> 做的就是这件事，原文没贴实现，只说「根据 <code>spi-&gt;mode</code>、<code>spi-&gt;max_speed_hz</code> 计算 <code>SPCON</code>、<code>SPPRE</code> 的值」。<strong>函数体原文未给出</strong>，上面的反向公式是按手册推的，取整方向和边界处理（比如 <code>speed_hz = 0</code>）<strong>未验证</strong>，以 5.2.8 源码为准。<code>SPPRE</code> 落盘的三个时机要分清：</p>
+</table></div><p>反向计算（5.2.8 <code>s3c24xx_spi_update_state</code> 的实际写法，已按源码核实）：<code>div = DIV_ROUND_UP(clk, hz * 2) - 1</code>，大于 255 截到 255；请求速率为 0 时回退用 <code>spi-&gt;max_speed_hz</code>。向上取整保证实际 SCK 不超过请求值。实际选取要在「不超过从设备上限」的前提下取最接近的值，也就是让 <code>SPPRE</code> 尽量小。</p>
+<p><code>s3c24xx_spi_update_state</code> 做的就是这件事，原文没贴实现，只说「根据 <code>spi-&gt;mode</code>、<code>spi-&gt;max_speed_hz</code> 计算 <code>SPCON</code>、<code>SPPRE</code> 的值」。真实函数体里，<code>spi-&gt;mode</code> 变了才重算 <code>SPCON</code>（以 <code>SPCON_DEFAULT | ENSCK</code> 打底，按 <code>SPI_CPHA</code>/<code>SPI_CPOL</code> 补相位极性位），<code>hz</code> 变了才重算 <code>SPPRE</code>，都只在快照里改，不碰寄存器。<code>SPPRE</code> 落盘的三个时机要分清：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>时机</th>
@@ -1339,7 +1339,7 @@ out:
 <td><code>/sys/bus/platform/devices/s3c2410-spi.1</code></td>
 </tr>
 </tbody>
-</table></div><p>注销在 <code>s3c24xx_spi_remove</code>，原文只给函数名没给实现。按 5.2.8 惯例应为 <code>spi_bitbang_stop(&amp;hw-&gt;bitbang)</code> + <code>spi_master_put(hw-&gt;master)</code> + 关时钟，<strong>具体实现未验证</strong>。<code>spi_bitbang_stop</code> 内部做 <code>spi_unregister_master</code>，等价于 5.0+ 的 <code>spi_unregister_controller</code>。</p>
+</table></div><p>注销在 <code>s3c24xx_spi_remove</code>，5.2.8 的实现已核实：<code>spi_bitbang_stop(&amp;hw-&gt;bitbang)</code> + <code>clk_disable(hw-&gt;clk)</code> + <code>spi_master_put(hw-&gt;master)</code>。<code>spi_bitbang_stop</code> 内部做 <code>spi_unregister_master</code>，等价于 4.4 起的 <code>spi_unregister_controller</code>（<code>spi_master</code> 自 4.4 改名 <code>spi_controller</code>，旧名以宏别名保留）。</p>
 <h2 id="十四怎么验证驱动生效" tabindex="-1">十四、怎么验证驱动生效 <a class="header-anchor" href="#十四怎么验证驱动生效"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>原文第四章是整段 u-boot 烧录日志，包含 tftp 下载、NAND 擦写、内核引导头输出。那部分是通用移植流程，跟 SPI 控制器无关，本文全部删掉，只留「怎么判断驱动活了」这一层。</p>
 <p><strong>第一步，内核配置。</strong> 必须打开 <code>CONFIG_SPI_S3C24XX</code>：</p>
@@ -1485,12 +1485,12 @@ spi1 -&gt; ../../devices/platform/s3c2410-spi.1/spi_master/spi1
 <tr>
 <td>2</td>
 <td>以为 <code>SPI_BPW_MASK(8)</code> = 7</td>
-<td>是 <code>BIT(8)-1</code> = <code>0x80</code>；<code>7</code> 是 <code>SPI_BPW_MASK(3)</code></td>
+<td>是 <code>BIT(8-1)</code> = <code>0x80</code>；<code>7</code> 是 <code>SPI_BPW_RANGE_MASK(1, 3)</code></td>
 </tr>
 <tr>
 <td>3</td>
-<td>照 <code>SPCON_DEFAULT</code> 注释以为置了 <code>1&lt;&lt;5</code> 主机位</td>
-<td>宏里只有收发模式 + 中断使能，主机身份靠 SMOD 字段</td>
+<td>把 <code>SPCON</code> 的 SMOD 当成 [1:0] 的从/主选择字段</td>
+<td>SMOD 在 [6:5]（00 轮询 / 01 中断 / 10 DMA），主机位是独立的 bit3 <code>MSTR</code></td>
 </tr>
 <tr>
 <td>4</td>
@@ -1555,7 +1555,7 @@ spi1 -&gt; ../../devices/platform/s3c2410-spi.1/spi_master/spi1
 <tr>
 <td>16</td>
 <td>抓着 5.2.8 的 <code>spi_master</code> 符号去 6.x 编译</td>
-<td>5.0 起改名 <code>spi_controller</code>，<code>spi_alloc_controller</code>/<code>spi_register_controller</code></td>
+<td>4.4 起改名 <code>spi_controller</code>，<code>spi_alloc_controller</code>/<code>spi_register_controller</code></td>
 </tr>
 <tr>
 <td>17</td>

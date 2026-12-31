@@ -307,34 +307,20 @@ len = write(fd, buf, size);   <span class="hljs-comment">// 触发驱动的 hell
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> __must_check
 <span class="hljs-title function_">copy_to_user</span><span class="hljs-params">(<span class="hljs-type">void</span> __user *to, <span class="hljs-type">const</span> <span class="hljs-type">void</span> *from, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> n)</span>;
 </code></pre></div></code></pre>
-<p>它们的核心实现都落在 <code>volatile_memcpy</code> 上：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">int</span> <span class="hljs-title function_">copy_from_user</span><span class="hljs-params">(<span class="hljs-type">void</span> *to, <span class="hljs-type">const</span> <span class="hljs-type">void</span> __user <span class="hljs-keyword">volatile</span> *from,
-                                 <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> n)</span>
-{
-    __chk_user_ptr(from, n);
-    volatile_memcpy(to, from, n);
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-
-<span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">int</span> <span class="hljs-title function_">copy_to_user</span><span class="hljs-params">(<span class="hljs-type">void</span> __user <span class="hljs-keyword">volatile</span> *to, <span class="hljs-type">const</span> <span class="hljs-type">void</span> *from,
-                               <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> n)</span>
-{
-    __chk_user_ptr(to, n);
-    volatile_memcpy(to, from, n);
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-
-<span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">volatile_memcpy</span><span class="hljs-params">(<span class="hljs-keyword">volatile</span> <span class="hljs-type">char</span> *to, <span class="hljs-type">const</span> <span class="hljs-keyword">volatile</span> <span class="hljs-type">char</span> *from,
+<h3 id="3.2-它和裸-memcpy-的真正差别" tabindex="-1">3.2 它和裸 memcpy 的真正差别 <a class="header-anchor" href="#3.2-它和裸-memcpy-的真正差别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>教学资料里常给出这样一个概念示意（注意：这不是主线内核的真实实现，内核里没有 <code>volatile_memcpy</code> 这个函数）：</p>
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">volatile_memcpy</span><span class="hljs-params">(<span class="hljs-keyword">volatile</span> <span class="hljs-type">char</span> *to, <span class="hljs-type">const</span> <span class="hljs-keyword">volatile</span> <span class="hljs-type">char</span> *from,
                             <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> n)</span>
 {
     <span class="hljs-keyword">while</span> (n--)
         *(to++) = *(from++);
 }
 </code></pre></div></code></pre>
-<h3 id="3.2-为什么不直接用-memcpy" tabindex="-1">3.2 为什么不直接用 memcpy <a class="header-anchor" href="#3.2-为什么不直接用-memcpy"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>既然 <code>volatile_memcpy</code> 就能完成拷贝功能，为什么还要封装成 <code>copy_to_user()</code> 和 <code>copy_from_user()</code>？</p>
-<p><strong>因为裸 memcpy 有缺陷：如果在用户层调用函数时传入的不是合法地址，而是一个不能访问或修改的地址，那样就会造成系统崩溃。</strong></p>
-<p>所以内核与用户态之间交互数据时<strong>必须先对数据做检测</strong>，确认数据安全才进行交互。上面两个函数就是 <code>memcpy</code> 的改进版——在 memcpy 功能的基础上加上了<strong>检查传入参数</strong>的功能，防止有意或无意地传入无效参数。</p>
+<p>真实的 <code>copy_to_user()</code> / <code>copy_from_user()</code> 与裸 <code>memcpy</code> 的差别有两层：</p>
+<ol>
+<li><strong>先查地址合法性</strong>。入口处 <code>access_ok()</code> 检查用户地址区间是否落在该进程合法的用户地址范围内，明显越界的指针当场返回「没拷完」，不会去碰内存。</li>
+<li><strong>拷贝过程带异常保护</strong>。中间调用架构相关的 <code>raw_copy_to_user()</code> 一类例程，那条路径在异常表（exception table）里登记了修复地址——拷贝中途撞上未映射的用户页或缺页失败时，CPU 跳进修复代码返回已拷贝量，而不是像裸 memcpy 那样直接 Oops。</li>
+</ol>
 <h3 id="3.3-用法" tabindex="-1">3.3 用法 <a class="header-anchor" href="#3.3-用法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>参数和 <code>memcpy</code> 一样，但根据传参方向的不同分成了两个函数：</p>
 <ul>
@@ -530,7 +516,7 @@ len = write(fd, buf, size);   <span class="hljs-comment">// 触发驱动的 hell
                     
                     <a class="toc-item toc-lv3" href="#3.1-两个拷贝函数" data-toc-target="3.1-两个拷贝函数">3.1 两个拷贝函数</a>
                     
-                    <a class="toc-item toc-lv3" href="#3.2-为什么不直接用-memcpy" data-toc-target="3.2-为什么不直接用-memcpy">3.2 为什么不直接用 memcpy</a>
+                    <a class="toc-item toc-lv3" href="#3.2-它和裸-memcpy-的真正差别" data-toc-target="3.2-它和裸-memcpy-的真正差别">3.2 它和裸 memcpy 的真正差别</a>
                     
                     <a class="toc-item toc-lv3" href="#3.3-用法" data-toc-target="3.3-用法">3.3 用法</a>
                     

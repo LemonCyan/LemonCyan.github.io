@@ -460,7 +460,7 @@ gcc-ar rcs libutil.a util.o
 </code></pre></div></code></pre>
 <p>LTO 的代价要认：</p>
 <ul>
-<li>构建时间显著变长，全量重链接一次几分钟很常见。</li>
+<li>构建时间变长，全量重链接一次几分钟很常见。</li>
 <li><code>strip</code> 之后符号更少，coredump 回溯更难。</li>
 <li>老 binutils 遇到 LTO 对象会说 <code>plugin needed to handle lto object</code>，升级工具链即可。</li>
 <li>想让 <code>.o</code> 既能被 LTO 链接也能被普通链接器直接用，加 <code>-ffat-lto-objects</code>（体积翻倍）。</li>
@@ -626,7 +626,7 @@ objcopy --add-gnu-debuglink=app.debug app
 </tr>
 <tr>
 <td>静态 hello 体积</td>
-<td>约 700KB+</td>
+<td>约 500KB（随版本变化）</td>
 <td>约 60KB</td>
 <td>约 7KB</td>
 </tr>
@@ -823,7 +823,7 @@ initcall_debug
 <span class="hljs-comment"># 2. 把 dmesg 转成甘特图</span>
 ./scripts/bootgraph.pl /var/log/dmesg &gt; bootgraph.svg
 </code></pre></div></code></pre>
-<p>图上那条最长的横条就是罪魁。耗时长的非关键驱动改成异步 probe（驱动里返回 <code>-EPROBE_DEFER</code> 或者走 async probe 路径），别让一个等硬件的驱动把后面所有驱动卡住。</p>
+<p>图上那条最长的横条就是罪魁。耗时长的非关键驱动改成异步 probe（走 async probe 路径）；只是依赖还没就绪，就在 probe 里返回 <code>-EPROBE_DEFER</code>，等依赖起来再试。别让一个等硬件的驱动把后面所有驱动卡住。</p>
 <h2 id="八动态链接的启动开销" tabindex="-1">八、动态链接的启动开销 <a class="header-anchor" href="#八动态链接的启动开销"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>动态链接的程序，<code>main</code> 之前还要跑一段你不写的代码：内核把 <code>ld-linux.so</code> 映射进来，<code>ld.so</code> 再去找 <code>DT_NEEDED</code> 里列的每个库、映射、解析符号、做重定位、调用各库的构造函数。这些都在你的第一行代码之前完成。</p>
 <p>先看它到底要加载什么：</p>
@@ -910,19 +910,19 @@ ldd ./app_static           <span class="hljs-comment"># 应显示 not a dynamic 
 </table></div><p>动态链接的开销在 PC 上可以忽略，在启动时间以毫秒计的嵌入式板子上就不能忽略。devicetree 之外，<code>initramfs</code> 里的核心业务程序几乎都该静态链接。</p>
 <p>代价要算清：</p>
 <ul>
-<li>体积涨。glibc 静态一个 hello 就 700KB+，用 musl 才 7KB。</li>
+<li>体积涨。glibc 静态一个 hello 就几百 KB（本文实测 492KB），用 musl 才 7KB。</li>
 <li>glibc 静态链接有坑：<code>getaddrinfo</code>、<code>dlopen</code>、NSS 在静态模式下会告警或者行为异常，要用 <code>--enable-static-nss</code> 的定制 glibc，或者干脆换 musl。</li>
 <li>库更新要重新链接整个程序，不能只换 <code>.so</code>。</li>
 </ul>
 <p>还有一个折中选项：<code>-static-pie</code>，静态链接但保留 PIE 能力（体积更大，装载时要做自重定位）；以及 <code>-no-pie</code>，非 PIE 的普通可执行文件，装载最快，但放弃地址随机化。启动时间优先的固件，<code>-static -no-pie</code> 是常见组合。</p>
 <h2 id="十预链接与延迟加载" tabindex="-1">十、预链接与延迟加载 <a class="header-anchor" href="#十预链接与延迟加载"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>预链接（prelink）是老办法：在构建时把共享库的重定位提前算好，写进 ELF 的 <code>PT_GNU_PRELINKED</code> 段，装载时 <code>ld.so</code> 直接跳过重定位计算。</p>
-<pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 预链接所有库与可执行文件，-R 随机化基址，-m 保留虚拟地址</span>
+<p>预链接（prelink）是老办法：在构建时把共享库的重定位提前算好，在 ELF 动态段里写进 <code>DT_GNU_PRELINKED</code> 时间戳和相关记录，装载时 <code>ld.so</code> 直接跳过重定位计算。</p>
+<pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 预链接所有库与可执行文件；-R 随机选起始基址，-m 允许地址槽重叠以省内存</span>
 prelink -amR
 prelink -u ./app        <span class="hljs-comment"># 撤销</span>
 </code></pre></div></code></pre>
 <p>为什么现在少用它：预链接会改共享库文件本身，一次库更新就让所有预链接结果失效；它和 ASLR 抢地址空间，安全上也不好；现代发行版默认 PIE，prelink 基本退出历史。老系统上还能用，新系统别折腾。</p>
-<p>延迟加载是另一半故事。ELF 默认就是延迟绑定：函数第一次被调用时才解析符号（<code>-Wl,-z,lazy</code>，默认值）。这对启动有利——没调用的函数不花解析时间。反过来，<code>-Wl,-z,now</code> 强制启动时全解析，启动变慢，但运行时没有第一次调用的抖动。策略是一句话：启动时间优先用 <code>lazy</code>，实时性优先（不能容忍首次调用抖动）用 <code>now</code>。</p>
+<p>延迟加载是另一半故事。ELF 默认就是延迟绑定：函数第一次被调用时才解析符号（<code>-Wl,-z,lazy</code>，默认值）。这对启动有利：没调用的函数不花解析时间。反过来，<code>-Wl,-z,now</code> 强制启动时全解析，启动变慢，但运行时没有第一次调用的抖动。策略是一句话：启动时间优先用 <code>lazy</code>，实时性优先（不能容忍首次调用抖动）用 <code>now</code>。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>readelf -d ./app | grep -E <span class="hljs-string">&#x27;BIND_NOW|FLAGS&#x27;</span>
 LD_BIND_NOW=1 ./app        <span class="hljs-comment"># 强制全解析，用来量化延迟绑定的收益</span>
 </code></pre></div></code></pre>
@@ -1265,7 +1265,7 @@ saveenv
 <td>调试与原型</td>
 </tr>
 </tbody>
-</table></div><p>根文件系统上 <code>SquashFS</code>，只读、压缩比高，rootfs 能压到原体积的 30% 左右。解压要花 CPU，但启动时读的字节数大幅下降，小文件密集加载的场景整体更快。</p>
+</table></div><p>根文件系统上 <code>SquashFS</code>，只读、压缩比高，rootfs 能压到原体积的 30% 左右。解压要花 CPU，但启动时读的字节数跟着下降，小文件密集加载的场景整体更快。</p>
 <p>初始化系统是收益最大的一刀。先定位再砍，systemd 自带三把尺子：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>systemd-analyze                    <span class="hljs-comment"># 三个总数：firmware / loader / userspace</span>
 systemd-analyze blame              <span class="hljs-comment"># 每个服务耗时排名</span>
@@ -1403,7 +1403,7 @@ mount -t sysfs sysfs /sys
 <tr>
 <td><code>initcall_debug</code> 显示某驱动占 800ms</td>
 <td>驱动在等硬件就绪，串行阻塞</td>
-<td>改异步 probe，或用 <code>-EPROBE_DEFER</code> 拆开</td>
+<td>改异步 probe；依赖没就绪就返回 <code>-EPROBE_DEFER</code></td>
 </tr>
 <tr>
 <td><code>strace</code> 里大量 <code>ENOENT</code></td>

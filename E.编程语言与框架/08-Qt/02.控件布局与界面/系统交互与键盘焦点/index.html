@@ -343,6 +343,7 @@
     <span class="hljs-comment">// 用户点 No，函数返回，窗口留在原地</span>
 }
 </code></pre></div></code></pre>
+<p>注：上面这段有一个闭环 bug。<code>close()</code> 会触发 <code>QDialog::closeEvent()</code>，而 <code>closeEvent()</code> 在窗口可见时会再调一次 <code>reject()</code>——虚函数，会进你的重写——于是确认框无限弹。正确写法是确认通过后放行：<code>if (btn == QMessageBox::Yes) QDialog::reject();</code>。确认之后调基类 <code>reject()</code> 不叫「照样隐藏退出」，那正是放行本身；块内注释那句反了。</p>
 <p>连确认都不要，纯屏蔽就是 <code>return;</code> 一句话。这种写法必须另配出口（比如「取消」按钮里显式调 <code>done(QDialog::Rejected)</code>），否则用户没有退路，只能杀进程。</p>
 <h3 id="2.4-用法三重写-keypressevent-只吃-esc" tabindex="-1">2.4 用法三：重写 keyPressEvent 只吃 Esc <a class="header-anchor" href="#2.4-用法三重写-keypressevent-只吃-esc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>只想接管 Esc，其他键（Enter 激活默认按钮、Tab 切焦点）原样保留，就落到按键层。</p>
@@ -996,8 +997,8 @@ CameraDialog::~<span class="hljs-built_in">CameraDialog</span>()
 <td style="text-align:left">可以 <code>capture()</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><code>UnavailableState</code></td>
-<td style="text-align:left">没有可用设备或被占用</td>
+<td style="text-align:left"><code>UnavailableStatus</code></td>
+<td style="text-align:left">没有可用设备或被占用（属 <code>QCamera::Status</code>，<code>State</code> 枚举里没有 <code>UnavailableState</code>）</td>
 <td style="text-align:left">提示用户</td>
 </tr>
 </tbody>
@@ -1013,6 +1014,7 @@ CameraDialog::~<span class="hljs-built_in">CameraDialog</span>()
     QMessageBox::<span class="hljs-built_in">warning</span>(<span class="hljs-keyword">this</span>, <span class="hljs-built_in">QStringLiteral</span>(<span class="hljs-string">&quot;抓拍失败&quot;</span>), msg);
 });
 </code></pre></div></code></pre>
+<p>注：<code>QCamera::State</code> 枚举里没有 <code>UnavailableState</code>，上面 lambda 里那个分支编不过。设备不可用是 <code>QCamera::Status</code> 的 <code>UnavailableStatus</code>，要单独连 <code>QCamera::statusChanged(QCamera::Status)</code> 来判。</p>
 <p>设备枚举不靠猜：<code>QCameraInfo::availableCameras()</code> 返回设备列表，<code>deviceName()</code> 与 <code>description()</code> 逐个打印，指定设备就 <code>new QCamera(QCameraInfo::defaultCamera(), this)</code>。</p>
 <p>Windows 上还有系统层前置条件：系统设置里把「相机」开关关掉，<code>QCamera</code> 直接进 <code>UnavailableState</code>，代码全对也出不了画面。这类问题只能靠状态机日志定位。</p>
 <h2 id="八图像采集与保存" tabindex="-1">八、图像采集与保存 <a class="header-anchor" href="#八图像采集与保存"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1115,8 +1117,7 @@ CameraDialog::~<span class="hljs-built_in">CameraDialog</span>()
 <p><code>QPixmap::save()</code> 的格式由扩展名决定，扩展名不合法返回 <code>false</code>。用户在对话框里手打一个 <code>.tiff</code>，<code>save</code> 失败，那条 <code>critical</code> 弹窗就是给这种情况兜底的。</p>
 <p><code>slotSaveImage</code> 取的是预览里的 <code>QPixmap</code>，也就是屏幕上那份。要存原始分辨率，得把 <code>imageCaptured</code> 里的 <code>QImage</code> 存成成员变量——<code>QImage</code> 存原始像素，<code>QPixmap</code> 是显示优化形态。要处理、要存盘一律用 <code>QImage</code>，只在屏幕上画才转 <code>QPixmap</code>。</p>
 <h3 id="8.4-自己做文件命名" tabindex="-1">8.4 自己做文件命名 <a class="header-anchor" href="#8.4-自己做文件命名"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>按业务规则命名就把目的地设成 <code>CaptureToBuffer</code>，在 <code>imageAvailable</code> 里接帧自己存：<code>frame.image()</code> 取到 <code>QImage</code>，判空后 <code>img.save()</code> 按序号拼名字。</p>
-<p>三个坑摆在这里。<code>QVideoFrame::image()</code> 的格式依赖后端，多数是 <code>Format_RGB32</code>，个别平台给 <code>Format_YUV420P</code>，用 <code>imageFormatFromPixelFormat()</code> 判一下再处理。<code>id</code> 是抓拍序号，从 1 开始，每次 <code>capture()</code> 自增，多摄像头时两个设备的序号各自独立，拼文件名要带设备标识，否则互相覆盖。存盘在 GUI 线程做，单张没事，连续抓拍会掉帧，高频保存要开工作线程把 <code>QImage</code> 拷贝进去排队写。</p>
+<p>按业务规则命名就把目的地设成 <code>CaptureToBuffer</code>，在 <code>imageAvailable</code> 里接帧自己转图存盘。注意 Qt 5 的 <code>QVideoFrame</code> 没有直接的转图接口，要先 <code>map()</code> 再按 <code>pixelFormat()</code> 搬像素，<code>imageFormatFromPixelFormat()</code> 能映出对应的 <code>QImage::Format</code>；Qt 6 才补了 <code>toImage()</code>。转出 <code>QImage</code> 判空后按序号拼名字存。帧的像素格式依赖后端，多数是 <code>Format_RGB32</code>，个别平台给 <code>Format_YUV420P</code>，先看 <code>pixelFormat()</code> 再处理。<code>id</code> 是抓拍序号，从 1 开始，每次 <code>capture()</code> 自增，多摄像头时两个设备的序号各自独立，拼文件名要带设备标识，否则互相覆盖。存盘在 GUI 线程做，单张没事，连续抓拍会掉帧，高频保存要开工作线程把 <code>QImage</code> 拷贝进去排队写。</p>
 <h2 id="九日志输出窗口的实现" tabindex="-1">九、日志输出窗口的实现 <a class="header-anchor" href="#九日志输出窗口的实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>qDebug()</code> 默认打到控制台，发布版没有控制台，日志就消失了。<code>qInstallMessageHandler()</code> 能把日志分流到任意地方：文件、网络、或者一个窗口。调试期窗口方案最合适——不占文件、实时可见、一键清屏。</p>
 <h3 id="9.1-三个要点" tabindex="-1">9.1 三个要点 <a class="header-anchor" href="#9.1-三个要点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>

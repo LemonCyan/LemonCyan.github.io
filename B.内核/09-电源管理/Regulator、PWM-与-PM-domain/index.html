@@ -275,7 +275,7 @@
 <li><strong>framework core</strong>：与硬件无关的通用逻辑，建表、计数、协商、加锁。</li>
 <li><strong>machine description</strong>：DTS（或者老式的 board file）。它只描述拓扑和物理限制，不写逻辑。</li>
 </ul>
-<p>一条贯穿三者的设计原则：<strong>consumer 永远不许直接碰寄存器，provider 永远不许自己决定上限</strong>。上限写在 DTS 里（regulator 的 <code>regulator-max-microvolt</code>、PWM 的周期上限由硬件决定、genpd 的 <code>power_down_ok</code> 由 governor 决定），由 core 负责在每次操作前检查。这条原则的来源是安全——配错 regulator 的输出电压可以直接烧掉负载芯片。</p>
+<p>一条贯穿三者的设计原则：<strong>consumer 永远不许直接碰寄存器，provider 永远不许自己决定上限</strong>。上限写在 DTS 里（regulator 的 <code>regulator-max-microvolt</code>、PWM 的周期上限由硬件决定、genpd 的 <code>power_down_ok</code> 由 governor 决定），由 core 负责在每次操作前检查。这条原则的来源是安全：配错 regulator 的输出电压可以直接烧掉负载芯片。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        ┌────────────────────────────────────────────┐
         │ consumer drivers                            │
         │   regulator_get / pwm_get / pm_runtime_get  │
@@ -307,7 +307,7 @@
 </ol>
 <p>内核 regulator 框架给出的答案是三层结构：</p>
 <ul>
-<li><strong>machine</strong>：<code>struct regulator_init_data</code>，静态描述板级现状——前级（supply）是谁、物理限制是什么、哪些 consumer 用它。</li>
+<li><strong>machine</strong>：<code>struct regulator_init_data</code>，静态描述板级现状：前级（supply）是谁、物理限制是什么、哪些 consumer 用它。</li>
 <li><strong>driver</strong>：<code>struct regulator_desc</code>（静态描述）+ <code>struct regulator_config</code>（运行期信息），一起喂给 <code>regulator_register()</code>，拿到 <code>struct regulator_dev</code>。</li>
 <li><strong>consumer</strong>：<code>struct regulator</code>，一个不透明句柄，等价于 CCF 里的 <code>struct clk</code>。</li>
 </ul>
@@ -352,7 +352,7 @@
 <p>这两条电气差异直接反映到软件字段上：BUCK 改电压后电压是「爬」上去的，需要 <code>ramp_delay</code>（单位 uV/us）算出延时；LDO 和 BUCK 都要配 <code>enable_time</code>（上电到输出稳定）；BUCK 在轻载时能切 PFM 省电、重载切 PWM 保纹波，这就是 operation mode。</p>
 <p>DTS 怎么切分节点，取决于软件模块划分，不是硬件的物理边界。素材对此有三条注，条条都是踩过的坑：</p>
 <ul>
-<li><code>i2c@7000d000</code> 自己没写 <code>compatible</code>——它在 <code>tegra114.dtsi</code> 里写了，DTC 编译时把两个文件合并。</li>
+<li><code>i2c@7000d000</code> 自己没写 <code>compatible</code>，它在 <code>tegra114.dtsi</code> 里写了，DTC 编译时把两个文件合并。</li>
 <li>内核只给<strong>二级节点</strong>（<code>/</code> 的直接子节点，比如 <code>i2c@7000d000</code>）创建 platform device；三级节点（<code>tps51632@43</code>）由它的 bus（i2c core）创建。</li>
 <li><code>regulators { }</code> 这种既没 <code>compatible</code> 又被 MFD 驱动手工创建 platform device 的情况，要去看 <code>drivers/mfd/tps65090.c</code>；而 <code>compatible = &quot;simple-bus&quot;</code> 的 <code>regulators</code> 节点下的一堆 fixed regulator，则靠 <code>of_platform_bus_create()</code> 递归创建。</li>
 </ul>
@@ -388,7 +388,7 @@
 </tbody>
 </table></div><p>写 regulator 驱动的通用套路是固定的四步：初始化宿主（PMIC 的 I2C 通道等）、填 <code>desc</code> + <code>config</code>、调 <code>regulator_register()</code>、把剩下的 sysfs 和 attribute 交给 core。真正花时间的是第二步里那些寄存器位域。</p>
 <h2 id="四struct-regulator_desc怎么描述一个-regulator" tabindex="-1">四、struct regulator_desc：怎么描述一个 regulator <a class="header-anchor" href="#四struct-regulator_desc怎么描述一个-regulator"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>regulator_desc</code> 是<strong>静态</strong>描述：注册后不再改变，因此它的变量必须是全局/静态存储期，而不是 probe 里的栈变量。素材给出的字段（3.x~4.4）逐条列在这里：</p>
+<p><code>regulator_desc</code> 是<strong>静态</strong>描述：注册后不再改变，因此它的变量必须是全局/静态存储期，而不是 probe 里的栈变量。素材给出的字段逐条列在这里（代码块注释沿用了素材的「3.x/4.4」说法；4.4 实际还多了 <code>of_parse_cb</code>、<code>min_dropout_uV</code>、<code>of_map_mode</code> 等，见本节末尾的版本差异）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/regulator/driver.h —— 3.x/4.4 字段全集 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">regulator_desc</span> {</span>
         <span class="hljs-type">const</span> <span class="hljs-type">char</span> *name;                       <span class="hljs-comment">/* 唯一标识，必须给 */</span>
@@ -543,7 +543,7 @@
 <td>有故障中断时填，用于 over-current/over-temp 上报</td>
 </tr>
 </tbody>
-</table></div><p><strong>4.19 起的差异</strong>（这次对照上游源码核过）：<code>of_match</code> 保留，新增 <code>of_parse_cb</code> 回调（只在 <code>of_match</code> 存在时按 regulator 逐个调用，可以自由改 config 但不得保存）；<code>n_current_limits</code>、<code>min_dropout_uV</code>、<code>curr_table</code>、<code>vsel_step</code>、<code>csel_reg</code>/<code>csel_mask</code>、<code>active_discharge_*</code>、<code>soft_start_*</code>、<code>pull_down_*</code>、<code>of_map_mode</code> 都是这之后加的。相反，正文里的 <code>continuous_voltage_range</code> 在 4.19 里变成了位域成员（出现在 <code>int id;</code> 之前），<code>linear_ranges</code> 旁边还多了 <code>linear_range_selectors</code>。写移植代码时别照抄结构体顺序——<strong>用指定初始化器</strong>。</p>
+</table></div><p><strong>版本差异</strong>（对照 v4.4、v4.19 的 <code>driver.h</code> 核过）：<code>of_parse_cb</code>、<code>min_dropout_uV</code>、<code>of_map_mode</code>、<code>set_pull_down</code> 在 4.4 里已经有了；<code>continuous_voltage_range</code> 在 4.4 还是 <code>bool</code>，4.19 变成位域成员（排在 <code>int id;</code> 之后）。4.19 又多了 <code>csel_reg</code>/<code>csel_mask</code>、<code>active_discharge_*</code>、<code>soft_start_*</code>、<code>pull_down_*</code>，<code>ops</code> 里多了 <code>set_active_discharge</code>、<code>get_error_flags</code>、<code>set_voltage_time</code>、<code>resume</code>。<code>linear_range_selectors</code>、<code>vsel_range_reg</code>/<code>vsel_range_mask</code> 到 5.0 才出现；<code>n_current_limits</code>、<code>curr_table</code>、<code>vsel_step</code> 更晚。写移植代码时别照抄结构体顺序，用指定初始化器。</p>
 <p>电压映射三种形态，选一种填：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 形态一：线性，v = min_uV + sel * uV_step */</span>
 .desc = {
@@ -564,7 +564,7 @@
 .desc = { .fixed_uV = <span class="hljs-number">1800000</span>, .n_voltages = <span class="hljs-number">1</span>, ... },
 </code></pre></div></code></pre>
 <h2 id="五struct-regulator_opsprovider-要实现什么" tabindex="-1">五、struct regulator_ops：provider 要实现什么 <a class="header-anchor" href="#五struct-regulator_opsprovider-要实现什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>ops</code> 是 provider 唯一需要写代码的地方。它不是必须全实现——core 会按你在 <code>constraints</code> 里声明的能力（<code>valid_ops_mask</code>）决定哪些操作允许走。</p>
+<p><code>ops</code> 是 provider 唯一需要写代码的地方。它不是必须全实现，core 会按你在 <code>constraints</code> 里声明的能力（<code>valid_ops_mask</code>）决定哪些操作允许走。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">regulator_ops</span> {</span>
         <span class="hljs-comment">/* enumerate supported voltages */</span>
         <span class="hljs-type">int</span> (*list_voltage) (<span class="hljs-keyword">struct</span> regulator_dev *, <span class="hljs-type">unsigned</span> selector);
@@ -717,7 +717,7 @@ WARN_ON(regulator_desc-&gt;ops-&gt;set_voltage &amp;&amp; regulator_desc-&gt;ops
 <span class="hljs-keyword">if</span> (ops-&gt;get_voltage_sel &amp;&amp; !ops-&gt;list_voltage) <span class="hljs-keyword">return</span> ERR_PTR(-EINVAL);
 <span class="hljs-keyword">if</span> (ops-&gt;set_voltage_sel &amp;&amp; !ops-&gt;list_voltage) <span class="hljs-keyword">return</span> ERR_PTR(-EINVAL);
 </code></pre></div></code></pre>
-<p>这条规则的道理：<code>get_voltage</code> 返回 uV，<code>get_voltage_sel</code> 返回 sel，同时实现会让上层不知道拿到的数是什么单位。至于 4.19 里 <code>ops</code> 新增的 <code>set_input_current_limit</code>、<code>set_over_current_protection</code>、<code>set_active_discharge</code>、<code>get_error_flags</code>、<code>set_load</code>、<code>set_soft_start</code>、<code>set_pull_down</code>、<code>resume</code>、<code>set_voltage_time</code>，以及 <code>get_status</code> 位置的变化，都是逐个 patch 加的，写代码按你的内核头文件为准。</p>
+<p>这条规则的道理：<code>get_voltage</code> 返回 uV，<code>get_voltage_sel</code> 返回 sel，同时实现会让上层不知道拿到的数是什么单位。<code>set_input_current_limit</code>、<code>set_over_current_protection</code>、<code>set_load</code>、<code>set_soft_start</code>、<code>set_pull_down</code> 在 4.4 的 <code>ops</code> 里已经有了，4.19 又加了 <code>set_active_discharge</code>、<code>get_error_flags</code>、<code>set_voltage_time</code>、<code>resume</code>。这些都是逐个 patch 加的，写代码按你的内核头文件为准。</p>
 <h2 id="六regulator_register-的流程" tabindex="-1">六、regulator_register 的流程 <a class="header-anchor" href="#六regulator_register-的流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>regulator_register(desc, config)</code> 把静态描述和一个临时 config 合成一个 <code>struct regulator_dev</code>，挂进系统。素材给的是 3.x 版本，主干逻辑到 4.4 基本没动：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.x drivers/regulator/core.c。原文 187 行按语义段压掉空行，if 条件、goto、label 全部保留 */</span>
@@ -966,7 +966,7 @@ EXPORT_SYMBOL_GPL(regulator_register);
 <li><strong><code>_regulator_is_enabled(rdev)</code> 为真时要把前级也打开</strong>。这是「后级开、前级必须开」在注册阶段就落实的一次。</li>
 <li><strong>错误路径上的 <code>rdev</code> 归属不同</strong>。<code>wash</code> 之前的错误要 <code>kfree(rdev)</code>；进了 <code>wash</code> 说明 device 已注册，由 device core 释放，所以只写 <code>rdev = ERR_PTR(ret)</code>。照抄时别把 <code>kfree</code> 挪来挪去。</li>
 </ol>
-<p>4.19 版本的差异（对照上游源码）：多了 <code>regulator_resolve_coupling()</code> 处理多路联调，<code>config-&gt;ena_gpio</code>/<code>ena_gpio_invert</code>/<code>ena_gpio_flags</code> 三个整数字段被合成一个 <code>struct gpio_desc *ena_gpiod</code>，<code>rdev-&gt;mutex</code> 从 <code>struct mutex</code> 换成 <code>struct ww_mutex</code>（多路联动要用，还得加 <code>mutex_owner</code>/<code>ref_cnt</code>）。这三处都会让老驱动编译不过。</p>
+<p>4.19 版本的差异（对照上游 <code>include/linux/regulator/driver.h</code>）：多了 <code>struct coupling_desc</code> 处理多路联调；<code>regulator_config</code> 增加了 <code>struct gpio_desc *ena_gpiod</code>，老的 <code>ena_gpio</code>、<code>ena_gpio_invert</code>、<code>ena_gpio_flags</code> 字段还在（5.0 也还在）；<code>rdev-&gt;mutex</code> 仍是 <code>struct mutex</code>，<code>mutex_owner</code>/<code>ref_cnt</code> 也是 4.19 就有的。<code>ww_mutex</code> 要到 5.0 才出现。</p>
 <h2 id="七constraints电压与电流的约束条件" tabindex="-1">七、constraints：电压与电流的约束条件 <a class="header-anchor" href="#七constraints电压与电流的约束条件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct regulator_init_data</code> 是 machine 层的载体，DTS 里的 <code>regulator-*</code> 属性全部落在这里：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">regulator_init_data</span> {</span>
@@ -1166,12 +1166,12 @@ EXPORT_SYMBOL_GPL(regulator_register);
 <tr>
 <td><code>regulator_get_optional</code></td>
 <td>可共享</td>
-<td>不行</td>
+<td>可以</td>
 <td>返回 <code>NULL</code></td>
 <td>板子上没焊这一路的可选电源</td>
 </tr>
 </tbody>
-</table></div><p><code>id</code> 对应 DTS 里的 <code>&lt;id&gt;-supply</code> 属性。<code>id = &quot;vdd&quot;</code> 就找 <code>vdd-supply = &lt;&amp;ldo3&gt;;</code>。<code>NULL</code> 则取 <code>dev</code> 节点下的第一个 supply。</p>
+</table></div><p><code>id</code> 对应 DTS 里的 <code>&lt;id&gt;-supply</code> 属性。<code>id = &quot;vdd&quot;</code> 就找 <code>vdd-supply = &lt;&amp;ldo3&gt;;</code>。在 3.x/4.4 的 <code>_regulator_get()</code> 里 <code>id == NULL</code> 直接返回 <code>-EINVAL</code>。</p>
 <p>实际写驱动时，99% 的情况用 <code>devm_regulator_get()</code>，让设备释放时自动 put。批量电源用 bulk 版本：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">regulator_bulk_data</span> <span class="hljs-title">my_supplies</span>[] =</span> {
         { .supply = <span class="hljs-string">&quot;vdd&quot;</span> },
@@ -1186,10 +1186,9 @@ ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(supplies), supplies);
 ret = regulator_bulk_enable(ARRAY_SIZE(supplies), supplies);
 <span class="hljs-comment">/* 失败时逐个回滚已成功的那几路；顺序由数组顺序决定，不是原子的 */</span>
 </code></pre></div></code></pre>
-<p>bulk 的实现是「逐个来，失败就回滚已成功的」，所以它并不原子——上电顺序的语义要靠数组顺序表达。</p>
+<p>bulk 的实现是「逐个来，失败就回滚已成功的」，所以它并不原子，上电顺序的语义要靠数组顺序表达。</p>
 <p>其余 consumer API（3.x）：<code>regulator_force_disable</code>（无视计数直接关，调试用）、<code>regulator_disable_deferred(reg, ms)</code>（塞进 <code>rdev-&gt;disable_work</code> 延时关，配合 <code>last_off_jiffy</code>）、<code>regulator_can_change_voltage</code>、<code>regulator_count_voltages</code>、<code>regulator_list_voltage</code>、<code>regulator_is_supported_voltage</code>、<code>regulator_get_linear_step</code>、<code>regulator_set_voltage_time</code>、<code>regulator_sync_voltage</code>、<code>regulator_set_optimum_mode</code>、<code>regulator_allow_bypass</code>、<code>regulator_get_regmap</code>、<code>regulator_get_hardware_vsel_register</code>、<code>regulator_list_hardware_vsel</code>，以及 supply alias 的 <code>*_register_supply_alias</code> / <code>*_unregister_supply_alias</code> 与 notifier 的 <code>regulator_register_notifier</code> / <code>unregister_notifier</code>。</p>
-<p>supply alias 的用处：同一颗 codec 驱动在 A 板叫 <code>vdd-audio</code>、B 板叫 <code>vdd-cp</code>，与其改驱动，不如在 machine 初始化时注册一条 alias，把 <code>&quot;vdda&quot;</code> 重定向到真实名字。纯软件层翻译，不涉及电气。</p>
-<p>supply alias 存在的意义：一颗 codec 驱动本来是给 <code>max98090</code> 写的，硬件上它挂到的板子叫 <code>vdd-audio</code>，而另一块板子叫 <code>vdd-cp</code>。打板的人不想改驱动，于是在 machine 初始化时注册一条 alias，把 <code>dev</code> 下的 <code>&quot;vdda&quot;</code> 重定向到真实的 <code>&quot;vdd-audio&quot;</code>。这是一个纯软件层的名字翻译，不涉及任何电气。</p>
+<p>supply alias 的用处：同一颗 codec 驱动（比如 <code>max98090</code>）在 A 板叫 <code>vdd-audio</code>、B 板叫 <code>vdd-cp</code>，与其改驱动，不如在 machine 初始化时注册一条 alias，把 <code>vdda</code> 重定向到真实名字。纯软件层翻译，不涉及电气。</p>
 <p><code>regulator_disable_deferred()</code> 值得单独提：它把 disable 塞进 <code>rdev-&gt;disable_work</code> 延时执行，配合 <code>rdev-&gt;last_off_jiffy</code>，用于「短时间内反复开关会缩短电容寿命/增加纹波」的场景。任何一次新的 enable 都要把排队的 disable 取消掉。</p>
 <h2 id="九regulator_enable-的引用计数" tabindex="-1">九、regulator_enable 的引用计数 <a class="header-anchor" href="#九regulator_enable-的引用计数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>一路 regulator 可以被多个 consumer 同时用。谁 import 一次，<code>use_count</code> 加一；谁 release 一次，减一；只有减到 0 才真正写硬件关断。这个计数记在 <code>regulator_dev</code> 上：</p>
@@ -1271,7 +1270,7 @@ ret = regulator_bulk_enable(ARRAY_SIZE(supplies), supplies);
        ├─ ⑥ 若 constraints-&gt;ramp_delay 非 0，计算延时并 msleep
        └─ ⑦ 记录 rdev 当前电压，通知 notifier
 </code></pre></div></code></pre>
-<p>第 ③ 步是安全底线，返回 <code>-EINVAL</code> 的典型信息就是「请求电压超出 machine 限制」。第 ④ 步是「一路多 consumer」的仲裁：框架把每个 consumer 的请求区间取交集，交集为空就失败——它不会去「折中」，因为没有物理上正确的折中点。</p>
+<p>第 ③ 步是安全底线，返回 <code>-EINVAL</code> 的典型信息就是「请求电压超出 machine 限制」。第 ④ 步是「一路多 consumer」的仲裁：框架把每个 consumer 的请求区间取交集，交集为空就失败。它不会去「折中」，因为没有物理上正确的折中点。</p>
 <p>两条操作路径，driver 选一条：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1348,12 +1347,12 @@ delta_uV = <span class="hljs-built_in">abs</span>(new_uV - old_uV);
 <td>1.18~1.20V</td>
 </tr>
 </tbody>
-</table></div><p><code>max(所有 min)</code> 这一步会触发一个棘手的时序问题：两个 consumer 谁先请求？如果 A 先要 1.15V、core 已经把电压调到 1.15V 并延时，B 随后要 1.18V，core 再抬一次——这段时间窗口里 B 是欠压的。内核的处理办法是：consumer 侧正常只在自己 probe/工作点切换时改请求，并在改动前后配合自身的工作状态（先 idle 再请求，再唤醒）；电压 follower（如 CPU DVFS）则依赖 OPP 表和 cpufreq 的时序保证。框架本身不做「预留」，它只保证任何时刻硬件电压落在所有 active 请求的交集里。</p>
-<p>另一条约束来自「consumer 视角偏移」<code>uV_offset</code>。core 在把 consumer 请求下发给 ops 之前要减去它：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>硬件目标 = consumer 请求 - constraints-&gt;uV_offset
+</table></div><p><code>max(所有 min)</code> 这一步会触发一个棘手的时序问题：两个 consumer 谁先请求？如果 A 先要 1.15V、core 已经把电压调到 1.15V 并延时，B 随后要 1.18V，core 再抬一次，这段时间里 B 是欠压的。内核的处理办法是：consumer 侧正常只在自己 probe/工作点切换时改请求，并在改动前后配合自身的工作状态（先 idle 再请求，再唤醒）；电压 follower（如 CPU DVFS）则依赖 OPP 表和 cpufreq 的时序保证。框架本身不做「预留」，它只保证任何时刻硬件电压落在所有 active 请求的交集里。</p>
+<p>另一条约束来自「consumer 视角偏移」<code>uV_offset</code>。core 在把 consumer 请求下发给 ops 之前要加上它：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>硬件目标 = consumer 请求 + constraints-&gt;uV_offset
 </code></pre></div></code></pre>
-<p>这个字段的存在是为了补偿从 PMIC 输出到负载引脚之间的 PCB 走线压降。如果板子上 <code>vdd-cpu</code> 走线很长、满载时掉 30mV，就配 <code>regulator-microvolt-offset = &lt;30000&gt;</code>，让 consumer 请求 1.0V 时 PMIC 实际输出 1.03V，负载引脚上才是 1.0V。方向搞反（写成加），满载时欠压，轻载时过压，两头都危险。</p>
-<p>第四种参与协商的东西是<strong>联调（coupling）</strong>。多相 buck 或者「必须同步调整的两路轨」在 4.x 后期有 <code>struct coupling_desc</code> 支持，4.19 的 <code>regulator_dev</code> 里有 <code>struct coupling_desc coupling_desc;</code> 和一把 <code>ww_mutex</code>。素材（3.x）里没有这个机制，遇到多路联动需求要按你实际内核版本查 <code>regulator_resolve_coupling()</code>。</p>
+<p>这个字段的存在是为了补偿从 PMIC 输出到负载引脚之间的 PCB 走线压降。如果板子上 <code>vdd-cpu</code> 走线很长、满载时掉 30mV，就配 <code>regulator-microvolt-offset = &lt;30000&gt;</code>，让 consumer 请求 1.0V 时 PMIC 实际输出 1.03V，负载引脚上才是 1.0V。方向搞反（写成减），负载端始终偏低，满载时差得更多。</p>
+<p>第四种参与协商的东西是<strong>联调（coupling）</strong>。多相 buck 或者「必须同步调整的两路轨」在 4.x 后期有 <code>struct coupling_desc</code> 支持，4.19 的 <code>regulator_dev</code> 里有 <code>struct coupling_desc coupling_desc;</code>，但锁还是 <code>struct mutex</code>，<code>ww_mutex</code> 要到 5.0 才有。素材（3.x）里没有这个机制，遇到多路联动需求要按你实际内核版本查 <code>regulator_resolve_coupling()</code>。</p>
 <p>selector 与档位的映射，三种表都在 <code>desc</code> 里，core 提供了对应的 helper：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1389,7 +1388,7 @@ delta_uV = <span class="hljs-built_in">abs</span>(new_uV - old_uV);
                └── ldo2 (vdd-core)
                      └── vdd-cpu (tps51632, 0.5~1.52V)
 </code></pre></div></code></pre>
-<p><code>regulator_dev</code> 里表达这层关系的字段是 <code>struct regulator *supply;  /* for tree */</code>。注意它的类型是 consumer 侧的 <code>struct regulator</code>，因为「把前级当成一个资源来操作」这件事，本身就是 consumer 视角——core 在这里扮演了一次 consumer。</p>
+<p><code>regulator_dev</code> 里表达这层关系的字段是 <code>struct regulator *supply;  /* for tree */</code>。注意它的类型是 consumer 侧的 <code>struct regulator</code>，因为「把前级当成一个资源来操作」这件事，本身就是 consumer 视角，core 在这里扮演了一次 consumer。</p>
 <p>注册时的建立顺序（对应第六章 127~160）：</p>
 <ol>
 <li>supply 名字先看 <code>init_data-&gt;supply_regulator</code>，没有再退到 <code>regulator_desc-&gt;supply_name</code>。</li>
@@ -1398,7 +1397,7 @@ delta_uV = <span class="hljs-built_in">abs</span>(new_uV - old_uV);
 <li><code>set_supply(rdev, r)</code> 分配一个 <code>struct regulator</code> 挂到 <code>rdev-&gt;supply</code>。</li>
 <li>如果当前这路已经是使能状态（bootloader 开的），立刻 <code>regulator_enable(rdev-&gt;supply)</code>。</li>
 </ol>
-<p>enable 时的传播方向是<strong>向上</strong>：后级要开，前级必须先开。disable 时方向也是向上——但只在前级的 <code>use_count</code> 归零后才真正关。这就是为什么 <code>use_count</code> 必须记在 <code>regulator_dev</code> 而不是 consumer 句柄上：前级根本不知道有几个后级在用它。</p>
+<p>enable 时的传播方向是<strong>向上</strong>：后级要开，前级必须先开。disable 时方向也是向上，但只在前级的 <code>use_count</code> 归零后才真正关。这就是为什么 <code>use_count</code> 必须记在 <code>regulator_dev</code> 而不是 consumer 句柄上：前级根本不知道有几个后级在用它。</p>
 <p>三处容易翻车：</p>
 <ul>
 <li><strong>DTS 循环引用</strong>。<code>ldo1</code> 的 supply 写 <code>ldo2</code>，<code>ldo2</code> 的 supply 写 <code>ldo1</code>。注册时两边都 <code>-EPROBE_DEFER</code>，然后无限重试。内核没有环检测。</li>
@@ -1406,23 +1405,6 @@ delta_uV = <span class="hljs-built_in">abs</span>(new_uV - old_uV);
 <li><strong>前级被 consumer 抢先改电压</strong>。如果前级也是一路可调轨道，后级 consumer 的请求不会自动传导到前级。要 <code>regulator_set_voltage()</code> 后级时顺带管前级，得靠 device tree 里给前级足够宽的窗口，或者 driver 自己显式调两路。</li>
 </ul>
 <h2 id="十三设备树里的-regulator-描述" tabindex="-1">十三、设备树里的 regulator 描述 <a class="header-anchor" href="#十三设备树里的-regulator-描述"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>一个最朴素的 regulator 节点：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 方法一：driver 自己解析（drivers/regulator/of_regulator.c） */</span>
-<span class="hljs-keyword">struct</span> regulator_init_data *<span class="hljs-title function_">of_get_regulator_init_data</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev,
-                                                <span class="hljs-keyword">struct</span> device_node *node)</span>
-{
-        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">regulator_init_data</span> *<span class="hljs-title">init_data</span>;</span>
-
-        <span class="hljs-keyword">if</span> (!node)
-                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
-        init_data = devm_kzalloc(dev, <span class="hljs-keyword">sizeof</span>(*init_data), GFP_KERNEL);
-        <span class="hljs-keyword">if</span> (!init_data)
-                <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;    <span class="hljs-comment">/* Out of memory? */</span>
-        of_get_regulation_constraints(node, &amp;init_data);   <span class="hljs-comment">/* 逐属性填 constraints */</span>
-        <span class="hljs-keyword">return</span> init_data;
-}
-EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
-</code></pre></div></code></pre>
 <p>属性到 <code>constraints</code> 字段的映射（硬件设计者唯一能动的手，值得背）：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1529,7 +1511,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-punctuation">};</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p><code>compatible = &quot;regulator-fixed&quot;</code> 加 <code>gpio</code> 就是「一个 GPIO 控制的开关电源」，这就是为什么 <code>struct regulator_config</code> 里要有 <code>ena_gpio</code> / <code>ena_gpio_invert</code> / <code>ena_gpio_flags</code> 三个字段——fixed regulator 的 <code>ops</code> 里 <code>enable</code>/<code>disable</code> 就是拉这个 GPIO。<code>enable-active-high</code> 落在 <code>ena_gpio_flags</code> 上。</p>
+<p><code>compatible = &quot;regulator-fixed&quot;</code> 加 <code>gpio</code> 就是「一个 GPIO 控制的开关电源」，这就是为什么 <code>struct regulator_config</code> 里要有 <code>ena_gpio</code> / <code>ena_gpio_invert</code> / <code>ena_gpio_flags</code> 三个字段：fixed regulator 的 <code>ops</code> 里 <code>enable</code>/<code>disable</code> 就是拉这个 GPIO。<code>enable-active-high</code> 落在 <code>ena_gpio_flags</code> 上。</p>
 <p>DTS 的两种解析方式，driver 二选一：</p>
 <p><strong>方法一：自己调 <code>of_get_regulator_init_data()</code></strong>。直白，适合单路器件：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">struct</span> regulator_init_data *<span class="hljs-title function_">of_get_regulator_init_data</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev,
@@ -1597,7 +1579,8 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 <li>遍历起点 node 的所有子节点，用 <code>regulator-compatible</code> 属性（优先）或节点名跟 <code>desc-&gt;of_match</code> 比。</li>
 <li>命中就解析，并把该子节点回填给 <code>regulator_register()</code> 存进 <code>rdev-&gt;dev.of_node</code>。</li>
 </ul>
-<p>两种方法的取舍：方法一直观但重复代码多，方法二简洁但要求 author 反推 DTS 结构和 <code>desc</code> 的配合关系。素材对这点的结论是「按实际情况灵活用」，落到工程上我给个更硬的建议——<strong>单路器件用方法一，PMIC 用方法二</strong>，理由只有一条：PMIC 的节点层级（<code>regulators { dcdc1 {}; dcdc2 {}; }</code>）本来就该由 <code>regulators_node</code> 描述。</p>
+<p>两种方法的取舍：方法一直观但重复代码多，方法二简洁但要求 author 反推 DTS 结构和 <code>desc</code> 的配合关系。素材对这点的结论是「按实际情况灵活用」，落到工程上我给个更硬的建议：<strong>单路器件用方法一，PMIC 用方法二</strong>，理由只有一条：PMIC 的节点层级（<code>regulators { dcdc1 {}; dcdc2 {}; }</code>）本来就该由 <code>regulators_node</code> 描述。</p>
+<p>上面两段是素材里 3.x 的签名。4.4 的 <code>of_get_regulator_init_data(dev, node, desc)</code>、<code>of_get_regulation_constraints(np, &amp;init_data, desc)</code> 都多了 <code>desc</code> 参数，<code>regulator_of_get_init_data()</code> 也变成 <code>(dev, desc, config, node)</code> 并在里面处理 <code>of_parse_cb</code>。</p>
 <p><code>regulator-compatible</code> 这个属性是历史遗留的过渡产物：早期希望它替代 <code>compatible</code> 来做 regulator 级匹配（因为一个 PMIC node 下十几个 regulator 共用一个 <code>compatible</code> 显然不行），后来 4.x 的 <code>of_parse_cb</code> 方案出现后它就不推荐了。新写驱动直接让 <code>of_match</code> 等于子节点名即可。</p>
 <h2 id="十四regulator-always-on-与-boot-on" tabindex="-1">十四、regulator-always-on 与 boot-on <a class="header-anchor" href="#十四regulator-always-on-与-boot-on"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两个常被混用的属性，语义差得很远。</p>
@@ -1615,26 +1598,26 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 <td><code>regulator-always-on</code></td>
 <td><code>always_on</code></td>
 <td>只要系统在运行，这路就不能关</td>
-<td><code>regulator_disable()</code> 直接返回 <code>-EPERM</code></td>
+<td>注册时 <code>set_machine_constraints()</code> 直接 <code>_regulator_do_enable()</code>；之后 <code>regulator_disable()</code> 返回 0，不写硬件</td>
 <td>没人（除非 <code>force_disable</code>）</td>
 </tr>
 <tr>
 <td><code>regulator-boot-on</code></td>
 <td><code>boot_on</code></td>
-<td>bootloader/固件已经打开了它，内核接手时视作已开</td>
-<td>注册时 <code>_regulator_is_enabled()</code> 为真，于是 <code>use_count</code> 记 1</td>
-<td>consumer 正常 disable 就能关</td>
+<td>bootloader/固件可能已经打开了它</td>
+<td>注册时同样会 <code>_regulator_do_enable()</code>，但 <code>use_count</code> 不会因此加一</td>
+<td>状态操作被允许时，consumer 正常 disable 就能关</td>
 </tr>
 <tr>
 <td>两者都不写</td>
 <td>—</td>
-<td>默认关</td>
+<td>内核不主动改硬件状态</td>
 <td>注册后 <code>use_count = 0</code></td>
 <td>一样只有 consumer 能动</td>
 </tr>
 </tbody>
-</table></div><p><code>always_on</code> 的实现要点：它在 <code>set_machine_constraints()</code> 里被转成「注册阶段就 enable 一次」加上「后续 disable 请求一律拒绝」。所以一个 <code>always_on</code> 的 regulator 在 sysfs 里看到 <code>num_users</code> 是 1，但没有任何 consumer 对应——这个 1 是框架自己占的。</p>
-<p><code>boot_on</code> 更微妙：它不是「要求内核打开」，而是「承认它已经开着」。如果硬件上其实是关的，<code>boot_on</code> 什么也不做，也不会报错。</p>
+</table></div><p><code>always_on</code> 的实现要点：它在 <code>set_machine_constraints()</code> 里被转成「注册阶段直接 <code>_regulator_do_enable()</code> 一次」。之后 consumer 调 <code>regulator_disable()</code> 时，<code>constraints-&gt;always_on</code> 让 <code>_regulator_disable()</code> 跳过硬件关断，只把 <code>use_count</code> 清零；句柄上的 <code>always_on</code> 标志为真时则直接返回 0。注册阶段并没有把 <code>use_count</code> 置 1，sysfs 里的 <code>num_users</code> 不会因为这个属性变成 1。</p>
+<p><code>boot_on</code> 更微妙：<code>set_machine_constraints()</code> 里它和 <code>always_on</code> 走同一个 <code>_regulator_do_enable()</code> 分支，硬件上其实是关的也会被打开；区别是它不碰 <code>use_count</code>，状态操作被允许时 consumer 还能把它关掉。</p>
 <p>两者一起写（Tegra Dalmore 的 <code>vdd-sys-5v0</code> 就是这么写的）的意思是：这路电源 bootloader 开了，内核要维持，而且谁都不许关。</p>
 <p>三个相关属性：</p>
 <div class="table-wrap"><table><thead>
@@ -1645,22 +1628,22 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 </thead>
 <tbody>
 <tr>
-<td><code>regulator-apply-at-boot</code>（内部 <code>apply_uV</code>）</td>
-<td><code>min_uV == max_uV</code> 时，注册阶段就把电压写下去；不给就只记请求不写硬件</td>
+<td><code>apply_uV</code>（没有独立 DT 属性）</td>
+<td>DTS 同时给出 <code>regulator-min/max-microvolt</code> 且两者相等时，<code>of_get_regulation_constraints()</code> 自动置位；注册阶段就把电压写下去</td>
 </tr>
 <tr>
 <td><code>regulator-ramp-delay</code>（<code>ramp_delay</code>）</td>
 <td>见第十章</td>
 </tr>
 <tr>
-<td><code>regulator-off-on-delay</code>（<code>desc-&gt;off_on_delay</code>）</td>
+<td><code>off_on_delay</code>（<code>desc</code> 字段，DTS 里没有）</td>
 <td>关断后重开的最小间隔，防「电容没放完就重上电」导致浪涌</td>
 </tr>
 </tbody>
-</table></div><p><code>apply_uV</code> 在 3.x 的 <code>constraints</code> 里叫 <code>apply_uV</code> 位域，DTS 侧的属性名各版本有变（素材没给），移植时按你内核的 <code>Documentation/devicetree/bindings/regulator/regulator.txt</code> 对齐，我不猜。</p>
+</table></div><p><code>apply_uV</code> 在 3.x/4.4 的 <code>constraints</code> 里是 <code>apply_uV</code> 位域，由 DT 解析时按 <code>min_uV == max_uV</code> 自动置位，不是单独写的属性；移植时按你内核的 <code>Documentation/devicetree/bindings/regulator/regulator.txt</code> 对齐。</p>
 <p>一个实战判断：<strong><code>always_on</code> 是安全阀，不是省事符</strong>。见过不少板子为了不让某个模块掉电，把它整条电源链全标 <code>always_on</code>，结果整机待机功耗从 3mA 涨到 40mA。正确的做法是让 consumer 用引用计数管住它，而不是让框架永不关断。</p>
 <h2 id="十五pwm-要解决什么占空比与周期" tabindex="-1">十五、PWM 要解决什么：占空比与周期 <a class="header-anchor" href="#十五pwm-要解决什么占空比与周期"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>PWM 是 Pulse Width Modulation，脉宽调制：用数字输出（只有高、低两态）去等效一个模拟电平。原理是面积等效——一个周期 T 内高电平持续 <code>duty</code>，那么负载上看到的平均电压就是 <code>V * duty / T</code>。风扇、背光、振动马达、蜂鸣器这类「惯性」负载会把方波平均掉，于是数字引脚就能调出连续的效果。</p>
+<p>PWM 是 Pulse Width Modulation，脉宽调制：用数字输出（只有高、低两态）去等效一个模拟电平。原理是面积等效：一个周期 T 内高电平持续 <code>duty</code>，那么负载上看到的平均电压就是 <code>V * duty / T</code>。风扇、背光、振动马达、蜂鸣器这类「惯性」负载会把方波平均掉，于是数字引脚就能调出连续的效果。</p>
 <p>Linux PWM framework 的定位和 I2C/SPI 那类「总线框架」不同，它更像 CCF：<strong>对上给 consumer 一套操作脉冲参数的 API，对下给 controller 驱动一套回调，中间由 core 管状态机和资源分配</strong>。</p>
 <p>consumer 只关心四个参数：</p>
 <div class="table-wrap"><table><thead>
@@ -1702,7 +1685,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 </code></pre></div></code></pre>
 <ul>
 <li><code>pwm_config()</code>：同时给周期和占空比，单位 ns。频率不是直接给的，是 <code>1e9 / period_ns</code>。</li>
-<li><code>pwm_enable()</code> / <code>pwm_disable()</code>：开关输出。注意 <code>pwm_disable()</code> 返回 <code>void</code>——它没法失败，所以关断失败也不会告诉你。</li>
+<li><code>pwm_enable()</code> / <code>pwm_disable()</code>：开关输出。注意 <code>pwm_disable()</code> 返回 <code>void</code>，它没法失败，所以关断失败也不会告诉你。</li>
 <li><code>pwm_set_polarity()</code>：改极性，取值 <code>PWM_POLARITY_NORMAL</code> 或 <code>PWM_POLARITY_INVERSED</code>。</li>
 </ul>
 <p>拿句柄的接口：</p>
@@ -1814,13 +1797,12 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">pwm_polarity</span>       <span class="hljs-title">polarity</span>;</span>
 };
 </code></pre></div></code></pre>
-<p><code>pwm_device</code> 里 provider 只看两个：<code>hwpwm</code>（通道在 chip 内的序号，寄存器寻址全靠它）和 <code>chip</code>（反指 chip，拿回自己上下文）；<code>chip_data</code> 是每通道私有数据。<code>period</code>/<code>duty_cycle</code>/<code>polarity</code> 是给 consumer 看的当前配置，<code>pwm</code>/<code>label</code>/<code>flags</code> 是老接口与 framework 内部遗留。3.x 的 <code>pwm_device</code> 里<strong>没有「使能」字段</strong>，开关状态记在 core 的计数里，4.x 才合进 <code>pwm_state</code>。</p>
-<p><code>pwm_device</code> 里没有「使能」字段这一点很容易看漏：3.x 的 <code>struct pwm_device</code> 记的是参数，开关状态记在 core 的 <code>pwm_enable</code> 计数里。4.x 把它们合进了新的 <code>struct pwm_state</code>，见下一章的版本对照。</p>
+<p><code>pwm_device</code> 里 provider 只看两个：<code>hwpwm</code>（通道在 chip 内的序号，寄存器寻址全靠它）和 <code>chip</code>（反指 chip，拿回自己上下文）；<code>chip_data</code> 是每通道私有数据。<code>period</code>/<code>duty_cycle</code>/<code>polarity</code> 是给 consumer 看的当前配置，<code>pwm</code>/<code>label</code>/<code>flags</code> 是老接口与 framework 内部遗留。3.x 的 <code>pwm_device</code> 里<strong>没有「使能」字段</strong>，开关状态记在 core 的 <code>flags</code>（<code>PWMF_ENABLED</code>）里，4.x 才合进 <code>pwm_state</code>。</p>
 <p>注册 chip：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">pwmchip_add</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> pwm_chip *chip)</span>;
 <span class="hljs-type">int</span> <span class="hljs-title function_">pwmchip_remove</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> pwm_chip *chip)</span>;
 </code></pre></div></code></pre>
-<p><code>pwmchip_add()</code> 会做三件事：给 <code>pwms</code> 数组分配 <code>npwm</code> 个 <code>pwm_device</code>、把每个 <code>pwm_device.kind</code> 初始化为 <code>PWM_CHIP</code>、把 chip 挂进全局 <code>pwm_chips</code> 链表并按需建 sysfs（<code>/sys/class/pwm/pwmchipN/</code>）。driver 之后不用再操心。</p>
+<p><code>pwmchip_add()</code> 会做三件事：给 <code>pwms</code> 数组分配 <code>npwm</code> 个 <code>pwm_device</code>、为每个 <code>pwm_device</code> 填 <code>chip</code>/<code>pwm</code>（全局编号）/<code>hwpwm</code> 并插进 radix tree、把 chip 挂进全局 <code>pwm_chips</code> 链表并按需建 sysfs（<code>/sys/class/pwm/pwmchipN/</code>）。driver 之后不用再操心。</p>
 <h2 id="十七pwm_config-与-pwm_enable" tabindex="-1">十七、pwm_config 与 pwm_enable <a class="header-anchor" href="#十七pwm_config-与-pwm_enable"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct pwm_ops</code> 是 provider 要实现的回调：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">pwm_ops</span> {</span>
@@ -1925,8 +1907,8 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>这段是<strong>示意代码</strong>，不是任何具体芯片的原样：它想表达的是三个必须处理的问题——纳秒到 ticks 的定点换算、分频导致的分辨率损失、占空比必须按分频后的周期重算（顺序写反，亮度会跳）。</p>
-<p><code>pwm_disable()</code> 返回 <code>void</code> 这件事在工程上有个后果：<strong>关断失败静默</strong>。如果硬件关断需要等一个状态位，driver 只能自己做完（或在 <code>ops-&gt;disable</code> 里忽略返回值），上层拿不到任何错误。要严格的「关断确认」，得看你的内核里 core 是否已经改成 <code>int pwm_disable()</code>（4.x 后期改的，具体版本按你的树确认）。</p>
+<p>这段是<strong>示意代码</strong>，不是任何具体芯片的原样：它想表达的是三个必须处理的问题：纳秒到 ticks 的定点换算、分频导致的分辨率损失、占空比必须按分频后的周期重算（顺序写反，亮度会跳）。</p>
+<p><code>pwm_disable()</code> 返回 <code>void</code> 这件事在工程上有个后果：<strong>关断失败静默</strong>。如果硬件关断需要等一个状态位，driver 只能自己做完（或在 <code>ops-&gt;disable</code> 里忽略返回值），上层拿不到任何错误。到 5.4 为止它仍是 <code>void</code> 的 inline 包装，没有改成 <code>int pwm_disable()</code>；想确认自己那棵树，翻 <code>include/linux/pwm.h</code> 看声明即可。</p>
 <h2 id="十八pwm-的极性周期与占空比" tabindex="-1">十八、PWM 的极性、周期与占空比 <a class="header-anchor" href="#十八pwm-的极性周期与占空比"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>极性是 PWM 里最容易被绕进去的一个。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">pwm_polarity</span> {</span>
@@ -1935,7 +1917,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 };
 </code></pre></div></code></pre>
 <p><code>PWM_POLARITY_NORMAL</code> 下，<code>duty_cycle</code> 表示「一个周期里输出高电平的时长」；<code>PWM_POLARITY_INVERSED</code> 下，同一个 <code>duty_cycle</code> 表示「输出低电平的时长」。所以 100% 占空比：正常极性输出拉满，反相极性输出为 0。这就是为什么第二十章那个 DTS 里 <code>PWMS</code> 的第三个 cell 传 <code>PWM_POLARITY_INVERTED</code> 时，背光的行为会整个反过来。</p>
-<p>关于「改极性」的时序约束，4.x 的 <code>pwm.h</code> 注释里说得很死：<strong>极性只能在 PWM 关闭时改</strong>。3.x 的 core 没有强制这一条，driver 自己要把 <code>ops-&gt;set_polarity</code> 写成「若当前使能则返回 <code>-EBUSY</code>」或者先临时关断。4.x 的 <code>pwm_apply_state()</code> 也是这么处理的。</p>
+<p>关于「改极性」的时序约束，4.x 的 <code>pwm.h</code> 注释里说得很死：<strong>极性只能在 PWM 关闭时改</strong>。3.18 的 core 已经替 driver 挡了一道：<code>pwm_set_polarity()</code> 看到 <code>PWMF_ENABLED</code> 置位就直接返回 <code>-EBUSY</code>，不用在 <code>ops-&gt;set_polarity</code> 里重复判断。</p>
 <p>周期和占空比的取值约束：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1989,7 +1971,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 <span class="hljs-type">int</span> <span class="hljs-title function_">pwm_apply_state</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> pwm_device *pwm, <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> pwm_state *state)</span>;
 <span class="hljs-type">int</span> <span class="hljs-title function_">pwm_adjust_config</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> pwm_device *pwm)</span>;
 </code></pre></div></code></pre>
-<p><code>pwm_config()</code> / <code>pwm_enable()</code> / <code>pwm_disable()</code> / <code>pwm_set_polarity()</code> 在 5.4 里退化成了 <code>static inline</code> 包装：读 <code>pwm-&gt;state</code>、改一个字段、再调 <code>pwm_apply_state()</code>。这带来一个语义差异——<strong>老接口是「分别设参数」，新接口是「一次性提交整个状态」</strong>，后者才能保证「周期、占空比、极性、开关」四个值同时生效，避免中间态。<code>pwm_ops</code> 也换成了 <code>.apply()</code> + 可选的 <code>.get_state()</code>，<code>.config()</code>/<code>.enable()</code>/<code>.disable()</code> 被标注为「Only used by legacy drivers」。</p>
+<p><code>pwm_config()</code> / <code>pwm_enable()</code> / <code>pwm_disable()</code> / <code>pwm_set_polarity()</code> 在 5.4 里退化成了 <code>static inline</code> 包装：读 <code>pwm-&gt;state</code>、改一个字段、再调 <code>pwm_apply_state()</code>。这带来一个语义差异：<strong>老接口是「分别设参数」，新接口是「一次性提交整个状态」</strong>，后者才能保证「周期、占空比、极性、开关」四个值同时生效，避免中间态。<code>pwm_ops</code> 也换成了 <code>.apply()</code> + 可选的 <code>.get_state()</code>，<code>.config()</code>/<code>.enable()</code>/<code>.disable()</code> 被标注为「Only used by legacy drivers」。</p>
 <p><code>pwm_apply_state()</code> 具体是在哪个版本引入的、以及 <code>pwm_config()</code> 从「真函数」变成 inline 包装的确切版本，我没查到权威的 commit 号，标<strong>未验证</strong>。查证方法：翻你那份内核的 <code>include/linux/pwm.h</code> 看有没有 <code>struct pwm_state</code>，有就是新接口时代。</p>
 <h2 id="十九pwm-consumer-的用法" tabindex="-1">十九、PWM consumer 的用法 <a class="header-anchor" href="#十九pwm-consumer-的用法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>以 <code>pwm-backlight</code> 为例，consumer 侧的标准四步：</p>
@@ -2049,7 +2031,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-attr">status</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;okay&quot;</span><span class="hljs-punctuation">;</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>注意 <code>.dtsi</code> 里 <code>status = &quot;disabled&quot;</code>，具体板子用 <code>&amp;pwm { status = &quot;okay&quot;; }</code> 打开。这是 ARM DTS 的标准做法，PWM 节点尤其该这么写——没接外设的 PWM 通道开着就是白耗电。</p>
+<p>注意 <code>.dtsi</code> 里 <code>status = &quot;disabled&quot;</code>，具体板子用 <code>&amp;pwm { status = &quot;okay&quot;; }</code> 打开。这是 ARM DTS 的标准做法，PWM 节点尤其该这么写：没接外设的 PWM 通道开着就是白耗电。</p>
 <p><code>#pwm-cells</code> 决定 consumer 的 <code>pwms</code> 里有几个数：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* #pwm-cells = &lt;3&gt;，带极性 */</span>
 <span class="hljs-symbol">bl:</span> <span class="hljs-title class_">backlight</span> <span class="hljs-punctuation">{</span>
@@ -2127,10 +2109,10 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 <p>复杂 SoC 会把供电切成若干独立的 block，叫电源域（power domain）。好处有三条：</p>
 <ol>
 <li>隔离。模拟和数字分开供电，互不干扰。</li>
-<li>电压不同。CPU core 1.2V 就能跑，IO 要 3.3V。小电压省电但信号裕量差，大电压结实话费电。</li>
+<li>电压不同。CPU core 1.2V 就能跑，IO 要 3.3V。小电压省电但信号裕量差，大电压裕量足但费电。</li>
 <li>选择性关断。系统跑着的时候大部分模块是闲置的，把它们的供电切掉，耗电直接归零。</li>
 </ol>
-<p>但电源域不是越多越好——每个域在 PMU 里都要一套模拟开关，占面积、占成本。所以真实系统就切那么几刀：CPU core、GPU、NAND、DDR、USB、Display、Codec。</p>
+<p>但电源域不是越多越好：每个域在 PMU 里都要一套模拟开关，占面积、占成本。所以真实系统就切那么几刀：CPU core、GPU、NAND、DDR、USB、Display、Codec。</p>
 <p>这引出了 PM domain 框架要解决的核心问题：<strong>多个模块共用一个域</strong>。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>              ┌───────── power domain: PD_VPU ─────────┐
               │                                        │
@@ -2142,7 +2124,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         全部 device 停止   → 域才能关
 </code></pre></div></code></pre>
 <p>规则只有两条，但实现它要处理：谁在统计「还有几个设备在工作」、子系统 suspend 和 runtime PM 两套流程怎么共存、子域和父域的级联顺序、关断前要不要先问 governor（关了这个域能省多少电、唤醒要多久）。这些都在 <code>drivers/base/power/domain.c</code> 里。</p>
-<p>素材明确写了内核版本是 <strong>3.18-rc4</strong>，并解释了为什么要点出版本：PM domain 里好用的 patch 大多只在最新版本才能看到。这一点在 4.x/5.x 里被验证得很彻底——后面几章会逐处对比。</p>
+<p>素材明确写了内核版本是 <strong>3.18-rc4</strong>，并解释了为什么要点出版本：PM domain 里好用的 patch 大多只在最新版本才能看到。这一点在 4.x/5.x 里被验证得很彻底，后面几章会逐处对比。</p>
 <p>关键的一层挂接点是 <code>struct device</code> 里的一个指针：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> {</span>
         ...
@@ -2307,7 +2289,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 <td>等状态切换的等待队列</td>
 </tr>
 </tbody>
-</table></div><p><code>sd_count</code> 是理解整个级联逻辑的钥匙：父域的 <code>power_off</code> 里有一条 <code>if (atomic_read(&amp;genpd-&gt;sd_count) &gt; 0) return -EBUSY;</code>，意思是只要有一个子域亮着，父域不许关。这比用引用计数更省事，也好断言。</p>
+</table></div><p><code>sd_count</code> 是理解整个级联逻辑的钥匙：core 的 <code>__genpd_poweroff()</code>（3.18 叫 <code>pm_genpd_poweroff()</code>）里有一条 <code>if (atomic_read(&amp;genpd-&gt;sd_count) &gt; 0) return -EBUSY;</code>，意思是只要有一个子域亮着，父域不许关。这比用引用计数更省事，也好断言。</p>
 <p><strong>4.x/5.x 的变化，逐条对照</strong>（这次对照 4.19、5.4、5.10 的上游源码核过）：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2424,11 +2406,11 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 </code></pre></div></code></pre>
 <p>读这个函数只需要抓两点：</p>
 <ol>
-<li><strong><code>genpd-&gt;domain.ops</code> 那一大串全是框架提供的，不是 provider 写的</strong>。provider 只写 <code>power_on</code>/<code>power_off</code>。这串赋值的含义是「把这个域包装成一个覆盖全部电源状态的回调集合」——runtime PM 走 <code>pm_genpd_runtime_suspend</code>/<code>resume</code>，系统 suspend 走 <code>suspend/prepare/noirq</code> 全套，hibernate 走 <code>freeze/thaw</code>，关机走 <code>poweroff/restore</code>。</li>
+<li><strong><code>genpd-&gt;domain.ops</code> 那一大串全是框架提供的，不是 provider 写的</strong>。provider 只写 <code>power_on</code>/<code>power_off</code>。这串赋值的含义是「把这个域包装成一个覆盖全部电源状态的回调集合」：runtime PM 走 <code>pm_genpd_runtime_suspend</code>/<code>resume</code>，系统 suspend 走 <code>suspend/prepare/noirq</code> 全套，hibernate 走 <code>freeze/thaw</code>，关机走 <code>poweroff/restore</code>。</li>
 <li><strong><code>is_off</code> 决定初始状态</strong>。provider 必须告诉框架「我这域现在是开的还是关的」，说错了，第一次 <code>genpd_poweron()</code> 会因为 <code>status == GPD_STATE_ACTIVE</code> 直接返回、跳过一次真正的上电。</li>
 </ol>
-<p>4.19 的 <code>pm_genpd_init()</code> 保留同样的签名，但做了几件事：<code>genpd-&gt;accounting_time = ktime_get()</code>（debugfs 统计用）、<code>genpd-&gt;provider = NULL; genpd-&gt;has_provider = false;</code>、<code>device_initialize(&amp;genpd-&gt;dev)</code> 加 <code>dev_set_name()</code>（genpd 自己变成一个 device 了），以及 <code>if (genpd_is_always_on(genpd) &amp;&amp; !genpd_status_on(genpd)) return -EINVAL;</code>（always-on 域不允许以 off 状态初始化），最后返回值从 <code>void</code> 变成 <code>int</code>。5.10 又加了 <code>genpd_set_default_power_state()</code>（没声明 idle state 时补一个）和 <code>genpd_lock_init()</code>（按 <code>GENPD_FLAG_IRQ_SAFE</code> 选 spinlock 还是 mutex）。</p>
-<p><strong>上电流程</strong>。3.18 里叫 <code>genpd_poweron()</code>，沿着 <code>slave_links</code> 往上找到所有 master，逐个拉起来：</p>
+<p>4.19 的 <code>pm_genpd_init()</code> 参数没变，但做了几件事：<code>genpd-&gt;accounting_time = ktime_get()</code>（debugfs 统计用）、<code>genpd-&gt;provider = NULL; genpd-&gt;has_provider = false;</code>、<code>device_initialize(&amp;genpd-&gt;dev)</code> 加 <code>dev_set_name()</code>（genpd 自己变成一个 device 了），以及 <code>if (genpd_is_always_on(genpd) &amp;&amp; !genpd_status_on(genpd)) return -EINVAL;</code>（always-on 域不允许以 off 状态初始化），最后返回值从 <code>void</code> 变成 <code>int</code>。5.10 又加了 <code>genpd_set_default_power_state()</code>（没声明 idle state 时补一个）和 <code>genpd_lock_init()</code>（按 <code>GENPD_FLAG_IRQ_SAFE</code> 选 spinlock 还是 mutex）。</p>
+<p><strong>上电流程</strong>。下面这段是 4.4 的 <code>genpd_poweron()</code>（3.18 叫 <code>__pm_genpd_poweron()</code>，流程相同，只是计时直接写在函数里，没有拆出 <code>genpd_power_on()</code>），沿 <code>slave_links</code> 往上找到所有 master，逐个拉起来：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __genpd_poweron(<span class="hljs-keyword">struct</span> generic_pm_domain *genpd)
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">gpd_link</span> *<span class="hljs-title">link</span>;</span>
@@ -2497,8 +2479,8 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>这段代码定义了一个持续自校准的行为：provider 给的 <code>power_on_latency_ns</code> 只是初值，实测值更大就往上调，并顺手置 <code>max_off_time_changed</code> 让 governor 重算。它不会往下调——宁可高估延迟，是多关一次域还是多等一会儿的选择题，框架选了后者。</p>
-<p><strong>关断流程</strong>。3.18 的 <code>genpd_poweroff()</code> 是一串「一票否决」：</p>
+<p>这段代码定义了一个持续自校准的行为：provider 给的 <code>power_on_latency_ns</code> 只是初值，实测值更大就往上调，并顺手置 <code>max_off_time_changed</code> 让 governor 重算。它不会往下调，宁可高估延迟，是多关一次域还是多等一会儿的选择题，框架选了后者。</p>
+<p><strong>关断流程</strong>。4.4 的 <code>genpd_poweroff()</code> 是一串「一票否决」：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">genpd_poweroff</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> generic_pm_domain *genpd, <span class="hljs-type">bool</span> is_async)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">pm_domain_data</span> *<span class="hljs-title">pdd</span>;</span>
@@ -2587,13 +2569,13 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
 </tbody>
 </table></div><p><code>not_suspended</code> 那个 <code>&gt; 1 || (== 1 &amp;&amp; is_async)</code> 的判断有讲究：从 <code>-&gt;runtime_suspend</code> 回调里同步调过来时，当前这个设备的 runtime 状态还停在 <code>RPM_SUSPENDING</code>，不算 <code>RPM_SUSPENDED</code>，所以允许有 1 个「没 suspend」。从 work 里异步调过来就没这个豁免。</p>
 <p><code>power_off</code> 返回非 0 是 provider 的最后一道门：硬件侧还有未完成的 DMA、DDR 还在自刷新、PLL 还没锁……都可以在这里拒绝，框架会老实退出、维持 <code>ACTIVE</code>。</p>
-<p>4.x 起 <code>genpd_power_on()</code> / <code>genpd_power_off()</code> 变成真的递归函数并带 <code>depth</code> 参数：</p>
+<p>4.19 起 <code>genpd_power_on()</code> / <code>genpd_power_off()</code> 变成显式递归函数并带 <code>depth</code> 参数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* linux 5.10 —— 名字和参数都变了 */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">genpd_power_on</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> generic_pm_domain *genpd, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> depth)</span>;
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">genpd_power_off</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> generic_pm_domain *genpd, <span class="hljs-type">bool</span> one_dev_on,
                            <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> depth)</span>;
 </code></pre></div></code></pre>
-<p><code>one_dev_on</code> 就是 3.18 <code>is_async</code> 的反面表达（4.x 反了一下语义，从 4.19 起固定叫 <code>one_dev_on</code>）。同时 <code>genpd_power_off()</code> 里的 <code>genpd_lock_nested(link-&gt;parent, depth + 1)</code> 换成按 <code>lock_ops</code> 走的 <code>genpd_lock_nested()</code>，<code>GENPD_FLAG_IRQ_SAFE</code> 的域用 spinlock、其余用 mutex——这就是 4.x「genpd 大量重构」里最实在的一块：<strong>把 <code>genpd-&gt;lock</code> 的全部用法抽象成 <code>genpd_lock()</code> / <code>genpd_lock_nested()</code> / <code>genpd_unlock()</code> 三个宏</strong>。</p>
+<p><code>one_dev_on</code> 是 4.4 <code>is_async</code> 的反面表达（4.19 起固定叫 <code>one_dev_on</code>）。同时 <code>genpd_power_off()</code> 里的 <code>genpd_lock_nested(link-&gt;master, depth + 1)</code>（4.19 里还是 <code>master</code>，改名 <code>parent</code> 更晚）改成走 <code>lock_ops</code>，<code>GENPD_FLAG_IRQ_SAFE</code> 的域用 spinlock、其余用 mutex。这就是 4.x「genpd 大量重构」里最实在的一块：<strong>把 <code>genpd-&gt;lock</code> 的全部用法抽象成 <code>genpd_lock()</code> / <code>genpd_lock_nested()</code> / <code>genpd_unlock()</code> 三个宏</strong>。</p>
 <h2 id="二十四pm-domain-与-runtime-pm-的配合" tabindex="-1">二十四、PM domain 与 Runtime PM 的配合 <a class="header-anchor" href="#二十四pm-domain-与-runtime-pm-的配合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这条协作链是整个框架能「零成本」用起来的根本，从 <code>platform_drv_probe()</code> 开始：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">platform_drv_probe</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *_dev)</span>
@@ -2621,7 +2603,7 @@ EXPORT_SYMBOL_GPL(of_get_regulator_init_data);
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>注意 <code>of_clk_set_defaults()</code> 排在 <code>dev_pm_domain_attach()</code> 前面——<strong>先摆平时钟，再挂电源域</strong>。这个顺序不能反：attach 成功之后 PM core 就会去动电源，而那时候时钟还没配好。</p>
+<p>注意 <code>of_clk_set_defaults()</code> 排在 <code>dev_pm_domain_attach()</code> 前面：<strong>先摆平时钟，再挂电源域</strong>。这个顺序不能反：attach 成功之后 PM core 就会去动电源，而那时候时钟还没配好。</p>
 <p><code>dev_pm_domain_attach()</code> 在 <code>drivers/base/power/common.c</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">dev_pm_domain_attach</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">bool</span> power_on)</span>
 {
@@ -2780,10 +2762,10 @@ pm_runtime_put(dev);          <span class="hljs-comment">/* usage_count 1 -&gt; 
 <p>三个版本差异要注意：</p>
 <ol>
 <li><strong>3.18 一个设备只能挂一个域</strong>。<code>genpd_dev_pm_attach()</code> 只取 index 0 的引用，<code>of_parse_phandle_with_args()</code> 的第 4 个参数写死 <code>0</code>。写多个 <code>power-domains</code> 时后面的会被静默忽略。4.19 起 <code>genpd_dev_pm_attach()</code> 里加了 <code>if (of_count_phandle_with_args(...) != 1) return 0;</code> 明确「多域必须分开挂」，并配了 <code>genpd_dev_pm_attach_by_id()</code> / <code>_by_name()</code>，每个域创建一个虚拟 device 挂到 <code>genpd</code> bus 上。</li>
-<li><strong>没有域的板子不要写 <code>power-domains</code></strong>。<code>genpd_dev_pm_attach()</code> 解析失败返回 <code>-ENOENT</code>，<code>dev_pm_domain_attach()</code> 把 <code>-ENOENT</code> 当「不需要」处理，probe 继续。但如果你写了引用而那个域还没注册，会走到 <code>-EPROBE_DEFER</code> 分支——注意 3.18 的实现里那个分支居然 <code>return PTR_ERR(pd)</code>（把 <code>-ENOENT</code> 原样返回），4.4 才改成 <code>return -EPROBE_DEFER</code>。<strong>同一份 DTS 在 3.18 和 4.4 上的 probe 行为不一样</strong>，这是我这次校对发现的实质差异，移植时要盯。</li>
+<li><strong>没有域的板子不要写 <code>power-domains</code></strong>。<code>genpd_dev_pm_attach()</code> 解析失败返回 <code>-ENOENT</code>，<code>dev_pm_domain_attach()</code> 把 <code>-ENOENT</code> 当「不需要」处理，probe 继续。但如果你写了引用而那个域还没注册，3.18 会 <code>return PTR_ERR(pd)</code>（把 provider 查找失败得到的 <code>-ENOENT</code> 原样返回），4.4 才改成 <code>return -EPROBE_DEFER</code>。<strong>同一份 DTS 在 3.18 和 4.4 上的 probe 行为不一样</strong>，这是我这次校对发现的实质差异，移植时要盯。</li>
 <li><strong>子域关系不在 consumer DTS 里</strong>。<code>power-domains = &lt;&amp;genpd_a&gt;;</code> 描述的是「设备挂在 a 上」。域与域的父子关系由 provider 在自己的 DTS 里用 <code>power-domains</code> 引用另一个域节点表达，再由 <code>of_genpd_add_subdomain()</code> 建立 <code>master_links</code>/<code>slave_links</code>。同一套属性在两处语义不完全一样，读代码时容易混。</li>
 </ol>
-<p>调试入口（<code>CONFIG_PM_ADVANCED_DEBUG</code>）：<code>/sys/kernel/debug/pm_genpd/pm_genpd_summary</code> 看全部域的 on/off、子域列表和每设备的 runtime 状态；<code>pm_genpd/&lt;域名&gt;/</code> 下还有 <code>status</code>、<code>subdomains</code>、<code>active_time</code>、<code>total_idle_time</code>、<code>devices</code>。5.x 拆成每个域一个目录（<code>current_state</code>、<code>idle_states</code>、<code>active_time</code>、<code>total_idle_time</code>、<code>devices</code>、<code>perf_state</code>），<code>pm_genpd_summary</code> 保留，列名从 <code>slaves</code> 改 <code>children</code>。排查顺序永远是：<strong>先看域是不是 off，再看有没有设备的 runtime 卡在 active</strong>。</p>
+<p>调试入口（<code>CONFIG_PM_ADVANCED_DEBUG</code>）：3.18 只有 <code>/sys/kernel/debug/pm_genpd/pm_genpd_summary</code>，看全部域的 on/off、子域列表和每设备的 runtime 状态。4.19 起每个域另有一个目录，<code>pm_genpd/&lt;域名&gt;/</code> 下是 <code>current_state</code>、<code>sub_domains</code>、<code>idle_states</code>、<code>active_time</code>、<code>total_idle_time</code>、<code>devices</code>、<code>perf_state</code>；<code>pm_genpd_summary</code> 保留，列名从 <code>slaves</code> 改 <code>children</code> 是更晚的事。排查顺序：<strong>先看域是不是 off，再看有没有设备的 runtime 卡在 active</strong>。</p>
 <h2 id="二十六三个框架在一次设备初始化里的协作" tabindex="-1">二十六、三个框架在一次设备初始化里的协作 <a class="header-anchor" href="#二十六三个框架在一次设备初始化里的协作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把三个框架串起来看一遍。假设板子上有一颗 codec，挂在 I2C 上，要供电、要时钟、要 PWM 驱动耳机功放的偏置、还要挂在音频子系统所在的电源域里。</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-variable">&amp;i2c2</span> <span class="hljs-punctuation">{</span>
@@ -2822,10 +2804,10 @@ pm_runtime_put(dev);          <span class="hljs-comment">/* usage_count 1 -&gt; 
 <td>挂上 <code>PD_AUDIO</code>，把 <code>dev-&gt;pm_domain</code> 指向 genpd</td>
 </tr>
 <tr>
-<td>probe 前</td>
+<td>probe 前（4.4 的 attach）/ probe 中</td>
 <td>PM domain</td>
 <td><code>genpd_power_on()</code></td>
-<td>域（及其父域）上电，等待 <code>power_on_latency_ns</code></td>
+<td>域（及其父域）上电，并把实测耗时记进 <code>power_on_latency_ns</code>，不等待它</td>
 </tr>
 <tr>
 <td>probe 中</td>
@@ -2967,7 +2949,7 @@ err_reg:
 <td>数 <code>enable</code> 与 <code>disable</code> 的调用点；注意 error path</td>
 </tr>
 <tr>
-<td>devm 回收后 PIN 还带电</td>
+<td>devm 回收后引脚还带电</td>
 <td><code>devm_regulator_get</code> 只 put 不 disable</td>
 <td>手写 <code>regulator_disable()</code> 在 remove/错误路径</td>
 </tr>
@@ -2977,8 +2959,8 @@ err_reg:
 <td>看 <code>regulator_register()</code> 的 WARN</td>
 </tr>
 <tr>
-<td>多路联动驱动在 4.19 上编译不过</td>
-<td><code>ena_gpio*</code> 三字段变 <code>ena_gpiod</code>，<code>mutex</code> 变 <code>ww_mutex</code></td>
+<td>老驱动在 5.0+ 上编译不过（碰 <code>rdev-&gt;mutex</code> 的代码）</td>
+<td><code>regulator_dev.mutex</code> 已是 <code>ww_mutex</code>；4.19 里还是 <code>struct mutex</code>。<code>ena_gpio*</code> 在 5.0 也还在，只是多了 <code>ena_gpiod</code></td>
 <td>按目标内核头文件改</td>
 </tr>
 </tbody>
@@ -3032,8 +3014,8 @@ err_reg:
 <td>先 <code>pwm_disable()</code> 再 put</td>
 </tr>
 <tr>
-<td>老驱动在 5.x 上编译不过</td>
-<td><code>ops-&gt;config/enable/disable</code> 成了 legacy 路径，新代码要用 <code>.apply</code></td>
+<td>老驱动在新版内核上要改</td>
+<td>5.4 里 <code>ops-&gt;config/enable/disable</code> 已标注为 legacy，更新的内核最终把它们移除，新代码要用 <code>.apply</code></td>
 <td>看 <code>struct pwm_state</code> 是否存在</td>
 </tr>
 </tbody>
@@ -3069,7 +3051,7 @@ err_reg:
 <tr>
 <td><code>-EBUSY</code> 在 <code>genpd_poweroff</code></td>
 <td><code>not_suspended &gt; 1</code>，即还有多个设备 active</td>
-<td>逐个 <code>pm_runtime_status_sysfs</code> 看</td>
+<td>逐个设备的 <code>/sys/devices/.../power/runtime_status</code> 看</td>
 </tr>
 <tr>
 <td>多域绑定被忽略</td>

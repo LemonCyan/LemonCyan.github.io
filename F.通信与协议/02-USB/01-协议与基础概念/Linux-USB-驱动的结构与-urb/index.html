@@ -1429,14 +1429,13 @@ urb-&gt;transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
 </tr>
 </tbody>
 </table></div><h3 id="8.1-usb_submit_urb-做了什么" tabindex="-1">8.1 usb_submit_urb 做了什么 <a class="header-anchor" href="#8.1-usb_submit_urb-做了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>它不是一个简单的转发。进来以后按顺序做这些：</p>
+<p>它不是一个简单的转发。按 3.10 的源码，进来以后依次是：</p>
 <ol>
-<li>检查 <code>urb-&gt;dev</code> 和 <code>urb-&gt;ep</code> 是否合法，设备是否处于 <code>USB_STATE_CONFIGURED</code>。</li>
-<li>检查 <code>urb-&gt;status</code> 是否已被设为 <code>-EINPROGRESS</code>，防止重复提交。</li>
-<li>增加 <code>use_count</code>，防止并发提交同一个 urb。</li>
-<li>按管道的传输类型校验参数：等时要有 <code>number_of_packets</code>，控制要有 <code>setup_packet</code>，批量长度不能超端点最大包长的倍数。</li>
-<li>处理 <code>anchor</code>：如果 urb 已经挂在一个锚点上，把它从锚点里摘出来。</li>
-<li>调 <code>usb_hcd_submit_urb()</code>；失败时回滚计数，成功则返回 0。</li>
+<li><code>urb</code> 或 <code>urb-&gt;complete</code> 为空，返回 <code>-EINVAL</code>；<code>urb-&gt;hcpriv</code> 非空说明还在飞，<code>WARN_ONCE</code> 之后返回 <code>-EBUSY</code>。</li>
+<li><code>dev-&gt;state &lt; USB_STATE_UNAUTHENTICATED</code> 返回 <code>-ENODEV</code>；非控制传输还要求 <code>dev-&gt;state &gt;= USB_STATE_CONFIGURED</code>。</li>
+<li>用 <code>usb_pipe_endpoint(dev, urb-&gt;pipe)</code> 从 pipe 取端点，取不到返回 <code>-ENOENT</code>；然后写 <code>urb-&gt;ep = ep</code>、<code>urb-&gt;status = -EINPROGRESS</code>、<code>urb-&gt;actual_length = 0</code>。</li>
+<li>按传输类型校验：控制传输没有 <code>setup_packet</code> 返回 <code>-ENOEXEC</code>；等时传输要求 <code>number_of_packets &gt; 0</code>，每个包的 <code>length</code> 不超端点上限；中断和等时把 <code>interval</code> 收成上限内的 2 的幂。</li>
+<li>调 <code>usb_hcd_submit_urb()</code>。<code>use_count</code>、<code>urbnum</code> 的递增和 DMA 映射都在那里做，失败由 HCD 回滚。</li>
 </ol>
 <p>返回负数的常见原因：</p>
 <div class="table-wrap"><table><thead>
@@ -1483,9 +1482,9 @@ urb-&gt;transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
 <td>先 <code>usb_autopm_get_interface()</code></td>
 </tr>
 <tr>
-<td><code>-EXDEV</code></td>
-<td>锚点被 poison 了</td>
-<td>检查 <code>usb_poison_urb</code> 的调用</td>
+<td><code>-EPERM</code></td>
+<td>urb 被 poison 了（<code>urb-&gt;reject</code> 非 0，或 kill 期间的重提交）</td>
+<td>检查 <code>usb_poison_urb</code> / <code>usb_kill_urb</code> 的调用</td>
 </tr>
 </tbody>
 </table></div><p><code>-EPIPE</code> 是串口调试时最常见的。设备端点上一次传输出了错，端点自动进入 halt 状态，后续所有 urb 都返回 <code>-EPIPE</code>。恢复办法是调 <code>usb_clear_halt()</code> 清掉 halt 位。</p>
@@ -1496,7 +1495,7 @@ urb-&gt;transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
 <span class="hljs-keyword">else</span>
 	status = hcd-&gt;driver-&gt;urb_enqueue(hcd, urb, mem_flags);
 </code></pre></div></code></pre>
-<p><code>is_root_hub()</code> 判断 <code>urb-&gt;dev == hcd-&gt;self.root_hub</code>。是根 hub，走 <code>rh_urb_enqueue()</code>；是真实设备，走 HCD 自己的 <code>urb_enqueue</code>。以 UHCI 为例走 <code>uhci_urb_enqueue()</code>，以 EHCI 为例走 <code>ehci_urb_enqueue()</code>。</p>
+<p><code>is_root_hub(udev)</code> 在 3.10 的 hcd.c 里就是判断 <code>udev-&gt;parent == NULL</code>（根 hub 没有父 hub）。是根 hub，走 <code>rh_urb_enqueue()</code>；是真实设备，走 HCD 自己的 <code>urb_enqueue</code>。以 UHCI 为例走 <code>uhci_urb_enqueue()</code>，以 EHCI 为例走 <code>ehci_urb_enqueue()</code>。</p>
 <p>这段代码还有个顺序上的细节：<code>usb_hcd_submit_urb()</code> 在调 <code>urb_enqueue</code> 之前会做 DMA 映射。映射的目标是 <code>urb-&gt;transfer_buffer</code>，把虚拟地址换成设备能访问的总线地址，写进 <code>urb-&gt;transfer_dma</code>。</p>
 <h3 id="8.3-ehci_urb_enqueue-的分流" tabindex="-1">8.3 ehci_urb_enqueue 的分流 <a class="header-anchor" href="#8.3-ehci_urb_enqueue-的分流"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>EHCI 的处理按端点类型分两条路：</p>
@@ -1617,47 +1616,49 @@ isoc      -&gt; itd/sitd 路径 + submit_periodic()
 
 hcd-&gt;rh_timer.function = rh_timer_func;
 </code></pre></div></code></pre>
-<p>根 hub 的中断端点用轮询实现，不是真中断。这是它的第二个特殊之处（第一个是不做 DMA 映射，见 9.4）。驱动请求状态时注册一个 urb 到 <code>hcd-&gt;status_urb</code>，之后靠这个定时器定期去查。轮询主体：</p>
+<p>根 hub 的中断端点用轮询实现，不是真中断。这是它的第二个特殊之处（第一个是不做 DMA 映射，见 9.3）。驱动请求状态时注册一个 urb 到 <code>hcd-&gt;status_urb</code>，之后靠这个定时器定期去查。轮询主体：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">usb_hcd_poll_rh_status</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> usb_hcd *hcd)</span>
 {
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">urb</span> *<span class="hljs-title">urb</span>;</span>
 	<span class="hljs-type">int</span> length;
 	<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
-	<span class="hljs-type">char</span> buffer[<span class="hljs-number">4</span>];		<span class="hljs-comment">/* Any root hubs with &gt; 31 ports? */</span>
+	<span class="hljs-type">char</span> buffer[<span class="hljs-number">6</span>];		<span class="hljs-comment">/* Any root hubs with &gt; 31 ports? */</span>
 
-	<span class="hljs-keyword">if</span> (unlikely(!hcd-&gt;rh_registered))	<span class="hljs-comment">/* 驱动还没注册就退出 */</span>
+	<span class="hljs-keyword">if</span> (unlikely(!hcd-&gt;rh_pollable))
 		<span class="hljs-keyword">return</span>;
 	<span class="hljs-keyword">if</span> (!hcd-&gt;uses_new_polling &amp;&amp; !hcd-&gt;status_urb)
 		<span class="hljs-keyword">return</span>;
 
-	<span class="hljs-comment">/* 让 HCD 自己报有没有状态变化，返回值大于 0 表示有 */</span>
 	length = hcd-&gt;driver-&gt;hub_status_data(hcd, buffer);
 	<span class="hljs-keyword">if</span> (length &gt; <span class="hljs-number">0</span>) {
 		spin_lock_irqsave(&amp;hcd_root_hub_lock, flags);
 		urb = hcd-&gt;status_urb;
 		<span class="hljs-keyword">if</span> (urb) {
-			hcd-&gt;poll_pending = <span class="hljs-number">0</span>;
+			clear_bit(HCD_FLAG_POLL_PENDING, &amp;hcd-&gt;flags);
 			hcd-&gt;status_urb = <span class="hljs-literal">NULL</span>;
 			urb-&gt;actual_length = length;
 			<span class="hljs-built_in">memcpy</span>(urb-&gt;transfer_buffer, buffer, length);
+
 			usb_hcd_unlink_urb_from_ep(hcd, urb);
 			spin_unlock(&amp;hcd_root_hub_lock);
 			usb_hcd_giveback_urb(hcd, urb, <span class="hljs-number">0</span>);
 			spin_lock(&amp;hcd_root_hub_lock);
 		} <span class="hljs-keyword">else</span> {
 			length = <span class="hljs-number">0</span>;
-			hcd-&gt;poll_pending = <span class="hljs-number">1</span>;
+			set_bit(HCD_FLAG_POLL_PENDING, &amp;hcd-&gt;flags);
 		}
 		spin_unlock_irqrestore(&amp;hcd_root_hub_lock, flags);
 	}
 
-	<span class="hljs-keyword">if</span> (hcd-&gt;uses_new_polling ? hcd-&gt;poll_rh :
-	    (length == <span class="hljs-number">0</span> &amp;&amp; hcd-&gt;status_urb != <span class="hljs-literal">NULL</span>))
+	<span class="hljs-comment">/* The USB 2.0 spec says 256 ms.  This is close enough and won&#x27;t
+	 * exceed that limit if HZ is 100. ... */</span>
+	<span class="hljs-keyword">if</span> (hcd-&gt;uses_new_polling ? HCD_POLL_RH(hcd) :
+			(length == <span class="hljs-number">0</span> &amp;&amp; hcd-&gt;status_urb != <span class="hljs-literal">NULL</span>))
 		mod_timer(&amp;hcd-&gt;rh_timer, (jiffies / (HZ / <span class="hljs-number">4</span>) + <span class="hljs-number">1</span>) * (HZ / <span class="hljs-number">4</span>));
 }
 </code></pre></div></code></pre>
 <p><code>hub_status_data</code> 是 HCD 提供的回调，EHCI 里是 <code>ehci_hub_status_data()</code>，负责检测端口状态和 td 队列状态，返回有变化的端口数。返回值大于 0 就是有事情发生。</p>
-<p><code>hcd-&gt;status_urb</code> 非空就把状态数据拷进去，<code>urb-&gt;actual_length = length</code>，然后交回上层。空就说明还没人申请，置 <code>poll_pending</code> 记一笔，等下次有人申请时立刻补发。</p>
+<p><code>hcd-&gt;status_urb</code> 非空就把状态数据拷进去，<code>urb-&gt;actual_length = length</code>，然后交回上层。空就说明还没人申请，置 <code>HCD_FLAG_POLL_PENDING</code> 位记一笔，等下次有人申请时立刻补发。</p>
 <p>注意 <code>usb_hcd_giveback_urb()</code> 调用时是放了 <code>hcd_root_hub_lock</code> 的。回调里会重新提交 urb，重新提交要拿这把锁，不放开就自锁死。回调返回后再把锁拿回来。</p>
 <p>最后那句 <code>mod_timer</code> 决定下次什么时候来。<code>(jiffies / (HZ/4) + 1) * (HZ/4)</code> 让所有 USB 设备的定时器对齐到同一批时间点触发，减少 CPU 被打断的次数。规范要求 256ms 内必须报一次，<code>HZ/4</code> 在 <code>HZ=100</code> 时是 25ms，远快于要求。</p>
 <h3 id="9.3-根-hub-为什么不做-dma-映射" tabindex="-1">9.3 根 hub 为什么不做 DMA 映射 <a class="header-anchor" href="#9.3-根-hub-为什么不做-dma-映射"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>

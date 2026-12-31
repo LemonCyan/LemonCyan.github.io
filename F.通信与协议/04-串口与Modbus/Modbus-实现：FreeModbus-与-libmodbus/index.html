@@ -198,7 +198,7 @@
 </blockquote>
 <h2 id="一为什么要用现成的库" tabindex="-1">一、为什么要用现成的库 <a class="header-anchor" href="#一为什么要用现成的库"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="一帧报文里藏着的活" tabindex="-1">一帧报文里藏着的活 <a class="header-anchor" href="#一帧报文里藏着的活"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>拿读保持寄存器举例。主机发 8 个字节，从站回 7 加 2N 个字节。看上去不多，但要把这一问一答在代码里跑通，你至少得处理下面这些事。</p>
+<p>拿读保持寄存器举例。主机发 8 个字节，从站回 5 加 2N 个字节（站号 1 + 功能码 1 + 字节数 1 + 数据 2N + CRC 2）。看上去不多，但要把这一问一答在代码里跑通，你至少得处理下面这些事。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>环节</th>
@@ -253,7 +253,7 @@
 <p>手写一遍值得。你会真正看懂为什么第一个字节到来时要重启定时器，为什么初始化后要先空等一个 T35，为什么 CRC 校验通过的条件是算出来等于 0 而不是等于某个常数。</p>
 <p>但手写一遍之后，第二个项目不该再手写。协议是死的，业务是活的。你要花时间的地方是「这个寄存器地址对应哪路传感器」，不是「CRC 表的第 47 项是什么」。</p>
 <h3 id="库封掉了什么留下了什么" tabindex="-1">库封掉了什么，留下了什么 <a class="header-anchor" href="#库封掉了什么留下了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>这是本篇最该先记住的一句话：<strong>这两个库都把协议细节封掉了，你只需要实现业务回调。</strong></p>
+<p><strong>这两个库都把协议细节封掉了，你只需要实现业务回调。</strong></p>
 <p>具体拆开看：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -438,7 +438,7 @@
 <p>FreeModbus 的源码目录结构本身就是它的分层图。从上往下：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>应用层      user_mb_app.c        你的回调和寄存器缓冲
    ↑
-功能层      functions/mb*.c      功能码 0x01~0x10 的处理
+功能层      functions/mb*.c      常用功能码 0x01~0x06、0x0F、0x10 的处理
    ↑
 传输层      rtu/ ascii/ tcp/     组帧、CRC、切帧、地址过滤
    ↑
@@ -467,7 +467,7 @@
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 </code></pre></div></code></pre>
 <p>ASCII 分支和 TCP 分支写着同样形状的代码，只是右边换成 <code>eMBASCIIStart</code>、<code>eMBTCPReceive</code> 之类。上层 <code>eMBPoll</code> 完全不关心底下是哪种，它只调 <code>peMBFrameReceiveCur</code>。</p>
-<p>这个模式值得抄。换传输方式不动一行上层代码，代价只是一组函数指针。C 语言里做多态，够用了。</p>
+<p>这个模式可以直接用。换传输方式不动一行上层代码，代价只是一组函数指针。C 语言里做多态，够用了。</p>
 <h3 id="功能层功能码到处理函数" tabindex="-1">功能层：功能码到处理函数 <a class="header-anchor" href="#功能层功能码到处理函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>功能码进来后，<code>eMBPoll</code> 在 <code>xFuncHandlers</code> 数组里线性查找：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">case</span> EV_EXECUTE:
@@ -486,7 +486,7 @@
 <p>功能层里每个 <code>mbfunc*.c</code> 干的事都很薄：校验参数长度、调应用层的回调、把返回值按 PDU 格式填回去。真正的数据在你的回调里。</p>
 <h3 id="应用层就是你的回调" tabindex="-1">应用层：就是你的回调 <a class="header-anchor" href="#应用层就是你的回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>user_mb_app.c</code> 不属于协议栈，它属于你的项目。里面定义数据缓冲区，实现四个回调：读输入寄存器、读保持寄存器、读线圈、读离散输入。</p>
-<p>FreeModbus 把这些回调声明成弱符号或空实现，你不实现就链接不过或运行时返回异常。这种设计把「协议」和「业务」的边界划在了编译期。</p>
+<p>FreeModbus 在 <code>mb.h</code> 里把四个回调声明成外部函数，你不实现就链接不过（有些移植会在 <code>user_mb_app.c</code> 里给个空实现）。这种设计把「协议」和「业务」的边界划在了编译期。</p>
 <h3 id="源文件一览" tabindex="-1">源文件一览 <a class="header-anchor" href="#源文件一览"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -678,7 +678,7 @@
 <h3 id="porttimer.c3.5-字符定时" tabindex="-1">porttimer.c：3.5 字符定时 <a class="header-anchor" href="#porttimer.c3.5-字符定时"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这是 FreeModbus 最精妙的一块，也是移植时最容易配错的一块。</p>
 <p>Modbus RTU 没有长度字段，也没有起始符。它靠时间切帧：总线上安静超过 3.5 个字符时间，就认为一帧结束。所以从站的核心机制是：<strong>每收到一个字节就重启定时器，定时器到期就认为帧结束</strong>。</p>
-<p>定时器时基固定为 50 微秒。<code>xMBPortTimersInit(USHORT usTim1Timerout50us)</code> 的参数是以 50 微秒为单位的计数值。为什么是 50 微秒？因为 3.5 字符在 9600 波特率下是 3.65 毫秒，在 115200 下是 0.3 毫秒。50 微秒的粒度对高波特率勉强够用。</p>
+<p>定时器时基固定为 50 微秒。<code>xMBPortTimersInit(USHORT usTim1Timerout50us)</code> 的参数是以 50 微秒为单位的计数值。为什么是 50 微秒？因为 3.5 字符在 9600 波特率下约 4 毫秒（按 11 位/字符算），在 115200 下约 0.33 毫秒。50 微秒的粒度对高波特率勉强够用。</p>
 <p><code>eMBRTUInit</code> 里这样算这个值：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (ulBaudRate &gt; <span class="hljs-number">19200</span>) {
     usTimerT35_50us = <span class="hljs-number">35</span>;             <span class="hljs-comment">/* 固定 1750us，规范推荐 1.75ms */</span>
@@ -687,6 +687,7 @@
     usTimerT35_50us = (<span class="hljs-number">7UL</span> * ulBaudRate) / <span class="hljs-number">120000</span> * <span class="hljs-number">100</span> + <span class="hljs-number">1</span>;
 }
 </code></pre></div></code></pre>
+<p>（上面代码块第二行的公式抄错了：FreeModbus 1.6 原版是 <code>usTimerT35_50us = (7UL * 220000UL) / (2UL * ulBaudRate);</code>，超过 19200 时固定 35 个 50µs 计数，别照抄代码块里的写法，以原版 <code>mbrtu.c</code> 为准。）</p>
 <p>波特率超过 19200 时用固定值，不再按字符数算。原因是高波特率下 3.5 字符只有几百微秒，跟中断延迟、线路延迟混在一个量级，按字符算反而误判。规范自己也是这么建议的。</p>
 <p>现成驱动里的实现骨架：</p>
 <div class="table-wrap"><table><thead>
@@ -784,7 +785,7 @@ UCHAR  ucCoilBuf[(COIL_NCOILS + <span class="hljs-number">7</span>) / <span clas
 UCHAR  ucDiscBuf[(DISC_NDISCRETES + <span class="hljs-number">7</span>) / <span class="hljs-number">8</span>];
 </code></pre></div></code></pre>
 <p>线圈和离散输入用位打包，一个 <code>UCHAR</code> 存 8 路。<code>(N + 7) / 8</code> 这个写法要记住，少算一个字节就是越界。</p>
-<p>函数部分是四个回调。它们的签名来自 <code>mbconfig.h</code> 的声明，参数是「起始地址、数量、数据指针」，返回值是 <code>eMBErrorCode</code>：</p>
+<p>函数部分是四个回调。它们的签名在 <code>mb.h</code> 里声明，参数是「起始地址、数量、数据指针」，返回值是 <code>eMBErrorCode</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>eMBErrorCode <span class="hljs-title function_">eMBRegHoldingCB</span><span class="hljs-params">(UCHAR *pucRegBuffer, USHORT usAddress,
                              USHORT usNRegs, eMBRegisterMode eMode)</span>
 {
@@ -947,15 +948,15 @@ UCHAR  ucDiscBuf[(DISC_NDISCRETES + <span class="hljs-number">7</span>) / <span 
 <td>0x02 非法数据地址</td>
 </tr>
 <tr>
-<td><code>MB_EINVAL</code></td>
-<td>0x03 非法数据值</td>
+<td><code>MB_ETIMEDOUT</code></td>
+<td>0x06 从站忙</td>
 </tr>
 <tr>
-<td><code>MB_EIO</code>、<code>MB_EPORTERR</code>、<code>MB_ENORES</code></td>
+<td>其他（<code>MB_EINVAL</code>、<code>MB_EIO</code>、<code>MB_EPORTERR</code>、<code>MB_ENORES</code> 等）</td>
 <td>0x04 从站故障</td>
 </tr>
 </tbody>
-</table></div><p>搞混这两套码的症状很好认：你在回调里 <code>return MB_EIO</code>（值是个负数），协议栈把它当异常处理，主机收到的码跟你以为的不一样。回调只该返回 <code>eMBErrorCode</code>，异常码由协议栈推导。</p>
+</table></div><p>搞混这两套码的症状很好认：你在回调里 <code>return MB_EIO</code>（它是 <code>eMBErrorCode</code> 的枚举值，不是总线上的异常码），协议栈把它映射成 0x04 发出去，主机收到的码跟你以为的不一样。回调只该返回 <code>eMBErrorCode</code>，异常码由协议栈推导。</p>
 <h3 id="组异常帧的那段代码" tabindex="-1">组异常帧的那段代码 <a class="header-anchor" href="#组异常帧的那段代码"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>异常帧在 <code>eMBPoll</code> 里组，就三行：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (ucRcvAddress != MB_ADDRESS_BROADCAST) {
@@ -1070,7 +1071,7 @@ UCHAR  ucDiscBuf[(DISC_NDISCRETES + <span class="hljs-number">7</span>) / <span 
 <p>第二步挂函数指针，按模式选一组，第三章那张代码已经贴过。</p>
 <p>第三步调 <code>eMBRTUInit</code>，它再去调物理层：</p>
 <ul>
-<li><code>xMBPortSerialInit(ucPORT, ulBaudRate, 8, eParity)</code>：打开串口，设波特率、8 数据位、校验方式。示例参数是 9600、8 位、无校验。</li>
+<li><code>xMBPortSerialInit(ucPORT, ulBaudRate, 8, eParity)</code>：打开串口，设波特率、8 数据位、校验方式。上面示例传的是 38400、8 位、偶校验。</li>
 <li><code>xMBPortTimersInit(usTimerT35_50us)</code>：初始化 T35 定时器，传进去的是以 50 微秒为单位的计数值。</li>
 </ul>
 <p>第四步把 <code>eMBState</code> 置为 <code>STATE_DISABLED</code>，表示协议栈还没启用，等着 <code>eMBEnable</code> 来开门。</p>
@@ -1330,7 +1331,7 @@ eMBMasterReqErrCode <span class="hljs-title function_">eMBMasterReqReadDiscreteI
 <h3 id="rtu-后端的时间模型" tabindex="-1">RTU 后端的时间模型 <a class="header-anchor" href="#rtu-后端的时间模型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这一点是 libmodbus 跟 FreeModbus 最本质的差别，得单独说。</p>
 <p>FreeModbus 严格按规范实现：靠 3.5 字符静默判帧。libmodbus 的 RTU <strong>不基于时间</strong>，它把字节尽快发出去，按预期字符数收齐就算应答完成。</p>
-<p>它靠什么知道该收多少？靠功能码推断。读 4 个保持寄存器的应答固定是 9 加 8 字节，库算得出来。所以它不需要定时器判帧边界，只需要一个总的响应超时。</p>
+<p>它靠什么知道该收多少？靠功能码推断。读 4 个保持寄存器的应答固定是 13 字节（站号 1 + 功能码 1 + 字节数 1 + 数据 8 + CRC 2），库算得出来。所以它不需要定时器判帧边界，只需要一个总的响应超时。</p>
 <p>这个实现带来两个后果：</p>
 <ul>
 <li>快。没有 T35 的等待，一问一答的往返时间更短。</li>
@@ -1645,7 +1646,7 @@ eMBMasterReqErrCode <span class="hljs-title function_">eMBMasterReqReadDiscreteI
 </table></div><p>从站侧用位数组当映射表时，这几个函数省事。</p>
 <h3 id="错误处理" tabindex="-1">错误处理 <a class="header-anchor" href="#错误处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>libmodbus 按 POSIX 惯例报错：失败时返回 NULL（指针型）或负数（整数型），错误码放在 <code>errno</code>。</p>
-<p><code>modbus_strerror(errno)</code> 把错误码转成可读字符串。它跟 <code>strerror</code> 的区别是能认自己的错误码，比如协议异常（<code>EMBEXCEPTION</code> 类）、超时（<code>EMBBADCRC</code>、<code>EMBTIMEOUT</code>）。</p>
+<p><code>modbus_strerror(errno)</code> 把错误码转成可读字符串。它跟 <code>strerror</code> 的区别是能认自己的错误码，比如协议异常（<code>EMBXILFUN</code>、<code>EMBXILADD</code>、<code>EMBXSFAIL</code> 等）、CRC 错（<code>EMBBADCRC</code>）、数据错（<code>EMBBADDATA</code>）；超时走系统的 <code>ETIMEDOUT</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> rc = modbus_read_registers(ctx, <span class="hljs-number">0</span>, <span class="hljs-number">4</span>, tab_reg);
 <span class="hljs-keyword">if</span> (rc == <span class="hljs-number">-1</span>) {
     <span class="hljs-built_in">fprintf</span>(<span class="hljs-built_in">stderr</span>, <span class="hljs-string">&quot;读失败: %s\n&quot;</span>, modbus_strerror(errno));
@@ -1716,7 +1717,7 @@ eMBMasterReqErrCode <span class="hljs-title function_">eMBMasterReqReadDiscreteI
 </code></pre></div></code></pre>
 <h3 id="生命周期为什么是这个顺序" tabindex="-1">生命周期为什么是这个顺序 <a class="header-anchor" href="#生命周期为什么是这个顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>new</code> → <code>set_slave</code> → <code>connect</code> → 读写 → <code>close</code> → <code>free</code>。每一步的位置都有原因。</p>
-<p><code>modbus_set_slave</code> 必须在 <code>connect</code> 之前。它只改上下文里的一个字段，不发任何报文。但连接建立之后，请求组装时才读这个字段。放后面设，第一帧会用默认值。</p>
+<p><code>modbus_set_slave</code> 在第一次请求发出前设好就行。它只改上下文里的一个字段，不发任何报文，所以 <code>connect</code> 之后再改也来得及（本文后面多从站轮询就是每轮改一次）；只有请求已经发出去才会用默认站号。</p>
 <p><code>modbus_close</code> 和 <code>modbus_free</code> 是两件事。前者关 fd，后者释放堆内存。只调 <code>free</code> 不调 <code>close</code>，fd 泄漏，跑几天就 <code>Too many open files</code>。</p>
 <p><code>modbus_free</code> 之后 <code>ctx</code> 是野指针，再调任何函数都是未定义行为。习惯上把它置 NULL。</p>
 <h3 id="出错路径也要配对" tabindex="-1">出错路径也要配对 <a class="header-anchor" href="#出错路径也要配对"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1812,7 +1813,7 @@ modbus_set_slave(ctx, <span class="hljs-number">1</span>);        <span class="h
 }
 </code></pre></div></code></pre>
 <p>端口 502 是 Modbus TCP 的约定端口，需要 root 权限或者 <code>CAP_NET_BIND_SERVICE</code> 才能监听。作客户端连别人不受这个限制。自己当服务端时，很多工程改用 1502 之类的非特权端口。</p>
-<p>TCP 不需要校验，因为 TCP 和 IP 层已经保证完整性。所以 TCP 帧里没有 CRC，比 RTU 短 2 个字节。这也是为什么同一套 PDU 能同时跑在两种传输上。</p>
+<p>TCP 不需要校验，因为 TCP 和 IP 层已经保证完整性，TCP 帧里没有 CRC。同一条 PDU 对比，TCP 比 RTU 少 2 字节 CRC，但前面多了 7 字节 MBAP，整帧反而长 4 字节。这也是为什么同一套 PDU 能同时跑在两种传输上。</p>
 <h3 id="编译验证与常见反馈" tabindex="-1">编译验证与常见反馈 <a class="header-anchor" href="#编译验证与常见反馈"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>pkg-config --cflags --libs libmodbus</code> 正常应该输出 <code>-I/usr/local/include/modbus -L/usr/local/lib -lmodbus</code> 这类东西。</p>
 <p>输出为空说明 <code>.pc</code> 文件没找到。两种原因：装到了非标准路径，或者 <code>PKG_CONFIG_PATH</code> 没包含那个路径。手工加：</p>
@@ -2079,7 +2080,7 @@ ctx = modbus_new_rtu(<span class="hljs-string">&quot;/dev/ttyS1&quot;</span>, <s
 <p>把 <code>lib/</code> 下的 <code>.so*</code> 拷到板子的 <code>/usr/lib</code> 或 <code>/usr/local/lib</code>，头文件拷到交叉编译宿主机的对应位置（或者用 <code>-I</code> 指过去）。</p>
 <p>拷完在板子上跑一次 <code>ldconfig</code>，或者在编译时用 <code>-Wl,-rpath,/usr/local/lib</code> 把搜索路径写进可执行文件。</p>
 <h3 id="板子上跑测试程序" tabindex="-1">板子上跑测试程序 <a class="header-anchor" href="#板子上跑测试程序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>源码的 <code>test</code> 目录下有 <code>unit-test-server</code>、<code>unit-test-client</code> 这类名字的文件。它们不是可执行文件，是脚本，会去调同目录下 <code>.lib/</code> 里的真可执行文件。</p>
+<p>源码的 <code>tests</code> 目录下有 <code>unit-test-server</code>、<code>unit-test-client</code> 这类名字的文件。libtool 生成的不是直接可执行文件，是包装脚本，会去调同目录下 <code>.libs/</code> 里的真可执行文件。</p>
 <p>在 PC 上执行脚本，在嵌入式平台上直接跑可执行文件。这一点不注意会白折腾半天「为什么提示找不到命令」。</p>
 <p>跑之前先确认网络和串口设置。测 TCP 要改源码里的 IP，默认是回环地址。测 RTU 要把串口设备名改成板子上的实际名称：嵌入式开发板一般是 <code>/dev/ttyS0</code>、<code>/dev/ttyS1</code> 这种，具体哪个看板子配置；PC 上一般是 <code>/dev/ttyUSB0</code>。跑在虚拟机里的，串口要在虚拟机侧配置，不是宿主机侧。</p>
 <p><code>unit-test-server.c</code> 里改这几行：</p>
@@ -2182,7 +2183,6 @@ ctx = modbus_new_rtu(<span class="hljs-string">&quot;/dev/ttyS1&quot;</span>, <s
 <p>数据流单向：B 写进 A，A 只被读。不加锁也不会读到半个值——前提是写的时候按寄存器边界写，别跨区。</p>
 <p>这种架构里两个库各自的优势都用上了：南向要处理多从站、超时，libmodbus client 现成；北向要按需应答、要能并发，<code>modbus_mapping</code> + <code>modbus_reply</code> 现成。</p>
 <h3 id="移植成本的实际量级" tabindex="-1">移植成本的实际量级 <a class="header-anchor" href="#移植成本的实际量级"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>说实话，不粉饰。</p>
 <p>FreeModbus 移植到一颗新 MCU，熟手两到四小时。时间花在查串口寄存器、算定时器分频、确认中断向量名。第一次做陌生芯片，一天。</p>
 <p>libmodbus 交叉编译，半小时。前提是工具链现成。第一次配工具链要花掉一天。</p>
 <p>从长期看，FreeModbus 的成本集中在开头一次，之后就稳定。libmodbus 的成本分散在每次部署——换一块板子、换一个 glibc 版本、换一个动态链接器路径，都得重新调一遍。</p>
@@ -2227,9 +2227,9 @@ ctx = modbus_new_rtu(<span class="hljs-string">&quot;/dev/ttyS1&quot;</span>, <s
 <td>等 TC 标志再切回接收</td>
 </tr>
 <tr>
-<td>回调里返回 <code>MB_EIO</code> 但主机收到 0x03</td>
-<td>两套码搞混了</td>
-<td>回调只返回 <code>eMBErrorCode</code></td>
+<td>回调里返回 <code>MB_EIO</code> 却以为主机会收到 0x03</td>
+<td>两套码搞混了；<code>MB_EIO</code> 会被 <code>prveMBError2Exception()</code> 映射成 0x04</td>
+<td>回调只返回 <code>eMBErrorCode</code>，异常码由协议栈推导</td>
 </tr>
 <tr>
 <td>地址 0x0000 能读，0x0001 越界</td>
@@ -2349,9 +2349,9 @@ ctx = modbus_new_rtu(<span class="hljs-string">&quot;/dev/ttyS1&quot;</span>, <s
 <li>都对了但数据不对，检查寄存器地址偏移和字节序。</li>
 </ol>
 <p>这条路径每一步都在缩小范围。跳步骤会绕远路，比如一上来就怀疑自己的业务代码，改半天发现是 A/B 线接反。</p>
-<h3 id="一句话收尾" tabindex="-1">一句话收尾 <a class="header-anchor" href="#一句话收尾"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>FreeModbus 和 libmodbus 都不是让你「学会 Modbus」的教材，是让你「不用学会 Modbus 也能用上 Modbus」的工具。它们的价值在于把组帧、校验、切帧、超时、异常应答这些死板的活接过去，把「这个地址代表什么」留给你。</p>
-<p>想清楚你站在主站还是从站，跑在 MCU 还是 Linux，答案就出来了。剩下的时间该花在业务上——那才是你真正要交付的东西。</p>
+<h3 id="收尾" tabindex="-1">收尾 <a class="header-anchor" href="#收尾"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
+<p>FreeModbus 和 libmodbus 把组帧、校验、切帧、超时、异常应答这些死板的活接过去，把「这个地址代表什么」留给你。</p>
+<p>想清楚你站在主站还是从站，跑在 MCU 还是 Linux，答案就出来了。剩下的时间花在业务上。</p>
 
                   </div>
                   
@@ -2584,7 +2584,7 @@ ctx = modbus_new_rtu(<span class="hljs-string">&quot;/dev/ttyS1&quot;</span>, <s
                     
                     <a class="toc-item toc-lv3" href="#查问题的最短路径" data-toc-target="查问题的最短路径">查问题的最短路径</a>
                     
-                    <a class="toc-item toc-lv3" href="#一句话收尾" data-toc-target="一句话收尾">一句话收尾</a>
+                    <a class="toc-item toc-lv3" href="#收尾" data-toc-target="收尾">收尾</a>
                     
                   </nav>
                 </div>

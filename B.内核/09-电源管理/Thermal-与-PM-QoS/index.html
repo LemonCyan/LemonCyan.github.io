@@ -288,7 +288,7 @@ thermal_zone_device_register(type, trips, mask, devdata, ops, tzp,
 </code></pre></div></code></pre>
 <p>三代语义差别很大，读老代码别拿新结构体往里套。内部关系是：zone 管 trip 数组，trip 通过 thermal_instance 挂一个或多个 cooling device，一个 cdev 又能被多个 zone 的不同 trip 共享。</p>
 <h2 id="四struct-thermal_zone_device-的字段" tabindex="-1">四、struct thermal_zone_device 的字段 <a class="header-anchor" href="#四struct-thermal_zone_device-的字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>以 6.x 早期为准（<code>trips[]</code> 是柔性数组，<code>trip</code> 包在 <code>thermal_trip_desc</code> 里）：</p>
+<p>以 6.16 为准（6.11 的 <code>thermal_zone_device</code> 还是 <code>need_update</code> + zone 上的 <code>thermal_instances</code>；下面列的 <code>trips_high</code>/<code>trips_reached</code>/<code>trips_invalid</code> 三链和 <code>u8 state</code> 是 6.16 的形态；<code>trips[]</code> 是柔性数组，<code>trip</code> 包在 <code>thermal_trip_desc</code> 里）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">thermal_zone_device</span> {</span>
 	<span class="hljs-type">int</span> id;                                   <span class="hljs-comment">/* ida 分配，sysfs 的 zoneN */</span>
 	<span class="hljs-type">char</span> type[THERMAL_NAME_LENGTH];           <span class="hljs-comment">/* soc/cpu/gpu/battery/charger/board */</span>
@@ -328,7 +328,7 @@ thermal_zone_device_register(type, trips, mask, devdata, ops, tzp,
 <tr>
 <th>字段</th>
 <th>4.19 / 5.10</th>
-<th>6.x</th>
+<th>6.16</th>
 </tr>
 </thead>
 <tbody>
@@ -395,7 +395,7 @@ thermal_zone_device_register(type, trips, mask, devdata, ops, tzp,
 <span class="hljs-built_in">cat</span> /sys/class/thermal/thermal_zone0/temp
 </code></pre></div></code></pre>
 <h2 id="六trip-point温度阈值与它的类型" tabindex="-1">六、trip point：温度阈值与它的类型 <a class="header-anchor" href="#六trip-point温度阈值与它的类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>trip 就是温度档位。四种类型，<code>enum thermal_trip_type</code> 从 0 起（6.16 uapi；4.19 的 uapi 里还没有这个枚举）：</p>
+<p>trip 就是温度档位。四种类型，<code>enum thermal_trip_type</code> 从 0 起（6.16 已搬进 uapi；4.19 时这个枚举已经在 <code>include/linux/thermal.h</code> 里，只是不在 uapi）：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>枚举</th>
@@ -487,7 +487,7 @@ thermal_zone_device_register(type, trips, mask, devdata, ops, tzp,
 thermal_of_cooling_device_register(np, type, devdata, ops);
 <span class="hljs-type">void</span> <span class="hljs-title function_">thermal_cooling_device_unregister</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> thermal_cooling_device *cdev)</span>;
 </code></pre></div></code></pre>
-<p><code>type</code> 传什么，<code>/sys/class/thermal/cooling_deviceN/type</code> 就显示什么。gpufreq 那边传的是 <code>thermal-cpufreq-%d</code>，所以 sysfs 里是 <code>thermal-cpufreq-0</code> 这种名字。</p>
+<p><code>type</code> 传什么，<code>/sys/class/thermal/cooling_deviceN/type</code> 就显示什么。cpufreq 那边传的是 <code>thermal-cpufreq-%d</code>，所以 sysfs 里是 <code>thermal-cpufreq-0</code> 这种名字（<code>%d</code> 是 cpufreq cooling 自己 IDA 分配的编号，不一定是 CPU 号）。</p>
 <h2 id="八cooling-device-的状态与-cpufreq-的对接" tabindex="-1">八、cooling device 的状态与 cpufreq 的对接 <a class="header-anchor" href="#八cooling-device-的状态与-cpufreq-的对接"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>state 的语义<strong>不统一</strong>，方向必须去 ops 实现里看，别看数字：</p>
 <div class="table-wrap"><table><thead>
@@ -500,9 +500,9 @@ thermal_of_cooling_device_register(np, type, devdata, ops);
 </thead>
 <tbody>
 <tr>
-<td>cpufreq (<code>cpu_cooling.c</code>)</td>
+<td>cpufreq（4.19 是 <code>cpu_cooling.c</code>，5.10 起是 <code>cpufreq_cooling.c</code>）</td>
 <td><code>thermal-cpufreq-N</code></td>
-<td>OPP 频率表倒序索引</td>
+<td>频率表倒序索引（4.x 用 OPP 频率表，5.10 起用 Energy Model 表）</td>
 <td>最低频</td>
 </tr>
 <tr>
@@ -524,7 +524,7 @@ thermal_of_cooling_device_register(np, type, devdata, ops);
 <td>最高转速</td>
 </tr>
 </tbody>
-</table></div><p>CPU 侧的映射写在 <code>cpu_cooling.c</code> 注释里：最高 cooling state 对应最低频率，<code>level 0</code> 是最高频。所以 state 是频率表<strong>倒序</strong>索引。</p>
+</table></div><p>CPU 侧的映射写在 cpufreq cooling 驱动的注释里：最高 cooling state 对应最低频率，<code>level 0</code> 是最高频。所以 state 是频率表<strong>倒序</strong>索引。</p>
 <p>注册时机是 cpufreq policy 初始化：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">struct</span> thermal_cooling_device *
 <span class="hljs-title function_">of_cpufreq_cooling_register</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> cpufreq_policy *policy)</span>
@@ -538,7 +538,7 @@ thermal_of_cooling_device_register(np, type, devdata, ops);
 	...
 }
 </code></pre></div></code></pre>
-<p><code>dynamic-power-coefficient</code> 决定走不走 power cooling ops：给了才带 <code>state2power</code>/<code>power2state</code>，才会被 IPA 用上；不给就只有基础三件套。</p>
+<p>上面这段是 4.19 <code>cpu_cooling.c</code> 的写法（<code>__cpufreq_cooling_register()</code> 的第三个参数就是 <code>capacitance</code>）。5.10 起换成 Energy Model：<code>of_cpufreq_cooling_register()</code> 里改取 <code>em_cpu_get(policy-&gt;cpu)</code>，再调 <code>__cpufreq_cooling_register(np, policy, em)</code>。<code>dynamic-power-coefficient</code> 是 DT 给的功率模型系数：4.19 把它当 <code>capacitance</code> 直接算动态功率，给了才切到带 power 回调的 ops；5.10 起改成用 Energy Model（系数同样来自这个属性），看 <code>em_is_sane()</code> 是否通过，通过才挂上 <code>get_requested_power</code>/<code>state2power</code>/<code>power2state</code>，才会被 IPA 用上，否则就只有基础三件套。</p>
 <p>从 state 落到频率是三跳。第一跳翻成 <code>clipped_freq</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">cpufreq_set_cur_state</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> thermal_cooling_device *cdev,
 				 <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> state)</span>
@@ -1131,7 +1131,7 @@ postcore_initcall(thermal_init);
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">blocking_notifier_head</span> *<span class="hljs-title">notifiers</span>;</span>
 };
 </code></pre></div></code></pre>
-<p>用 <code>plist</code> 而不是普通 list，就是为了让「取最小」变成 <code>plist_first()</code>。三个「值」最容易混，拿全局 CPU latency 的实测数据对照：<code>target_value</code>、<code>default_value</code>、<code>no_constraint_value</code> 在 5.10 里都等于 <code>PM_QOS_CPU_LATENCY_DEFAULT_VALUE</code>（2 秒），恰好相等所以看着冗余。</p>
+<p>用 <code>plist</code> 而不是普通 list，就是为了让「取最小」变成 <code>plist_first()</code>。三个「值」最容易混，拿全局 CPU latency 的实测数据对照：<code>target_value</code>、<code>default_value</code>、<code>no_constraint_value</code> 在 5.10 里都等于 <code>PM_QOS_CPU_LATENCY_DEFAULT_VALUE</code>（<code>2000 * USEC_PER_SEC</code>，即 2000 秒），恰好相等所以看着冗余。</p>
 <p>但 per-device 上就不一样了：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>	c = &amp;qos-&gt;resume_latency;
 	c-&gt;target_value = PM_QOS_RESUME_LATENCY_DEFAULT_VALUE;
@@ -1356,7 +1356,7 @@ s32 <span class="hljs-title function_">dev_pm_qos_read_value</span><span class="
 <td>mask 里的位全置上</td>
 </tr>
 </tbody>
-</table></div><p><code>dev_pm_qos_read_value()</code> 在 5.10 多一个 type 参数（要区分 resume latency 和 max/min frequency），4.19 是单参数。<code>dev_pm_qos_add_global_notifier()</code> / <code>remove_global_notifier()</code> 在 4.19 头文件里有，5.10 已删除。</p>
+</table></div><p><code>dev_pm_qos_read_value()</code> 在 5.10 多一个 type 参数（要区分 resume latency 和 max/min frequency），4.19 是单参数。<code>dev_pm_qos_add_global_notifier()</code> / <code>remove_global_notifier()</code> 在 4.10 头文件里还有，4.11 已删掉，4.19 和 5.10 头文件里都不存在（已核对几个版本的 pm_qos.h）。</p>
 <p>给用户态暴露：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">dev_pm_qos_expose_latency_limit</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, s32 value)</span>;
 <span class="hljs-type">int</span> <span class="hljs-title function_">dev_pm_qos_expose_flags</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, s32 value)</span>;
@@ -1407,7 +1407,7 @@ s32 <span class="hljs-title function_">dev_pm_qos_read_value</span><span class="
 		 <span class="hljs-string">&quot;%s() called for already added request\n&quot;</span>, __func__))
 		<span class="hljs-keyword">return</span> -EINVAL;
 </code></pre></div></code></pre>
-<p>设备没实现 <code>set_latency_tolerance</code> 却提 latency_tolerance 请求，直接 <code>-EINVAL</code>。这个检查 4.19 没有（当时只查 <code>!dev || !req</code>），是后来补的：提一个永远不会被消化的请求属于配置错误。</p>
+<p>设备没实现 <code>set_latency_tolerance</code> 却提 latency_tolerance 请求，直接 <code>-EINVAL</code>。这个检查 4.14 就加上了（4.13 及以前只查 <code>!dev || !req</code>），4.19 里已经有 <code>dev_pm_qos_invalid_req_type()</code>：提一个永远不会被消化的请求属于配置错误。</p>
 <p><code>dev_pm_qos_add_ancestor_request()</code> 的语义是「我不在乎，但我上游得在乎」：沿 parent 链往上找第一个设了 <code>power.ignore_children</code>（或实现了 <code>set_latency_tolerance</code>）的祖先，把请求挂上去，给中间层透明的场景用。</p>
 <h2 id="二十qos-如何影响-cpuidle-的深度选择" tabindex="-1">二十、QoS 如何影响 cpuidle 的深度选择 <a class="header-anchor" href="#二十qos-如何影响-cpuidle-的深度选择"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>链路三段。第一段，两条来源合成一个数：</p>
@@ -1474,6 +1474,7 @@ grep . /sys/devices/system/cpu/cpu0/cpuidle/state*/usage
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>write() with count == sizeof(s32)  -&gt; binary s32
 write() with any other count    -&gt; kstrtos32_from_user(buf, count, 16, &amp;value)
 </code></pre></div></code></pre>
+<p>（上面代码注释里的「默认值 2 秒」不对：5.10 的 <code>PM_QOS_CPU_LATENCY_DEFAULT_VALUE</code> 是 <code>2000 * USEC_PER_SEC</code>，即 2000 秒。代码块保留原样，在此更正。）</p>
 <h2 id="二十一qos-如何影响-cpufreq-的下限" tabindex="-1">二十一、QoS 如何影响 cpufreq 的下限 <a class="header-anchor" href="#二十一qos-如何影响-cpufreq-的下限"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>老内核里 cpufreq 上的 QoS 只有「用户态限制」一层，写 <code>scaling_max_freq</code> 直接改 policy。4.19 就是这样，用户态直接覆盖，没有 QoS 记账：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> store_one(file_name, object)			\
@@ -1596,7 +1597,7 @@ write() with any other count    -&gt; kstrtos32_from_user(buf, count, 16, &amp;v
 <td>删除 request，句柄 kfree</td>
 </tr>
 </tbody>
-</table></div><p>open 时的初值值得说清：<code>cpu_latency_qos_open()</code> 调的是 <code>cpu_latency_qos_add_request(req, PM_QOS_DEFAULT_VALUE)</code>，-1 被替换成 <code>default_value</code>，对全局 CPU latency 就是 2 秒。所以<strong>打开文件不改变任何东西</strong>，2 秒的默认约束本来就在。</p>
+</table></div><p>open 时的初值值得说清：<code>cpu_latency_qos_open()</code> 调的是 <code>cpu_latency_qos_add_request(req, PM_QOS_DEFAULT_VALUE)</code>，-1 被替换成 <code>default_value</code>，对全局 CPU latency 就是 2000 秒（<code>2000 * USEC_PER_SEC</code>）。所以<strong>打开文件不改变任何东西</strong>，这条宽松的默认约束本来就在。</p>
 <p>4.x 有四个 misc 设备——<code>/dev/cpu_dma_latency</code>、<code>/dev/network_latency</code>、<code>/dev/network_throughput</code>、<code>/dev/memory_bandwidth</code>。5.10 只剩第一个，脚本别指望后三个存在。</p>
 <p>per-device 的 sysfs 节点要驱动 expose 才有：</p>
 <div class="table-wrap"><table><thead>
@@ -1737,11 +1738,11 @@ CPU 设备 resume_latency  -----+   --&gt; menu: exit_latency_ns &gt; latency_re
 <li><code>enum dev_pm_qos_req_type</code> 在 5.10 插入 MIN/MAX_FREQUENCY 后 <code>FLAGS</code> 从 3 变 5，硬编码会错。</li>
 <li><code>dev-&gt;power.qos</code> 懒分配，为 NULL 表示「从没人申请过」，不是错误状态。</li>
 <li><code>dev_pm_qos_read_value()</code> 在 5.10 需要 type 参数，4.19 是单参数。</li>
-<li><code>dev_pm_qos_add_global_notifier()</code> / <code>remove_global_notifier()</code> 在 5.10 头文件里已不存在。</li>
+<li><code>dev_pm_qos_add_global_notifier()</code> / <code>remove_global_notifier()</code> 在 4.11 就删了，4.19 和 5.10 都没有。</li>
 <li>提 <code>LATENCY_TOLERANCE</code> 要求设备实现了 <code>power.set_latency_tolerance</code>，否则 <code>-EINVAL</code>。</li>
 <li>返回值 <code>1</code> 是「聚合值变了」、<code>0</code> 是「没变」，只有负数是错误。只看 <code>&lt; 0</code> 会错过需要重新决策的时机。</li>
 <li><code>/dev/cpu_dma_latency</code> 只有写 4 字节才按二进制解释，其他长度按十六进制解析。</li>
-<li>打开 <code>/dev/cpu_dma_latency</code> 就 add 了一个 request，初值是默认值（2 秒）不是「无约束」，忘了 close 会一直挂着。</li>
+<li>打开 <code>/dev/cpu_dma_latency</code> 就 add 了一个 request，初值是默认值（2000 秒，不是 2 秒）不是「无约束」，忘了 close 会一直挂着。</li>
 <li><code>cpu_latency_qos_apply()</code> 在聚合值变化时 <code>wake_up_all_idle_cpus()</code>，热路径频繁 update 会带来调度开销。</li>
 <li>QoS 对 cpuidle 只是上限不是目标，它只保证「不比这个更深」。</li>
 <li><code>cpuidle_governor_latency_req()</code> 是取小不是取大，两条来源谁严格听谁的。</li>

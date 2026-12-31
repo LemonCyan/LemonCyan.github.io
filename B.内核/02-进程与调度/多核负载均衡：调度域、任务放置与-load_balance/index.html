@@ -195,7 +195,7 @@
 <h3 id="1load-和-usageutility-不是一回事" tabindex="-1">1、load 和 usage、utility 不是一回事 <a class="header-anchor" href="#1load-和-usageutility-不是一回事"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>CPU usage 是忙闲比例：1000ms 窗口里 500ms 跑任务、500ms 空转，usage 就是 50%。它直观，但没法跨 CPU 比。同一个任务在小核 300MHz 上跑 1000ms，usage 100%；搬到大核 3GHz 上跑 50ms，usage 只有 5%——任务负载一样，usage 差一个量级。</p>
 <p>utility（利用率）也看 running time，区别是做了归一化：把 running time 折算到系统最大算力（超大核最高频），再归一化到 1024，这样能直接和 capacity 做运算。load 也归一化，但和 utility 是两个量：utility 只跟 busy time 走，CPU 没跑满时两者差不多同步；一旦跑满，utility 就废了——大家都是 100%，可 runqueue 上挂 10 个任务的 CPU 和挂 5 个的，承压显然不一样。所以早期直接用 runqueue 深度描述负载。
-深度太粗。CPU A、B 各挂 1 个任务，A 上是重载任务，B 上是个一会儿就 sleep 的轻载任务，深度一样，压力差远了。现代调度器改用 runqueue 上所有 task load 之和表示 CPU load，CPU 负载的跟踪就变成任务负载的跟踪。Linux 3.8 引入 PELT，把负载跟踪从 per-CPU 推进到 per-entity：好处不只是「知道 CPU 多忙」，而是「知道负载来自哪个调度实体」，均衡才做得准。</p>
+深度太粗。CPU A、B 各挂 1 个任务，A 上是重载任务，B 上是个一会儿就 sleep 的轻载任务，深度一样，压力差远了。现代调度器改用 runqueue 上所有 task load 之和表示 CPU load，CPU 负载的跟踪就变成任务负载的跟踪。Linux 3.8 引入 PELT，把负载跟踪从 per-CPU 推进到 per-entity：能「知道负载来自哪个调度实体」，不只是「知道 CPU 多忙」，均衡才做得准。</p>
 <h3 id="2capacity算力是会变的值" tabindex="-1">2、capacity：算力是会变的值 <a class="header-anchor" href="#2capacity算力是会变的值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>均衡的目标不是把负载平均摊给每个 CPU，而是让每个 CPU 拿到和算力匹配的负载。6 小核 + 2 大核，总负载 800，每个 CPU 摊 100 不叫均衡，大核能扛的比小核多。算力（capacity）指 CPU 能提供的计算能力：同频下 A77 强于 A57；微架构相同，最高频 2.2GHz 强于 1.1GHz。微架构和最高频一确定，算力基本就定了。<code>struct rq</code> 里有两个相关成员：</p>
 <div class="table-wrap"><table><thead>
@@ -286,7 +286,7 @@
 </tr>
 <tr>
 <td><code>max_newidle_lb_cost</code></td>
-<td>该 domain 上 newidle balance 的最大耗时，最小值被 <code>sysctl_sched_migration_cost</code> 兜住</td>
+<td>该 domain 上 newidle balance 的最大耗时；各级累加进 <code>rq-&gt;max_idle_balance_cost</code> 后，下限被 <code>sysctl_sched_migration_cost</code> 兜住</td>
 </tr>
 <tr>
 <td><code>next_decay_max_lb_cost</code></td>
@@ -690,7 +690,7 @@
 </tr>
 <tr>
 <td><code>busy_factor</code></td>
-<td>CPU 繁忙时的间隔放大系数，间隔变成 <code>busy_factor × balance_interval</code>，默认 32</td>
+<td>CPU 繁忙时的间隔放大系数，间隔变成 <code>busy_factor × balance_interval</code>，默认 16</td>
 </tr>
 </tbody>
 </table></div><pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span>
@@ -1011,7 +1011,7 @@ for_each_domain(this_cpu, sd) {
 </tr>
 <tr>
 <td><code>unsigned int loop_max</code></td>
-<td>扫描 dest cpu 运行队列的最大次数</td>
+<td>扫描 src cpu 运行队列的最大次数</td>
 </tr>
 <tr>
 <td><code>enum migration_type migration_type</code></td>
@@ -1743,7 +1743,7 @@ next:
         <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;                                             <span class="hljs-comment">/* D */</span>
     }
 </code></pre></div></code></pre>
-<p><strong>A</strong>：至少有一个任务在 affinity 层面可以跑在 dest 上，<code>LBF_ALL_PINNED</code> 摘掉。<strong>B</strong>：正在 running 的任务不参与迁移，搬 running task 是 active balance 的活。<strong>C</strong>：判 cache hot，主要看任务上次在 src CPU 上开始执行的时间点：离现在够久（门限是 <code>sysctl_sched_migration_cost</code>，0.5ms），它留在 cache 里的东西早被刷掉了，算 cache cold；另外，如果 p 是 src CPU 的 next buddy 或 last buddy，直接算 cache hot。<strong>D</strong>：常规情况下只搬 cache cold 的任务，但 <code>nr_balance_failed</code> 超过 <code>cache_nice_tries</code> 之后，cache hot 的也搬——均衡做不下去的时候，cache 亲和性得给吞吐让路。</p>
+<p><strong>A</strong>：至少有一个任务在 affinity 层面可以跑在 dest 上，<code>LBF_ALL_PINNED</code> 摘掉。<strong>B</strong>：正在 running 的任务不参与迁移，搬 running task 是 active balance 的活。<strong>C</strong>：判 cache hot，主要看任务上次在 src CPU 上开始执行的时间点：离现在够久（门限是 <code>sysctl_sched_migration_cost</code>，0.5ms），它留在 cache 里的东西早被刷掉了，算 cache cold；如果 p 是 src CPU 的 next buddy 或 last buddy，直接算 cache hot。<strong>D</strong>：常规情况下只搬 cache cold 的任务，但 <code>nr_balance_failed</code> 超过 <code>cache_nice_tries</code> 之后，cache hot 的也搬——均衡做不下去的时候，cache 亲和性得给吞吐让路。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>判据</th>

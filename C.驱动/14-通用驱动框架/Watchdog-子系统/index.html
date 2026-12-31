@@ -331,7 +331,7 @@ close(fd)
 <p>每个注册成功的看门狗都会得到一个 <code>watchdogN</code> 编号，并在 <code>/sys/class/watchdog/watchdogN</code> 下出现一组属性。编号 0 的设备还会额外生成 <code>/dev/watchdog</code> 这个传统 misc 节点，<code>WATCHDOG_MINOR</code> 是 130。udev 或 mdev 根据 sysfs 里的 <code>dev</code> 文件创建 <code>/dev/watchdogN</code>，别在启动脚本里写死主设备号。</p>
 <h2 id="三watchdog_device-与-ops" tabindex="-1">三、watchdog_device 与 ops <a class="header-anchor" href="#三watchdog_device-与-ops"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="3.1-struct-watchdog_device" tabindex="-1">3.1 struct watchdog_device <a class="header-anchor" href="#3.1-struct-watchdog_device"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>下面是 5.15 的主要字段，和驱动相关的都在这里。6.x 又加了 <code>deferred</code>、<code>feed_counter</code> 等字段，具体版本未验证，下面这些字段的名字和语义没变：</p>
+<p>下面是 5.15 的主要字段，和驱动相关的都在这里。注意锁在核心私有数据 <code>watchdog_core_data</code> 里，不在本结构体。6.x 又加了 <code>feed_counter</code> 等字段，具体版本未验证，下面这些字段的名字和语义没变：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">watchdog_device</span> {</span>
 	<span class="hljs-type">int</span> id;
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device</span> *<span class="hljs-title">parent</span>;</span>
@@ -347,10 +347,13 @@ close(fd)
 	<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> max_hw_heartbeat_ms;
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">notifier_block</span> <span class="hljs-title">reboot_nb</span>;</span>
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">notifier_block</span> <span class="hljs-title">restart_nb</span>;</span>
+	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">notifier_block</span> <span class="hljs-title">pm_nb</span>;</span>
+	<span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">attribute_group</span> **<span class="hljs-title">groups</span>;</span>
+	<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> status;
 	<span class="hljs-type">void</span> *driver_data;
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">watchdog_core_data</span> *<span class="hljs-title">wd_data</span>;</span>
-	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">mutex</span> <span class="hljs-title">lock</span>;</span>
-	<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> status;
+	<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> pretimeout_governor_id;
+	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">deferred</span>;</span>
 };
 </code></pre></div></code></pre>
 <div class="table-wrap"><table><thead>
@@ -432,6 +435,16 @@ close(fd)
 <td>restart handler，处理 <code>ops-&gt;restart</code></td>
 </tr>
 <tr>
+<td><code>pm_nb</code></td>
+<td>核心</td>
+<td>suspend/resume notifier</td>
+</tr>
+<tr>
+<td><code>groups</code></td>
+<td>驱动可选</td>
+<td>驱动自定义的 sysfs 属性组，核心建设备节点时一并挂上</td>
+</tr>
+<tr>
 <td><code>driver_data</code></td>
 <td>驱动</td>
 <td>用 <code>watchdog_set_drvdata()</code> 存私有结构</td>
@@ -439,12 +452,17 @@ close(fd)
 <tr>
 <td><code>wd_data</code></td>
 <td>核心</td>
-<td>核心私有数据，驱动不要碰</td>
+<td>核心私有数据（含锁），驱动不要碰</td>
 </tr>
 <tr>
-<td><code>lock</code></td>
+<td><code>pretimeout_governor_id</code></td>
 <td>核心</td>
-<td>核心用来串行化 ioctl 和 sysfs 操作</td>
+<td>当前 pretimeout governor 的编号</td>
+</tr>
+<tr>
+<td><code>deferred</code></td>
+<td>核心</td>
+<td>核心维护的 deferred 链表节点，驱动不要碰</td>
 </tr>
 <tr>
 <td><code>status</code></td>
@@ -461,7 +479,7 @@ close(fd)
 </code></pre></div></code></pre>
 <p><code>options</code> 是 <code>WDIOF_*</code> 位掩码，告诉用户态这颗狗支持什么。<code>identity</code> 是 32 字节的字符串，<code>wdctl</code> 和 sysfs 的 <code>identity</code> 都读它。名字别超过 31 个字符，留一个结尾的 <code>\0</code>。</p>
 <h3 id="3.2-status-位" tabindex="-1">3.2 status 位 <a class="header-anchor" href="#3.2-status-位"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>status</code> 是 <code>unsigned long</code>，用 <code>set_bit()</code>、<code>test_bit()</code> 操作。5.15 里定义了五个位：</p>
+<p><code>status</code> 是 <code>unsigned long</code>，用 <code>set_bit()</code>、<code>test_bit()</code> 操作。5.15 里定义了六个位：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>位</th>
@@ -494,6 +512,11 @@ close(fd)
 <td>4</td>
 <td><code>WDOG_STOP_ON_UNREGISTER</code></td>
 <td>注销设备时停狗</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>WDOG_NO_PING_ON_SUSPEND</code></td>
+<td>suspend 期间停掉核心的喂狗 worker</td>
 </tr>
 </tbody>
 </table></div><p>常用判断函数是内联的：</p>

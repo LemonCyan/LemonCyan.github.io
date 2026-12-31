@@ -528,7 +528,7 @@ sem_unlink(<span class="hljs-string">&quot;/my_sem&quot;</span>);     <span clas
 <p><code>sem_getvalue</code> 顺手也放这里：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">sem_getvalue</span><span class="hljs-params">(<span class="hljs-type">sem_t</span> *sem, <span class="hljs-type">int</span> *sval)</span>;   <span class="hljs-comment">/* POSIX.1-2001 */</span>
 </code></pre></div></code></pre>
-<p>它把当前计数写进 <code>*sval</code>。Linux 上，如果此时有线程阻塞在 <code>sem_wait</code>，返回的值是 0，而不是教科书的负数。所以它不能用来数「有几个线程在等」。更重要的限制：这个值在你读到的下一刻就会过期，拿它做「先看一眼再决定要不要 wait」的决策，本质上还是把原子操作拆成了两个非原子步骤。它适合打日志、做监控指标，不适合做控制流。</p>
+<p>它把当前计数写进 <code>*sval</code>。Linux 上，如果此时有线程阻塞在 <code>sem_wait</code>，返回的值是 0，而不是教科书的负数。所以它不能用来数「有几个线程在等」。更重要的限制：这个值在你读到的下一刻就会过期，拿它做「先看一眼再决定要不要 wait」的决策，还是把原子操作拆成了两个非原子步骤。它适合打日志、做监控指标，不适合做控制流。</p>
 <p>三个函数的选择：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -859,13 +859,12 @@ pthread_mutex_unlock(&amp;mtx);
 <p><code>signal</code> 在实现上允许一次唤醒多于一个线程，POSIX 的措辞是「至少一个」。所以哪怕你只想要一个，也不能指望「只醒一个」这件事成立。<code>while</code> 循环在这里再次兜底。</p>
 <p>这两个函数在调用时不要求持有 mutex。持锁发和释锁后发都合法，只是持锁发更可预测，唤醒方和等待方不会出现「通知已经发出，但状态还没提交」的错觉。</p>
 <h2 id="十二虚假唤醒与循环判断" tabindex="-1">十二、虚假唤醒与循环判断 <a class="header-anchor" href="#十二虚假唤醒与循环判断"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>pthread_cond_wait</code> 返回，不等于「我要等的事情发生了」。它有三种返回方式：</p>
+<p><code>pthread_cond_wait</code> 返回，不等于「我要等的事情发生了」。它有两种返回方式：</p>
 <ol>
 <li>别的线程调了 <code>signal</code> 或 <code>broadcast</code>。</li>
-<li>硬件信号打断了睡眠，实现选择直接返回。</li>
-<li>内核或库内部唤醒，没有任何业务原因。</li>
+<li>没人调 <code>signal</code> 或 <code>broadcast</code>，等待自己返回。这叫虚假唤醒（spurious wakeup），POSIX 允许它出现，不规定原因；<code>pthread_cond_wait</code> 也不会返回 <code>EINTR</code>。</li>
 </ol>
-<p>第 2、3 条合称虚假唤醒（spurious wakeup）。规范允许它出现，所以代码必须假设它会出现。</p>
+<p>规范允许虚假唤醒出现，所以代码必须假设它会返回。</p>
 <p>防它的办法就是把 <code>if</code> 换成 <code>while</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 错：假醒来一次，直接往下走，读到的是空队列 */</span>
 pthread_mutex_lock(&amp;mtx);

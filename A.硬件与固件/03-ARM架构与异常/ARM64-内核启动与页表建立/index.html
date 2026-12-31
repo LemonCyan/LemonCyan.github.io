@@ -370,7 +370,7 @@ inner / outer cache 策略 = Write-Back, Read-Write Allocate
     <span class="hljs-keyword">mov</span> <span class="hljs-built_in">w20</span>, <span class="hljs-symbol">#BOOT_CPU_MODE_EL2</span>
     eret
 </code></pre></div></code></pre>
-<p><code>eret</code> 本质上是<strong>模拟一次异常返回</strong>：<code>SPSR_EL2</code> 灌进 PSTATE、<code>ELR_EL2</code> 灌进 PC，CPU 降回 EL1。这里 <code>ELR_EL2</code> 填的是函数返回地址 <code>lr</code>，所以 <code>eret</code> 之后就像从 <code>el2_setup</code> 正常返回一样，只不过已经在 EL1 了。</p>
+<p><code>eret</code> 是<strong>模拟一次异常返回</strong>：<code>SPSR_EL2</code> 灌进 PSTATE、<code>ELR_EL2</code> 灌进 PC，CPU 降回 EL1。这里 <code>ELR_EL2</code> 填的是函数返回地址 <code>lr</code>，所以 <code>eret</code> 之后就像从 <code>el2_setup</code> 正常返回一样，只不过已经在 EL1 了。</p>
 <p><strong>为什么只有 <code>el2_setup</code> 没有 <code>el3_setup</code></strong>：SOC 上电进 EL3 时，接管的是 Secure Platform Firmware（secure monitor），它初始化硬件、加载 trusted OS，然后把控制权交给 non-secure world（多半是 EL2，不支持虚拟化就是 EL1）。Linux 永远看不到 secure world，自然不需要处理 EL3。</p>
 <h3 id="2.3-set_cpu_boot_mode_flag全系统必须一致" tabindex="-1">2.3 set_cpu_boot_mode_flag：全系统必须一致 <a class="header-anchor" href="#2.3-set_cpu_boot_mode_flag全系统必须一致"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">ENTRY</span>(set_cpu_boot_mode_flag)
@@ -603,7 +603,7 @@ ffff200008fbc408 T __idmap_text_end
     <span class="hljs-keyword">add</span> <span class="hljs-built_in">x6</span>, <span class="hljs-built_in">x6</span>, <span class="hljs-built_in">x5</span>                            <span class="hljs-comment">// 运行期 __va(_end)</span>
     create_block_map <span class="hljs-built_in">x0</span>, <span class="hljs-built_in">x7</span>, <span class="hljs-built_in">x3</span>, <span class="hljs-built_in">x5</span>, <span class="hljs-built_in">x6</span>
 </code></pre></div></code></pre>
-<p>这里有个值得注意的选型规则：</p>
+<p>这里的选型规则：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>符号</th>
@@ -662,7 +662,7 @@ ffff200008fbc408 T __idmap_text_end
 </code></pre></div></code></pre>
 <p><code>tlbi vmalle1is</code> 拆开读：<code>vm-all</code> + <code>e1</code> + <code>is</code>（inner shareable）。也就是说它作用于<strong>所有 inner-shareable PE</strong>。</p>
 <blockquote>
-<p>这里有个合理的质疑：<code>__cpu_setup</code> 是<strong>每个 CPU 各跑一次</strong>的，从核启动时再去刷所有 PE 的 TLB，代价过大。更合理的做法是只刷本核（去掉 <code>is</code> 后缀）。原文作者提了这一点，没有定论。</p>
+<p>这里有个合理的质疑：<code>__cpu_setup</code> 是<strong>每个 CPU 各跑一次</strong>的，从核启动时再去刷所有 PE 的 TLB，代价过大。更合理的做法是只刷本核（去掉 <code>is</code> 后缀）。4.15 的 <code>__cpu_setup</code> 已经改成 <code>tlbi vmalle1</code>，配 <code>dsb nsh</code>。</p>
 </blockquote>
 <p>后面算两组寄存器值。先看 SCTLR：</p>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">adr</span> <span class="hljs-built_in">x5</span>, crval
@@ -789,7 +789,7 @@ ffff200008fbc408 T __idmap_text_end
 <td>物理地址位宽（来自 <code>ID_AA64MMFR0_EL1.PARange</code>）</td>
 </tr>
 </tbody>
-</table></div><p>注意 ⇔<code>__cpu_setup</code> 在这里<strong>还没有写 <code>mair_el1</code></strong>。这不是遗漏：4.1.10 的这段汇编只负责算 SCTLR 与 TCR，MAIR 的设置点在别处（或按配置默认）。写驱动时手动改内存属性，记得 MAIR 才是属性表本体。</p>
+</table></div><p><code>__cpu_setup</code> 里也写了 <code>mair_el1</code>：用 <code>MAIR(attr, mt)</code> 把 <code>MT_DEVICE_*</code> 和 <code>MT_NORMAL*</code> 的属性装进 64 位的 <code>MAIR_EL1</code>，再算 SCTLR 与 TCR。写驱动时手动改内存属性，记得 MAIR 才是属性表本体。</p>
 <p>返回值约定也很有意思。<code>stext</code> 尾部是：</p>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-keyword">ldr</span> <span class="hljs-built_in">x27</span>, <span class="hljs-symbol">=__mmap_switched</span>
     adr_l   <span class="hljs-built_in">lr</span>, __enable_mmu
@@ -928,7 +928,7 @@ ffff200008fbc408 T __idmap_text_end
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> FIXADDR_TOP     (PCI_IO_START - SZ_2M)</span>
 </code></pre></div></code></pre>
 <p>注意第一行：<strong><code>KIMAGE_VADDR == VMALLOC_START == MODULES_END</code></strong>。内核运行地址从「线性映射区」搬到了「VMALLOC 区」。</p>
-<p>按宏展开推算（48 位 VA）：<code>VA_START = 0xffff000000000000</code>，<code>KASAN_SHADOW_SIZE = 2^45</code>，再加 128MB → <code>KIMAGE_VADDR ≈ 0xffff200008000000</code>。上一章 System.map 里 <code>__idmap_text_start = ffff200008fbc000</code> 正落在其后，可以互相印证。</p>
+<p>按宏展开推算（48 位 VA、开了 KASAN）：<code>VA_START = 0xffff000000000000</code>，<code>KASAN_SHADOW_SIZE = 2^45</code>，再加 128MB → <code>KIMAGE_VADDR ≈ 0xffff200008000000</code>。上一章 System.map 里 <code>__idmap_text_start = ffff200008fbc000</code> 正落在其后，可以互相印证。</p>
 <p>顺便说，4.1.10 的 <code>PAGE_OFFSET</code> 写作 <code>(ULmax &lt;&lt; (VA_BITS-1))</code>，4.15 改成 <code>ULmax - (1 &lt;&lt; (VA_BITS-1)) + 1</code>。48 位下两者都等于 <code>0xffff800000000000</code>，只是表达式换了个写法。</p>
 <h3 id="7.2-virt_to_phys-的两分支" tabindex="-1">7.2 virt_to_phys 的两分支 <a class="header-anchor" href="#7.2-virt_to_phys-的两分支"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> __is_lm_address(addr)  (!!((addr) &amp; BIT(VA_BITS - 1)))</span>

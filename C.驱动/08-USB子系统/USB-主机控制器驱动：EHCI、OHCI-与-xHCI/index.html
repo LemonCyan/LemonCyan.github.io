@@ -234,7 +234,7 @@
 </tbody>
 </table></div><p>再往下细分还有几个变种，都在 <code>hc_driver-&gt;flags</code> 里有对应的枚举值：</p>
 <ul>
-<li>Wireless USB（USB 2.5），历史上的 <code>HCD_USB25</code>；</li>
+<li>Wireless USB（USB 2.5），历史上的 <code>HCD_USB25</code>（6.12 的 <code>hcd.h</code> 里已删掉这个宏）；</li>
 <li>SuperSpeedPlus（USB 3.1 Gen2），<code>HCD_USB31</code>；</li>
 <li>USB 3.2 双通道，<code>HCD_USB32</code>。</li>
 </ul>
@@ -468,7 +468,7 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
 };
 </code></pre></div></code></pre>
 <p><code>devmap</code> 是一个 <code>unsigned long devicemap[128 / (8 * sizeof(long))]</code> 的位图，每一位代表一个设备地址被占。根集线器固定占 1，所以 <code>register_root_hub()</code> 里第一件事就是 <code>set_bit(devnum, usb_dev-&gt;bus-&gt;devmap)</code>。</p>
-<p><code>uses_dma</code> 由 <code>hcd-&gt;self.uses_dma = (sysdev-&gt;dma_mask != NULL)</code> 决定，这条决定后面 DMA 映射走不走 <code>dma_map_single</code>。</p>
+<p><code>uses_dma</code> 这一行是 4.x 的字段：6.12 的 <code>struct usb_bus</code> 和 <code>struct usb_hcd</code> 里都没有它了，DMA 映射走不走 <code>dma_map_single</code> 改由 <code>hcd_uses_dma(hcd)</code> 判断，即 <code>CONFIG_HAS_DMA</code> 加上 <code>HCD_DMA</code> 标志。</p>
 <p><code>bandwidth_allocated</code> 的单位是<strong>微秒每帧</strong>，全速/低速总线保留 90%，高速保留 80%。</p>
 <h2 id="四hcd_driverhcd-要实现的回调" tabindex="-1">四、hcd_driver：HCD 要实现的回调 <a class="header-anchor" href="#四hcd_driverhcd-要实现的回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct hc_driver</code> 是 HCD 驱动和 usbcore 之间的契约。你写一个新控制器驱动，90% 的活就是填这张表。</p>
@@ -703,17 +703,17 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
 <td><code>add/drop/check/reset_bandwidth</code></td>
 <td>可选</td>
 <td>硬件调度带带宽核算时</td>
-<td>xHCI、EHCI</td>
+<td>xHCI（6.12 的 EHCI 没挂这几个回调）</td>
 </tr>
 <tr>
 <td><code>port_power</code></td>
 <td>可选</td>
 <td>按端口上电/断电</td>
-<td><code>ehci_port_power</code></td>
+<td>由 glue 覆盖；6.12 的 <code>ehci_hc_driver</code> 没挂它</td>
 </tr>
 </tbody>
 </table></div><p><strong>版本坑一：<code>pci_resume</code> 的签名。</strong> 素材里（4.x～5.x 早期）是 <code>int (*pci_resume)(struct usb_hcd *hcd, bool hibernated)</code>；6.12 是 <code>int (*pci_resume)(struct usb_hcd *hcd, pm_message_t state)</code>，从布尔值换成了完整的 PM 消息。<code>hcd-pci.c</code> 里对应改成 <code>hcd-&gt;driver-&gt;pci_resume(hcd, msg)</code>。素材那行注释「called after entering D0 (etc), before resuming the hub」在 6.12 里仍然保留。</p>
-<p><strong>版本坑二：<code>flags</code> 枚举。</strong> 素材里是 <code>HCD_LOCAL_MEM 0x0002</code>、<code>HCD_USB25 0x0030</code>；6.12 是 <code>HCD_DMA 0x0002</code>（名字和语义都换了，从「HC 需要本地内存」变成「HC 用 DMA」），<code>HCD_USB25</code> 已删除。素材里那组 <code>HCD_USB11/USB2/USB25/USB3/USB31/USB32</code> 里，<code>HCD_USB11/USB2/USB3</code> 的数值 6.12 仍一致，<code>USB25</code> 未验证是否在 5.x 也存在。</p>
+<p><strong>版本坑二：<code>flags</code> 枚举。</strong> 素材里是 <code>HCD_LOCAL_MEM 0x0002</code>、<code>HCD_USB25 0x0030</code>；6.12 是 <code>HCD_DMA 0x0002</code>（名字和语义都换了，从「HC 需要本地内存」变成「HC 用 DMA」），<code>HCD_USB25</code> 已删除。素材里那组 <code>HCD_USB11/USB2/USB25/USB3/USB31/USB32</code> 里，<code>HCD_USB11/USB2/USB3/USB31/USB32</code> 的数值 6.12 仍一致，<code>HCD_USB25</code> 在 6.12 的 <code>hcd.h</code> 里已删掉。</p>
 <p><strong>版本坑三：<code>address_device</code> 多了 <code>timeout_ms</code>。</strong> 素材里是 <code>int (*address_device)(struct usb_hcd *, struct usb_device *udev);</code>，6.12 加了第三个参数 <code>unsigned int timeout_ms</code>。这个改动跟着 xHCI 的 <code>SetAddress</code> 命令超时控制一起进来的，导致 core 里 <code>hub_set_address()</code> 的调用也跟着变。</p>
 <p><strong><code>reset</code> 名不副实。</strong> 源码注释写得很直白：「&quot;reset&quot; is misnamed; its role is now one-time init. the controller should already have been reset (and boot firmware kicked off etc)」。真正的硬件复位发生在 <code>usb_hcd</code> 被创建之前的 probe 里，或者由 <code>reset</code> 自己内部调用（EHCI 的 <code>ehci_setup</code> 里就调了 <code>ehci_halt</code> 和 <code>ehci_reset</code>）。所以你的 <code>reset</code> 实现里既做内存态初始化，也可以顺手复位硬件，但别指望框架替你复位。</p>
 <p><strong><code>urb_enqueue</code> 的返回值契约。</strong> 返回 0 表示「URB 归我了，我保证之后一定调 <code>usb_hcd_giveback_urb()</code>」，返回负错误码表示「不要了，请把 URB 还回去」。绝不能既返回 0 又调 <code>giveback</code>，也不能既返回 0 又不调。核心里 <code>usb_hcd_submit_urb()</code> 在 <code>urb_enqueue</code> 失败时会自己补一次 <code>unmap_urb_for_dma()</code>：</p>
@@ -858,7 +858,7 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
     <span class="hljs-keyword">return</span> retval;
 }
 </code></pre></div></code></pre>
-<p><strong>版本变化（必须标）</strong>：素材里是 <code>retval = usb_get_device_descriptor(usb_dev, USB_DT_DEVICE_SIZE);</code> / <code>if (retval != sizeof usb_dev-&gt;descriptor)</code>，那是 5.x 早期及以前的写法，<code>usb_get_device_descriptor()</code> 返回字节数并把结果写进 <code>dev-&gt;descriptor</code>。6.12 改成了返回 <code>struct usb_device_descriptor *</code>，失败返回 <code>ERR_PTR</code>，调用方自己 <code>kmemcpy</code>。这中间在 6.7 前后改的，具体版本号未验证。</p>
+<p><strong>版本变化</strong>：素材里是 <code>retval = usb_get_device_descriptor(usb_dev, USB_DT_DEVICE_SIZE);</code> / <code>if (retval != sizeof usb_dev-&gt;descriptor)</code>，那是 5.x 早期及以前的写法，<code>usb_get_device_descriptor()</code> 返回字节数并把结果写进 <code>dev-&gt;descriptor</code>。6.12 改成了返回 <code>struct usb_device_descriptor *</code>，失败返回 <code>ERR_PTR</code>，调用方自己拷进 <code>usb_dev-&gt;descriptor</code> 再 <code>kfree</code>。这中间在 6.7 前后改的，具体版本号未验证。</p>
 <p><code>devnum_next = 2</code> 这一行要留意：根集线器占了 1，所以第一个外接设备从 2 开始分配。</p>
 <h2 id="六控制器的注册usb_add_hcd" tabindex="-1">六、控制器的注册：usb_add_hcd <a class="header-anchor" href="#六控制器的注册usb_add_hcd"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>usb_hcd</code> 结构造好了，寄存器映射完了，接下来是 <code>usb_add_hcd()</code>。这个函数把「一个分配好的空壳」变成「内核里一条活的总线」。</p>
@@ -1018,6 +1018,7 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
     <span class="hljs-comment">/* ... 错误路径见下 ... */</span>
 }
 </code></pre></div></code></pre>
+<p>这段代码是按 4.x 素材整理的，和 6.12 有几处出入：第 1 步 shared HCD 也会申请自己的 USB3 PHY（<code>usb_phy_roothub_alloc_usb3_phy()</code>）；第 2 步没有 <code>hcd-&gt;wireless</code> 分支，<code>USB_AUTHORIZE_WIRED</code> 和 <code>USB_AUTHORIZE_ALL</code> 都落到 <code>USB_DEVICE_AUTHORIZE_ALL</code>；<code>reset()</code> 之后多了一句 <code>usb_phy_roothub_calibrate()</code>；第 6 步 6.12 已无 <code>case HCD_USB25</code>，<code>HCD_USB32</code> 单独成 case；第 11 步的 <code>register_root_hub()</code> 受 <code>HCD_DEFER_RH_REGISTER</code> 控制，shared HCD 可能先被注册；没有第 12 步的 <code>sysfs_create_group</code>；第 13 步的首次轮询紧跟在 <code>register_root_hub()</code> 之后。</p>
 <p>按序号列成检查表：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1032,7 +1033,7 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
 <td>1</td>
 <td>PHY 分配 + 初始化 + 上电</td>
 <td>直接返回，不写硬件</td>
-<td>只有主 HCD 做，<code>skip_phy_initialization</code> 可跳过</td>
+<td>主 HCD 与 shared HCD 各申请一次（6.12：shared 用 USB3 PHY），<code>skip_phy_initialization</code> 可整体跳过</td>
 </tr>
 <tr>
 <td>2</td>
@@ -1092,13 +1093,13 @@ $ <span class="hljs-built_in">ls</span> -l /sys/bus/pci/drivers/xhci_hcd/ | grep
 <td>11</td>
 <td><code>register_root_hub()</code></td>
 <td>枚举失败</td>
-<td>框架</td>
+<td>框架；6.12 受 <code>HCD_DEFER_RH_REGISTER</code> 控制，shared HCD 可能先注册</td>
 </tr>
 <tr>
 <td>12</td>
 <td>sysfs 属性组</td>
-<td>清理回头</td>
-<td>框架</td>
+<td>—</td>
+<td>仅旧版代码块有，6.12 的 <code>usb_add_hcd()</code> 已无这一步</td>
 </tr>
 <tr>
 <td>13</td>
@@ -1153,7 +1154,7 @@ err_usb_phy_roothub_power_on:
     <span class="hljs-keyword">return</span> retval;
 </code></pre></div></code></pre>
 <p>注意 <code>start()</code> 成功之后的失败（<code>err_register_root_hub</code>）会额外做 <code>hcd-&gt;driver-&gt;stop(hcd)</code>、<code>del_timer_sync(&amp;hcd-&gt;rh_timer)</code>、<code>hcd-&gt;state = HC_STATE_HALT</code>。也就是说 <code>reset()</code> 失败不调 <code>stop()</code>，<code>start()</code> 失败也不调 <code>stop()</code>——这一点写驱动时要记住：<strong>初始化失败路径自己清自己的硬件</strong>。</p>
-<p><strong>卸载</strong>是严格的反向过程，<code>usb_remove_hcd()</code>：拿住 rhdev → 删 sysfs → 清 <code>HCD_FLAG_RH_RUNNING</code> → <code>state = HC_STATE_QUIESCING</code> → <code>usb_disconnect(&amp;rhdev)</code> → <code>hcd-&gt;rh_pollable = 0</code> → <code>del_timer_sync</code> → <code>driver-&gt;stop()</code> → <code>state = HC_STATE_HALT</code> → 再 <code>del_timer_sync</code> 一次 → <code>free_irq</code> → <code>usb_deregister_bus()</code> → <code>hcd_buffer_destroy()</code> → PHY 下电 → <code>usb_put_invalidate_rhdev()</code> → <code>hcd-&gt;flags = 0</code>。</p>
+<p><strong>卸载</strong>是严格的反向过程，<code>usb_remove_hcd()</code>：<code>usb_get_dev(rhdev)</code> → 清 <code>HCD_FLAG_RH_RUNNING</code> → <code>state = HC_STATE_QUIESCING</code> → <code>cancel_work_sync()</code> 掉 <code>wakeup_work</code>、<code>died_work</code> → <code>usb_disconnect(&amp;rhdev)</code> → <code>usb_stop_hcd()</code>（<code>rh_pollable = 0</code> → <code>del_timer_sync</code> → <code>driver-&gt;stop()</code> → <code>state = HC_STATE_HALT</code> → 再 <code>del_timer_sync</code> 一次）→ <code>free_irq()</code>（仅主 HCD）→ <code>usb_deregister_bus()</code> → <code>hcd_buffer_destroy()</code> → PHY 下电 → <code>usb_put_invalidate_rhdev()</code> → <code>hcd-&gt;flags = 0</code>。</p>
 <p>两次 <code>del_timer_sync</code> 不是冗余：<code>stop()</code> 期间控制器会重新触发端口变化中断从而重启定时器，注释里写的就是这个理由。</p>
 <h2 id="七寄存器空间与-mmio" tabindex="-1">七、寄存器空间与 MMIO <a class="header-anchor" href="#七寄存器空间与-mmio"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>HCD 打交道的寄存器有两种地址空间，靠 <code>hc_driver-&gt;flags</code> 里的 <code>HCD_MEMORY</code> 区分：</p>
@@ -1251,6 +1252,7 @@ err_usb_phy_roothub_power_on:
     <span class="hljs-keyword">return</span> retval;
 }
 </code></pre></div></code></pre>
+<p>上面这份 probe 是旧版写法：6.12 里 irq 改用 <code>platform_get_irq(dev, 0)</code> 取，再 <code>usb_add_hcd(hcd, irq, 0)</code>。</p>
 <p>注意 <code>devm_ioremap_resource()</code> 一步顶两步：它内部先 <code>devm_request_mem_region()</code> 再 <code>devm_ioremap()</code>。PCI 那边 <code>usb_hcd_pci_probe()</code> 出于历史原因还分开写。</p>
 <p><strong><code>void __iomem</code> 不是普通指针。</strong> 别直接解引用，别转成 <code>uint32_t *</code>，别做 memcpy。必须走 <code>readl()</code> / <code>writel()</code> / <code>readl_relaxed()</code>。编译器需要 <code>__iomem</code> 这个注解来阻止错误的优化；<code>sparse</code> 工具会替你抓违规。</p>
 <p><strong>寄存器基址的偏移计算。</strong> EHCI 是两段式：capability 寄存器在前，operational 寄存器在 cap 区长度之后：</p>
@@ -1399,7 +1401,7 @@ usb_hcd_giveback_urb(hcd, urb, status);
         queue_work(system_bh_wq, &amp;bh-&gt;bh);
 }
 </code></pre></div></code></pre>
-<p><strong>版本变化（必须标）</strong>：素材里是 <code>tasklet_hi_schedule(&amp;bh-&gt;bh)</code> / <code>tasklet_schedule(&amp;bh-&gt;bh)</code>，队列成员是 <code>struct tasklet_struct bh</code>。5.x 之后内核把 tasklet 换成 workqueue，<code>struct giveback_urb_bh</code> 的 <code>bh</code> 变成 <code>struct work_struct</code>，<code>init_giveback_urb_bh()</code> 里 <code>INIT_WORK</code>。6.12 仍是 workqueue 版本。切换的具体版本号未验证。</p>
+<p><strong>版本变化</strong>：素材里是 <code>tasklet_hi_schedule(&amp;bh-&gt;bh)</code> / <code>tasklet_schedule(&amp;bh-&gt;bh)</code>，队列成员是 <code>struct tasklet_struct bh</code>。5.x 之后内核把 tasklet 换成 workqueue，<code>struct giveback_urb_bh</code> 的 <code>bh</code> 变成 <code>struct work_struct</code>，<code>init_giveback_urb_bh()</code> 里 <code>INIT_WORK</code>。6.12 仍是 workqueue 版本。切换的具体版本号未验证。</p>
 <p>这带来一个实用差异：老内核里完成回调在软中断上下文，只能用 <code>GFP_ATOMIC</code> 分配内存、不能用 <code>mutex</code>；新内核里 <code>HCD_BH</code> 的 HCD 完成回调跑在 <code>system_bh_wq</code> 的进程上下文，理论上能睡，但 usbcore 的兼容约定仍然是「按原子上下文写」，别赌。</p>
 <p>优先级划分也有讲究：等时和中断 URB 进 <code>high_prio_bh</code>，控制/批量进 <code>low_prio_bh</code>。音频设备靠这一条保时延。</p>
 <p><strong>同步等待的 URB 怎么完成？</strong> <code>usb_start_wait_urb()</code> 里挂一个 <code>struct completion</code> 到 <code>urb-&gt;context</code>，完成函数是 <code>usb_api_blocking_completion</code>，里面就一句 <code>complete(&amp;ctx-&gt;done)</code>。这就是 <code>usb_control_msg()</code> 这类同步 API 的底：</p>
@@ -1585,8 +1587,8 @@ hw-&gt;hw_alt_next = QTD_NEXT(ehci, ehci-&gt;async-&gt;dummy-&gt;qtd_dma);
 </tr>
 <tr>
 <td>14:12</td>
-<td>—</td>
-<td>预留</td>
+<td>C_Page</td>
+<td>当前页指针（qTD 当前页，硬件用）</td>
 </tr>
 <tr>
 <td>11:10</td>
@@ -1721,16 +1723,16 @@ hw-&gt;hw_alt_next = QTD_NEXT(ehci, ehci-&gt;async-&gt;dummy-&gt;qtd_dma);
 }
 </code></pre></div></code></pre>
 <p>那个 <code>scanning</code> 标志防重入，<code>need_rescan</code> 防漏扫。最后那句 <code>turn_on_io_watchdog()</code> 是兜底：万一中断丢了，hrtimer 会替你补扫一遍。VT6202 和 VT8235 这两颗芯片当年就靠这个活着。</p>
-<p><strong>中断门限。</strong> <code>log2_irq_thresh</code> 模块参数控制 <code>INTT</code>（Interrupt Threshold）字段，取值 0～6，对应 1～64 个微帧才中断一次。默认 0（每微帧）、调大到 3 能显著降低中断压力，代价是延迟。</p>
+<p><strong>中断门限。</strong> <code>log2_irq_thresh</code> 模块参数控制 <code>INTT</code>（Interrupt Threshold）字段，取值 0～6，对应 1～64 个微帧才中断一次。默认 0（每微帧）、调大到 3 能把中断次数降下来，代价是延迟。</p>
 <h2 id="十dma-与数据传输" tabindex="-1">十、DMA 与数据传输 <a class="header-anchor" href="#十dma-与数据传输"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>控制器要把 CPU 内存里的数据搬到总线上，必然涉及 DMA。框架把这块抽象成三层。</p>
-<p><strong>第一层：<code>uses_dma</code> 与 <code>HCD_DMA</code>。</strong> 两个都成立才真的走 DMA：</p>
+<p>控制器要把 CPU 内存里的数据搬到总线上，必然涉及 DMA。框架把这块抽象成四层。</p>
+<p><strong>第一层：<code>HCD_DMA</code> 标志。</strong> <code>hcd_uses_dma()</code> 只看 <code>CONFIG_HAS_DMA</code> 和 <code>HCD_DMA</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">bool</span> <span class="hljs-title function_">hcd_uses_dma</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> usb_hcd *hcd)</span>
 {
     <span class="hljs-keyword">return</span> IS_ENABLED(CONFIG_HAS_DMA) &amp;&amp; (hcd-&gt;driver-&gt;flags &amp; HCD_DMA);
 }
 </code></pre></div></code></pre>
-<p><code>uses_dma</code> 那个字段（<code>hcd-&gt;self.uses_dma</code>）是另一回事，它决定 core 层要不要给设备做 <code>dma_mask</code> 的假定。</p>
+<p>老的 <code>uses_dma</code> 字段（<code>hcd-&gt;self.uses_dma</code>）在 6.x 已经删了，不要照 4.x 的写法去赋值；PIO 控制器另看 <code>uses_pio_for_control</code>。</p>
 <p><strong>第二层：<code>map_urb_for_dma()</code> / <code>unmap_urb_for_dma()</code>。</strong> 这是默认实现，你的驱动没覆盖 <code>hc_driver-&gt;map_urb_for_dma</code> 时就用它：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">usb_hcd_map_urb_for_dma</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> usb_hcd *hcd, <span class="hljs-keyword">struct</span> urb *urb, <span class="hljs-type">gfp_t</span> mem_flags)</span>
 {
@@ -1798,7 +1800,7 @@ hw-&gt;hw_alt_next = QTD_NEXT(ehci, ehci-&gt;async-&gt;dummy-&gt;qtd_dma);
 }
 </code></pre></div></code></pre>
 <p>解开时从尾部取回原指针，<code>DMA_FROM_DEVICE</code> 方向再拷回来。这就是标准的 bounce buffer 做法。</p>
-<p><strong>第四层：<code>hcd_buffer_*</code> 与 4 个 DMA 池。</strong> <code>hcd_buffer_create()</code> 在 <code>usb_add_hcd()</code> 第 3 步被调用，建 4 个 <code>dma_pool</code>（<code>HCD_BUFFER_POOLS = 4</code>），分别对应 128、512、1024、2048 字节的常用尺寸。<code>usb_buffer_alloc()</code> / <code>usb_alloc_coherent()</code> 最终落到 <code>hcd_buffer_alloc()</code>，先试 4 个池，都不合适再退回 <code>dma_alloc_coherent()</code>。</p>
+<p><strong>第四层：<code>hcd_buffer_*</code> 与 4 个 DMA 池。</strong> <code>hcd_buffer_create()</code> 在 <code>usb_add_hcd()</code> 第 3 步被调用，建 4 个 <code>dma_pool</code>（<code>HCD_BUFFER_POOLS = 4</code>），<code>pool_max[]</code> 是 32、128、512、2048 字节（第一个会按 <code>ARCH_DMA_MINALIGN</code> 调成 64 或 0）。<code>usb_buffer_alloc()</code> / <code>usb_alloc_coherent()</code> 最终落到 <code>hcd_buffer_alloc()</code>，先试 4 个池，都不合适再退回 <code>dma_alloc_coherent()</code>。</p>
 <p>为什么要有这个池？因为 USB 设备驱动申请缓冲区非常频繁（每个 URB 一个），<code>dma_alloc_coherent()</code> 每次都要拿页、建映射，太贵。池化之后是 O(1) 摘链。</p>
 <p><strong>地址宽度的坑。</strong> EHCI 的 <code>run()</code> 里有一段 64 位地址处理：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>hcc_params = ehci_readl(ehci, &amp;ehci-&gt;caps-&gt;hcc_params);
@@ -1822,11 +1824,11 @@ hw-&gt;hw_alt_next = QTD_NEXT(ehci, ehci-&gt;async-&gt;dummy-&gt;qtd_dma);
 <span class="hljs-keyword">if</span> (!hcd-&gt;localmem_pool)
     hcd-&gt;self.sg_tablesize = ~<span class="hljs-number">0</span>;
 </code></pre></div></code></pre>
-<p><code>~0</code> 意思是「爱多长多长」，因为 EHCI 的 qTD 自己会拆页，不依赖 SG。反过来 OHCI 就得设一个实际上限。</p>
+<p><code>~0</code> 意思是「爱多长多长」。OHCI 的 <code>ohci_init()</code> 里也是同样的写法（同样设 <code>~0</code>），6.12 两个驱动都这么干。</p>
 <p><strong>PIO 模式。</strong> 极少数老控制器控制传输不用 DMA（<code>hcd-&gt;self.uses_pio_for_control = 1</code>），此时 <code>usb_hcd_map_urb_for_dma()</code> 直接返回 0 不映射，由驱动自己 <code>memcpy</code> 到寄存器 FIFO。现代硬件上基本见不到。</p>
 <h2 id="十一中断处理" tabindex="-1">十一、中断处理 <a class="header-anchor" href="#十一中断处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>中断上半部只有一个职责：<strong>看硬件说了什么，把活记下来，尽快退出来</strong>。硬件层的重活（扫描 QH 链、归还 URB）在 <code>ehci_work()</code> 里做，但它也在中断上下文里，所以还是不能睡。</p>
-<p>EHCI 的 <code>ehci_irq()</code> 是教科书级的实现：</p>
+<p>EHCI 的 <code>ehci_irq()</code> 是个典型的实现：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">ehci_irq</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> usb_hcd *hcd)</span>
 {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">ehci_hcd</span> *<span class="hljs-title">ehci</span> =</span> hcd_to_ehci(hcd);
@@ -2197,7 +2199,7 @@ disable_pci:
     <span class="hljs-keyword">return</span> retval;
 }
 </code></pre></div></code></pre>
-<p><strong>版本变化（必须标）</strong>：素材里写的是 <code>usb_hcd_pci_probe(struct pci_dev *dev, const struct pci_device_id *id)</code> 配合 <code>(const struct hc_driver *) id-&gt;driver_data</code> 强转，这是 4.x～5.x 早期（大约 4.18 之前）的老签名。5.x 中期改成直接传 <code>const struct hc_driver *driver</code>。6.12 确认是新签名。区分方法很简单：看调用处是 <code>usb_hcd_pci_probe(dev, id)</code> 还是 <code>usb_hcd_pci_probe(dev, &amp;ehci_pci_hc_driver)</code>。</p>
+<p><strong>版本变化</strong>：素材里写的是 <code>usb_hcd_pci_probe(struct pci_dev *dev, const struct pci_device_id *id)</code> 配合 <code>(const struct hc_driver *) id-&gt;driver_data</code> 强转，这是 4.x～5.x 早期（大约 4.18 之前）的老签名。5.x 中期改成直接传 <code>const struct hc_driver *driver</code>。6.12 确认是新签名。区分方法很简单：看调用处是 <code>usb_hcd_pci_probe(dev, id)</code> 还是 <code>usb_hcd_pci_probe(dev, &amp;ehci_pci_hc_driver)</code>。</p>
 <p>注意几个细节：</p>
 <ul>
 <li><strong><code>pci_alloc_irq_vectors(dev, 1, 1, ...)</code></strong>：只要 1 个向量，允许 INTx 或 MSI，不允许 MSI-X（MSI-X 留给 xHCI 自己管）。</li>
@@ -2217,7 +2219,8 @@ disable_pci:
     },
 };
 </code></pre></div></code></pre>
-<p><code>usb_hcd_platform_shutdown()</code> 是所有 platform HCD 共用的 shutdown 实现，别自己写。它的逻辑是：拿 drvdata → 调 <code>hcd-&gt;driver-&gt;shutdown(hcd)</code> → <code>usb_put_hcd()</code>。</p>
+<p>6.12 的 <code>platform_driver</code> 里是 <code>.remove_new</code>（上面代码块里的 <code>.remove</code> 是旧版写法）。</p>
+<p><code>usb_hcd_platform_shutdown()</code> 是所有 platform HCD 共用的 shutdown 实现，别自己写。6.12 里它的逻辑是：拿 drvdata → <code>pm_runtime_get_sync()</code> → 调 <code>hcd-&gt;driver-&gt;shutdown(hcd)</code>，不在这里 <code>usb_put_hcd()</code>。</p>
 <p><strong>SoC 驱动多数只覆盖两个回调。</strong> S3C2410 的 <code>ohci_s3c2410_init()</code> 里那段注释值得抄下来：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __init <span class="hljs-title function_">ohci_s3c2410_init</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -2497,8 +2500,9 @@ $ <span class="hljs-built_in">cat</span> /sys/kernel/debug/ehci/0000:00:1d.7/per
 $ <span class="hljs-built_in">cat</span> /sys/kernel/debug/ehci/0000:00:1d.7/registers
 $ <span class="hljs-built_in">cat</span> /sys/kernel/debug/ehci/0000:00:1d.7/bandwidth
 </code></pre></div></code></pre>
+<p>这里的路径少了一层：<code>ehci_debug_root</code> 建在 <code>usb_debug_root</code> 下，实际路径是 <code>/sys/kernel/debug/usb/ehci/&lt;pci 名&gt;/async</code> 这一层，上面命令里的 <code>/sys/kernel/debug/ehci/</code> 要换成 <code>/sys/kernel/debug/usb/ehci/</code>。</p>
 <p><code>bandwidth</code> 那张表告诉你每个微帧用了多少微秒，超过 100 就会看到调度失败。USB 2.0 规范允许每微帧最多 80%（100 μs）的周期带宽，<code>ehci_init()</code> 里 <code>ehci-&gt;uframe_periodic_max = 100;</code> 就是这条。</p>
-<p><strong>3. 动态调试打开驱动日志。</strong> <code>ehci_dbg()</code> / <code>ehci_err()</code> 这些宏走 <code>dev_dbg()</code>，默认不打印：</p>
+<p><strong>3. 动态调试打开驱动日志。</strong> <code>ehci_dbg()</code> / <code>ehci_err()</code> 这些宏走 <code>dev_dbg()</code> / <code>dev_err()</code>，<code>ehci_dbg</code> 默认不打印：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ <span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;module ehci_hcd +p&#x27;</span> &gt; /sys/kernel/debug/dynamic_debug/control
 <span class="hljs-comment"># 或者只开某个函数的</span>
 $ <span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;func ehci_urb_enqueue +p&#x27;</span> &gt; /sys/kernel/debug/dynamic_debug/control
@@ -2515,7 +2519,7 @@ $ devmem 0xfe3b0000 32
 <span class="hljs-comment"># 看 status 寄存器（cap 长度后 0x04）</span>
 $ devmem 0xfe3b0044 32
 </code></pre></div></code></pre>
-<p><code>devmem</code> 只读不写，写寄存器很容易把控制器搞死，别在量产设备上试。</p>
+<p><code>devmem</code> 能读也能写，这里只拿来读；写寄存器很容易把控制器搞死，别在量产设备上试。</p>
 <p><strong>常见故障对照表</strong>：</p>
 <div class="table-wrap"><table><thead>
 <tr>

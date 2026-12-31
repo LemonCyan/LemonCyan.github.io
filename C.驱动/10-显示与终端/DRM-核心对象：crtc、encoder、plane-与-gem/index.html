@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一四类对象的分工" tabindex="-1">一、四类对象的分工 <a class="header-anchor" href="#一四类对象的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>先把一张图刻进脑子：一条显示通路上，数据流是 <code>GEM/ framebuffer → plane → CRTC → encoder → (bridge) → connector → 显示器</code>。控制流的反方向则是用户空间通过 atomic ioctl 把属性推给这四个对象。</p>
+<p>先把一张图刻进脑子：一条显示通路上，数据流是 <code>GEM / framebuffer → plane → CRTC → encoder → (bridge) → connector → 显示器</code>。控制流的反方向则是用户空间通过 atomic ioctl 把属性推给这四个对象。</p>
 <p>用一句话概括各自职责：</p>
 <ul>
 <li><strong>plane</strong>：一块扫描源。它拿着一个 framebuffer，说明「显存的哪一块、以什么格式、多大范围」被取出来。对应显示处理器里的 layer。</li>
@@ -333,7 +333,7 @@
 </tr>
 </tbody>
 </table></div><p>把这些填进 <code>struct drm_display_mode</code>，CRTC 就有活干了。字段与上面的缩写一一对应：<code>hdisplay</code>、<code>hsync_start</code>（= hdisplay + HFPD）、<code>hsync_end</code>（= hsync_start + HSPW）、<code>htotal</code>（= hsync_end + HBPD），垂直方向同理。<code>clock</code> 是像素时钟，单位 kHz。</p>
-<p><code>struct drm_display_mode</code> 里存了两套时序。一套是逻辑时序（<code>hdisplay</code> / <code>vdisplay</code> 这套），就是用户空间看到的分辨率；另一套是 <code>crtc_*</code> 前缀的硬件时序，已经被 <code>drm_mode_set_crtcinfo()</code> 按隔行、双时钟、立体模式矫正过。<code>clock</code> 与 <code>crtc_clock</code> 的关系同理：8b/10b 编码的接口上两者差 10 倍是常态，别拿 <code>clock</code> 直接去配 PHY。</p>
+<p><code>struct drm_display_mode</code> 里存了两套时序。一套是逻辑时序（<code>hdisplay</code> / <code>vdisplay</code> 这套），就是用户空间看到的分辨率；另一套是 <code>crtc_*</code> 前缀的硬件时序，已经被 <code>drm_mode_set_crtcinfo()</code> 按隔行、双时钟、立体模式矫正过。<code>clock</code> 与 <code>crtc_clock</code> 也一样：隔行、双时钟、立体模式下两者会不同，别拿 <code>clock</code> 直接去配 PHY。数字接口的 bit 编码层还有另一个容易混的点：8b/10b 编码下 dot clock 和信号时钟差 10 倍。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_display_mode</span> {</span>
         <span class="hljs-type">int</span> clock;              <span class="hljs-comment">/* Pixel clock in kHz */</span>
         u16 hdisplay, hsync_start, hsync_end, htotal, hskew;
@@ -361,7 +361,7 @@
 <p>第三组是 legacy 状态镜像：<code>cursor_x</code>、<code>cursor_y</code>、<code>enabled</code>、<code>mode</code>、<code>hwmode</code>、<code>x</code>、<code>y</code>、<code>gamma_size</code>、<code>gamma_store</code>。这些字段 atomic 驱动一个都不该读——<code>enabled</code> 对应 <code>drm_crtc_state.enable</code>/<code>active</code>，<code>mode</code> 对应 <code>drm_crtc_state.mode</code>，<code>x</code>/<code>y</code> 对应 primary plane 的 <code>crtc_x</code>/<code>crtc_y</code>。内核用 <code>drm_atomic_helper_update_legacy_modeset_state()</code> 把这些镜像刷一遍，纯粹是让还在用 legacy ioctl 的老用户空间不至于瞎掉。</p>
 <p>第四组是锁与提交：<code>mutex</code>（<code>struct drm_modeset_lock</code>）、<code>commit_list</code>、<code>commit_lock</code>。<code>mutex</code> 对 atomic 驱动而言保护的是 <code>state</code>；<code>commit_list</code> 跟踪挂起的 <code>drm_crtc_commit</code>，用来在 fb 清理时正确 stall。</p>
 <p>第五组是调试与事件：<code>debugfs_entry</code>、<code>crc</code>、<code>fence_context</code>、<code>fence_lock</code>、<code>fence_seqno</code>、<code>timeline_name</code>、<code>self_refresh_data</code>。<code>fence_context</code> 由 <code>dma_fence_context_alloc(1)</code> 分配，CRTC 自己是一条 fence 时间线，<code>timeline_name</code> 格式化为 <code>CRTC:%d-%s</code>。</p>
-<p>三个跨组要点。<code>funcs</code> 是 <strong>core 调用驱动</strong> 的 vtable，<code>helper_private</code> 是 <strong>helper 库调用驱动</strong> 的 vtable，同一个驱动两个都要填，位置分别是 <code>drm_crtc_init_with_planes()</code> 和 <code>drm_crtc_helper_add()</code>。<code>scaling_filter_property</code> 是 6.x 才有的成员，5.x 不存在。<code>primary</code> 即使走 atomic 也要传，因为 CRTC init 拿它兜底填 <code>possible_crtcs</code>。</p>
+<p>三个跨组要点。<code>funcs</code> 是 <strong>core 调用驱动</strong> 的 vtable，<code>helper_private</code> 是 <strong>helper 库调用驱动</strong> 的 vtable，同一个驱动两个都要填，位置分别是 <code>drm_crtc_init_with_planes()</code> 和 <code>drm_crtc_helper_add()</code>。<code>scaling_filter_property</code> 从 5.11 起就有，不是 6.x 才加的。<code>primary</code> 即使走 atomic 也要传，因为 CRTC init 拿它兜底填 <code>possible_crtcs</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_crtc</span> {</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_device</span> *<span class="hljs-title">dev</span>;</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_node</span> *<span class="hljs-title">port</span>;</span>          <span class="hljs-comment">/* drm_of_find_possible_crtcs() 用 */</span>
@@ -382,7 +382,7 @@
         <span class="hljs-type">uint16_t</span> *gamma_store;
         <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_crtc_helper_funcs</span> *<span class="hljs-title">helper_private</span>;</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_object_properties</span> <span class="hljs-title">properties</span>;</span>
-        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_property</span> *<span class="hljs-title">scaling_filter_property</span>;</span>   <span class="hljs-comment">/* 6.x 新增，未验证具体引入版本 */</span>
+        <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_property</span> *<span class="hljs-title">scaling_filter_property</span>;</span>   <span class="hljs-comment">/* 5.11 起有 */</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_crtc_state</span> *<span class="hljs-title">state</span>;</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">commit_list</span>;</span>
         <span class="hljs-type">spinlock_t</span> commit_lock;
@@ -1093,7 +1093,7 @@ out:
 <p>RK3399 上很多 encoder 是「空壳」。VOP 输出的并行 RGB 直接进 HDMI TX 控制器或 eDP 控制器，那颗控制器在内核里以 <code>drm_bridge</code> 存在，encoder 只负责挂链。你会看到 <code>drm_encoder</code> 的 <code>helper_private</code> 里 <code>atomic_enable</code> 之类全是空函数，实际配置都在 bridge 的 <code>atomic_enable</code> 里。</p>
 <p><code>possible_crtcs</code> 的版本变化要标清楚：6.3 里它是 <code>uint32_t</code>，位号取 <code>drm_crtc_index()</code>，驱动必须在 <code>drm_dev_register()</code> 之前把所有能接的 CRTC 位设上，设错会 WARN。CRTC 不能热插拔，索引稳定且注册前已知。6.3 之后上游有没有改成动态分配，未验证。<code>possible_clones</code> 的规则稍绕：它是克隆（一个 CRTC 同时驱动多个 encoder）的允许集合，位号取 <code>drm_encoder_index()</code>，能一起克隆的 encoder 必须互相设位（含自己）；不实现克隆的留 0，core 会自动补上自己那一位。</p>
 <h2 id="十一struct-drm_encoder-与-drm_bridge" tabindex="-1">十一、struct drm_encoder 与 drm_bridge <a class="header-anchor" href="#十一struct-drm_encoder-与-drm_bridge"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>struct drm_encoder</code> 全字段，7 个：</p>
+<p><code>struct drm_encoder</code> 全字段，12 个：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_encoder</span> {</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_device</span> *<span class="hljs-title">dev</span>;</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">head</span>;</span>              <span class="hljs-comment">/* 挂 mode_config.encoder_list */</span>
@@ -1488,7 +1488,7 @@ err_reset_bridge:
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hdr_sink_metadata</span> <span class="hljs-title">hdr_sink_metadata</span>;</span>
 };
 </code></pre></div></code></pre>
-<p><code>edid_override</code> 的类型在 6.3 是 <code>const struct drm_edid *</code>。这是 6.x 的一次重构：早期版本这里是 <code>struct edid *</code>，6.x 引入 <code>drm_edid</code> 包装结构来区分「原始 128 字节块」和「解析后的信息」。跨版本移植时这一行要对头文件确认。</p>
+<p><code>edid_override</code> 的类型在 6.3 是 <code>const struct drm_edid *</code>。这是 6.2 的一次重构：早期版本这里是 <code>struct edid *</code>，6.2 引入 <code>drm_edid</code> 包装结构来区分「原始 128 字节块」和「解析后的信息」。跨版本移植时这一行要对头文件确认。</p>
 <p><code>drm_display_info</code> 是从 EDID 里解析出来的显示器能力，是 connector 的「缓存下来的显示器画像」。全字段按类别看：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1732,10 +1732,10 @@ root@rk3399:~# <span class="hljs-built_in">cat</span> /sys/class/drm/card0-HDMI-
 <li><code>filp</code>：只有 shmem 后备的对象才有。私有对象（连续 DMA 内存、保留显存）这里是 NULL。</li>
 <li><code>vma_node</code>：mmap 偏移的分配器节点。偏移用 <code>drm_gem_create_mmap_offset()</code> 分配，取回用 <code>drm_vma_node_offset_addr()</code>。</li>
 <li><code>resv</code> / <code>_resv</code>：<code>dma_resv</code> 是 fence 容器，管 GPU 渲染完成、DMA 搬完这类时序依赖。<code>resv</code> 平时指向自己的 <code>_resv</code>，导入的 dma-buf 指向对方的。</li>
-<li><code>lru_node</code> / <code>lru</code>：回收管理器用，6.x 引入。</li>
+<li><code>lru_node</code> / <code>lru</code>：回收管理器用，6.1 引入。</li>
 </ul>
 <p><code>struct drm_gem_object_funcs</code> 是对象级 vtable。这个指针是 <strong><code>funcs</code> 字段在 6.x 演进的产物</strong>——早期 GEM 驱动把 <code>gem_free_object</code>、<code>gem_vm_ops</code>、<code>gem_prime_export</code> 这些回调全塞在 <code>struct drm_driver</code> 里，全局一份；后来引入 <code>drm_gem_object_funcs</code>，做成「每对象一份」，允许同一个 DRM 设备里的不同 GEM 对象有不同行为（比如 AFBC 压缩 buffer 和普通 buffer 的 mmap 就不一样）。新驱动必须用 <code>funcs</code>，<code>struct drm_driver</code> 里那批老回调是给老驱动留的兼容路径。</p>
-<p>6.3 的 <code>drm_gem_object_funcs</code> 里需要注意两处签名变化：<code>vmap</code>/<code>vunmap</code> 用的是 <code>struct iosys_map *</code>（不是裸 <code>void *</code>），这是 6.1 之后为了统一 I/O 内存抽象改的；<code>evict</code> 和 <code>status</code> 也是较新加入的（6.x 才有，具体引入版本未验证）。老代码里 <code>void *vaddr</code> 的写法在 6.3 编不过。</p>
+<p>6.3 的 <code>drm_gem_object_funcs</code> 有一处签名变化：<code>vmap</code>/<code>vunmap</code> 用的是 <code>struct iosys_map *</code>（不是裸 <code>void *</code>），5.18 起为了统一 I/O 内存抽象改的。老代码里 <code>void *vaddr</code> 的写法在 6.3 编不过。6.3 的 <code>drm_gem_object_funcs</code> 里没有 <code>evict</code> 和 <code>status</code> 成员，<code>evict</code> 是 6.4 才加的。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_gem_object_funcs</span> {</span>
         <span class="hljs-type">void</span> (*<span class="hljs-built_in">free</span>)(<span class="hljs-keyword">struct</span> drm_gem_object *obj);       <span class="hljs-comment">/* 必需 */</span>
         <span class="hljs-type">int</span> (*open)(<span class="hljs-keyword">struct</span> drm_gem_object *obj, <span class="hljs-keyword">struct</span> drm_file *file);
@@ -1749,8 +1749,6 @@ root@rk3399:~# <span class="hljs-built_in">cat</span> /sys/class/drm/card0-HDMI-
         <span class="hljs-type">int</span> (*vmap)(<span class="hljs-keyword">struct</span> drm_gem_object *obj, <span class="hljs-keyword">struct</span> iosys_map *<span class="hljs-built_in">map</span>);
         <span class="hljs-type">void</span> (*vunmap)(<span class="hljs-keyword">struct</span> drm_gem_object *obj, <span class="hljs-keyword">struct</span> iosys_map *<span class="hljs-built_in">map</span>);
         <span class="hljs-type">int</span> (*mmap)(<span class="hljs-keyword">struct</span> drm_gem_object *obj, <span class="hljs-keyword">struct</span> vm_area_struct *vma);
-        <span class="hljs-type">int</span> (*evict)(<span class="hljs-keyword">struct</span> drm_gem_object *obj);
-        <span class="hljs-keyword">enum</span> <span class="hljs-title function_">drm_gem_object_status</span> <span class="hljs-params">(*status)</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> drm_gem_object *obj)</span>;
         <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">vm_operations_struct</span> *<span class="hljs-title">vm_ops</span>;</span>
 };
 </code></pre></div></code></pre>
@@ -1797,16 +1795,6 @@ root@rk3399:~# <span class="hljs-built_in">cat</span> /sys/class/drm/card0-HDMI-
 <td><code>vm_ops</code></td>
 <td>没有 <code>mmap</code> 时</td>
 <td>缺页式映射的操作表</td>
-</tr>
-<tr>
-<td><code>evict</code></td>
-<td>内存紧张时</td>
-<td>6.x 新增，未验证</td>
-</tr>
-<tr>
-<td><code>status</code></td>
-<td>打印/统计</td>
-<td>6.x 新增，未验证</td>
 </tr>
 </tbody>
 </table></div><p><code>mmap</code> 和 <code>vm_ops</code> 二选一的规则很关键：给了 <code>mmap</code> 回调，内核的 <code>drm_gem_mmap()</code> 就把控制权全交给你，你必须自己实现 <code>vma-&gt;vm_ops-&gt;fault</code>。不给 <code>mmap</code> 就退回 <code>vm_ops</code> 路径。</p>
@@ -1929,7 +1917,7 @@ err_unref:
 <li>一次性映射：在 <code>mmap</code> 回调里 <code>remap_pfn_range()</code> 把整块物理内存直接铺给用户。</li>
 <li>缺页映射：<code>mmap</code> 只登记 vma 和 <code>vm_ops</code>，等用户访问触发缺页异常时在 <code>fault</code> 里 <code>vm_insert_page()</code> 一页一页补。</li>
 </ul>
-<p><code>drm_gem_mmap()</code> 属于第二种——它<strong>不</strong>真的映射内存，只按 <code>mmap</code> 的 <code>offset</code> 参数找到对应 GEM 对象，把 <code>vma-&gt;vm_ops</code> 设成 <code>drm_driver.gem_vm_ops</code>，靠驱动的 fault handler 逐页映射。所以「<code>drm_gem_mmap</code> 返回 0」不等于「内存已经映射好了」。</p>
+<p><code>drm_gem_mmap()</code> 属于第二种——它<strong>不</strong>真的映射内存，只按 <code>mmap</code> 的 <code>offset</code> 参数找到对应 GEM 对象，把 <code>vma-&gt;vm_ops</code> 设成 <code>obj-&gt;funcs-&gt;vm_ops</code>，靠驱动的 fault handler 逐页映射。所以「<code>drm_gem_mmap</code> 返回 0」不等于「内存已经映射好了」。</p>
 <h2 id="十七dumb-buffer-与-cma-helper" tabindex="-1">十七、dumb buffer 与 CMA helper <a class="header-anchor" href="#十七dumb-buffer-与-cma-helper"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>dumb buffer 是 DRM 给「只想拿块内存画点东西」的客户端准备的最简路径：<code>DRM_IOCTL_MODE_CREATE_DUMB</code> 一条 ioctl 拿到 handle 和 pitch，<code>MAP_DUMB</code> 拿到 mmap 偏移。驱动侧只实现一个回调 <code>dumb_create</code>。</p>
 <p>RK3399 的实现分三层。</p>
@@ -2104,7 +2092,7 @@ err_handle_create:
 <td>对象大小</td>
 </tr>
 </tbody>
-</table></div><p><code>drm_gem_dma_vm_ops</code>（原 <code>drm_gem_cma_vm_ops</code>）就是 CMA helper 提供的缺页处理。这里有个命名变化的提示：<code>drm_gem_cma_*</code> 系列在 6.x 期间被重命名为 <code>drm_gem_dma_*</code>，6.3 里两者并存（旧名作为别名保留）。RK3399 驱动用的是新名 <code>drm_gem_dma_vm_ops</code>，但同目录其他文件里仍能看到 <code>drm_gem_cma_*</code>。具体在哪个版本正式删掉旧名，未验证。</p>
+</table></div><p><code>drm_gem_dma_vm_ops</code>（原 <code>drm_gem_cma_vm_ops</code>）就是 DMA helper 提供的缺页处理。命名在 6.1 换过：<code>drm_gem_cma_*</code> 系列改名为 <code>drm_gem_dma_*</code>，6.3 里只剩新名。RK3399 驱动用的是新名 <code>drm_gem_dma_vm_ops</code>。</p>
 <p>framebuffer 侧的入口由 <code>mode_config.funcs-&gt;fb_create</code> 承接：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">drm_mode_config_funcs</span> <span class="hljs-title">rockchip_drm_mode_config_funcs</span> =</span> {
         .fb_create = rockchip_fb_create,
@@ -2604,7 +2592,7 @@ drm_atomic_helper_commit_modeset_enables()    CRTC 使能路径
 <tr>
 <td>6.3 编译报 <code>vmap</code> 签名不匹配</td>
 <td>用了老的 <code>void *vaddr</code> 写法</td>
-<td>6.x 改成 <code>struct iosys_map *</code></td>
+<td>5.18 改成 <code>struct iosys_map *</code></td>
 </tr>
 </tbody>
 </table></div><h3 id="20.4-版本与命名" tabindex="-1">20.4 版本与命名 <a class="header-anchor" href="#20.4-版本与命名"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2623,8 +2611,8 @@ drm_atomic_helper_commit_modeset_enables()    CRTC 使能路径
 </tr>
 <tr>
 <td><code>drm_gem_cma_*</code> 命名</td>
-<td>已重命名为 <code>drm_gem_dma_*</code>，旧名保留为别名</td>
-<td>旧名彻底删除的版本未验证</td>
+<td>6.1 起改名为 <code>drm_gem_dma_*</code>，旧名不再保留</td>
+<td>6.3 里只有新名</td>
 </tr>
 <tr>
 <td><code>drm_bridge.base</code></td>
@@ -2639,7 +2627,7 @@ drm_atomic_helper_commit_modeset_enables()    CRTC 使能路径
 <tr>
 <td><code>drm_crtc.scaling_filter_property</code></td>
 <td>存在</td>
-<td>5.x 没有，回移要删</td>
+<td>5.11 起就有，不是 6.x 新增</td>
 </tr>
 <tr>
 <td><code>drm_encoder.possible_crtcs</code></td>

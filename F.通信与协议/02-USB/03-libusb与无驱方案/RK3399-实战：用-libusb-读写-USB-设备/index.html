@@ -311,7 +311,7 @@
 <tr>
 <td>bInterval</td>
 <td>1</td>
-<td>轮询间隔 1 个微帧</td>
+<td>轮询间隔，全速设备按帧（1ms）计</td>
 </tr>
 <tr>
 <td>报告长度</td>
@@ -371,7 +371,7 @@ root@SOM-RK3399v2:/opt/libusb# <span class="hljs-built_in">ls</span> /usr/lib/aa
 /usr/lib/aarch64-linux-gnu/libusb-1.0.so.0
 /usr/lib/aarch64-linux-gnu/libusb-1.0.so.0.2.0
 </code></pre></div></code></pre>
-<p><code>libusb-1.0.so</code> 这个软链接有没有都能编，<code>-lusb-1.0</code> 找的是 <code>.so.0</code>。装库与交叉编译在同目录《安装与交叉编译》里，本篇直接用板载 gcc 编。</p>
+<p>编译时 <code>-lusb-1.0</code> 靠 <code>libusb-1.0.so</code> 软链接（dev 包提供）；只有 <code>.so.0</code> 时链接器找不到，得装 <code>libusb-1.0-0-dev</code>，或者写 <code>-l:libusb-1.0.so.0</code>、用 <code>pkg-config --cflags --libs libusb-1.0</code>。装库与交叉编译在同目录《安装与交叉编译》里，本篇直接用板载 gcc 编。</p>
 <h3 id="模拟触摸屏gadget-脚本" tabindex="-1">模拟触摸屏：gadget 脚本 <a class="header-anchor" href="#模拟触摸屏gadget-脚本"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>板子的 USB3.0 Type-C 口被配成了从设备模式，所以它能反过来模拟成一个 USB 设备插到 PC 上。我们用 configfs 手工搭一个 HID gadget，同时模拟键盘、鼠标、触摸屏三个功能。在 <code>/opt/hid</code> 下新建 <code>hid_keyboard_mouse.sh</code>：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#!/bin/bash</span>
@@ -543,7 +543,7 @@ ret = libusb_get_device_descriptor(dev, &amp;desc);
        desc.idVendor, desc.idProduct, speed);
 </code></pre></div></code></pre>
 <p>我们的屏报出来是 <code>12M</code>，全速。全速设备的中断端点 <code>wMaxPacketSize</code> 最大 64，所以描述符里写 64 是顶格。换成高速设备能到 1024，那时缓冲区得跟着放大。</p>
-<p><code>libusb_get_bus_number</code> 和 <code>libusb_get_device_address</code> 拼起来就是 sysfs 里的 <code>1-1.2</code> 一类路径。<code>handle</code> 允许传空，函数内部自己 open，为的是能打印字符串描述符（厂商、产品、序列号）。每个字符串读之前先判索引非 0，索引为 0 表示设备没提供这个字符串，去读会返回错误，不是设备坏了。<code>libusb_get_string_descriptor_ascii</code> 会把 UTF-16 强转成 ASCII，中文厂商名会被丢弃或显示成问号，调试阶段够用。</p>
+<p><code>libusb_get_bus_number</code> 给的是总线号，<code>libusb_get_device_address</code> 给的是枚举地址（就是 <code>lsusb</code> 里的 Bus/Device 号）；<code>1-1.2</code> 这种 sysfs 拓扑路径不是这两个数拼的，要用 <code>libusb_get_port_numbers()</code> 逐级取端口号。<code>handle</code> 允许传空，函数内部自己 open，为的是能打印字符串描述符（厂商、产品、序列号）。每个字符串读之前先判索引非 0，索引为 0 表示设备没提供这个字符串，去读会返回错误，不是设备坏了。<code>libusb_get_string_descriptor_ascii</code> 会把 UTF-16 强转成 ASCII，中文厂商名会被丢弃或显示成问号，调试阶段够用。</p>
 <p>配置描述符才是重点，接口和端点信息全在里头：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; desc.bNumConfigurations; i++) {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">libusb_config_descriptor</span> *<span class="hljs-title">config</span>;</span>
@@ -1428,7 +1428,7 @@ report-&gt;x = (data[hid-&gt;index_x_low] | data[hid-&gt;index_x_high] &lt;&lt; 
 <td>不能</td>
 </tr>
 </tbody>
-</table></div><p>耗时的大头是两处：真屏 <code>bInterval</code> 决定的最快 1ms 轮询间隔，以及那串 <code>printf</code>。<code>bInterval = 1</code> 对全速设备意味着每 1 个微帧（1ms）轮询一次，理论上限 1000 包/秒，实际到不了，因为手指动作本身就稀疏。</p>
+</table></div><p>耗时的大头是两处：真屏 <code>bInterval</code> 决定的最快 1ms 轮询间隔，以及那串 <code>printf</code>。<code>bInterval = 1</code> 对全速设备意味着每 1 帧（1ms）轮询一次，理论上限 1000 包/秒，实际到不了，因为手指动作本身就稀疏。</p>
 <h3 id="关掉-printf-的收益" tabindex="-1">关掉 printf 的收益 <a class="header-anchor" href="#关掉-printf-的收益"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这是改动最小、收益最大的一条。循环里那段每包输出 52 个数字，在 HDMI 终端上看着很快，通过串口看就慢得明显。实测关掉之后，双击成功率从「经常失灵」变成「偶尔失灵」。要留日志就攒着批量输出，或者加个开关：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (verbose &gt; <span class="hljs-number">1</span>) {
@@ -1459,7 +1459,7 @@ report-&gt;x = (data[hid-&gt;index_x_low] | data[hid-&gt;index_x_high] &lt;&lt; 
 </code></pre></div></code></pre>
 <p>粗糙，但比自己实现热插拔可靠。<code>libusb_hotplug_register_callback</code> 那套更正规，属于异步模型的范畴，同目录《libusb 编程：从同步到异步》里讲。</p>
 <h3 id="多触点数据的完整性" tabindex="-1">多触点数据的完整性 <a class="header-anchor" href="#多触点数据的完整性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>我们的解析只取第一个触摸点，六指同时按时后面五个点的数据读上来了但没用上。真屏的报文布局是「字节 0 报告 ID → 字节 1 Tip Switch 与保留位 → 字节 2~3 第 1 点 X → 字节 4~5 第 1 点 Y → 后续点按描述符布局重复 → 最后一字节是当前触摸点个数」。模拟屏那边一次只接受 5 字节、单点报告，所以就算解析出六点也发不出去。真要做多点，两边描述符都得改。</p>
+<p>我们的解析只取第一个触摸点，六指同时按时后面五个点的数据读上来了但没用上。真屏的报文布局是「字节 0 报告 ID → 字节 1 TipSwitch 与保留位 → 字节 2 ContactID → 字节 3~4 第 1 点 X → 字节 5~6 第 1 点 Y → 字节 7~8 第 1 点 Width → 后续点按 8 字节组重复 → 字节 49~50 ScanTime → 字节 51 当前触摸点个数」。模拟屏那边一次只接受 5 字节、单点报告，所以就算解析出六点也发不出去。真要做多点，两边描述符都得改。</p>
 <h3 id="稳定性检查清单" tabindex="-1">稳定性检查清单 <a class="header-anchor" href="#稳定性检查清单"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>

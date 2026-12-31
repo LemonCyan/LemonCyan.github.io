@@ -232,7 +232,7 @@
 <p>ext4 和 F2FS 就是这条链上的两个极端：ext4 顺着块设备抽象走，把随机写原样交给 FTL；F2FS 假设自己知道上层在写什么，用追加写把随机写改造成顺序写，代价是自己养一个 cleaner。</p>
 <h2 id="二从-minix-到-ext4一条不断打补丁的路" tabindex="-1">二、从 Minix 到 ext4：一条不断打补丁的路 <a class="header-anchor" href="#二从-minix-到-ext4一条不断打补丁的路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>ext 家族不是设计出来的，是补出来的。理解这条补丁链比背特性表有用。</p>
-<p>Minix 文件系统出自 Andrew S. Tanenbaum，1987 年发布，比 Linux 早五年。Linus 写第一个内核时不想自己写文件系统，直接把它塞了进去。布局已经很接近后来的 ext：引导块、超级块、inode 位图、inode 区、数据区位图、数据区。inode 里 9 个块指针，7 个直接 + 2 个间接。位图语义也和 ext 一致：0 空闲，1 占用。硬伤是块号 16 位，文件最大 64MB 量级。</p>
+<p>Minix 文件系统出自 Andrew S. Tanenbaum，1987 年发布，比 Linux 早四年。Linus 写第一个内核时不想自己写文件系统，直接把它塞了进去。布局已经很接近后来的 ext：引导块、超级块、inode 位图、inode 区、数据区位图、数据区。inode 里 9 个块指针，7 个直接 + 2 个间接。位图语义也和 ext 一致：0 空闲，1 占用。硬伤是块号 16 位，1KiB 块下整个文件系统最大 64MB。</p>
 <p>EXT（extended）由 Rémy Card 在 1992 年随 Linux 一起发布，目的是解决文件大小限制，元数据结构从 Minix 换到 UFS/FFS 那一套。这一版存在严重问题，很快被 EXT2 取代，可查的发行信息很少。</p>
 <p>EXT2 是第一个真正活下来的版本，1993 年问世，一直用到 2000 年代。它和 EXT 的元数据结构基本相同，但设计时留了大量预留空间，后面加特性不用重排版。这个决定救了 ext 家族的命。EXT2 把分区切成块组（原译文写「柱面组」，那是机械盘时代继承下来的叫法，内核文档统一用 block group）。每组开头是超级块、组描述符表、块位图、inode 位图、inode 表，然后才是数据块。</p>
 <p>EXT2 真正的问题不是功能，是 fsck。掉电之后 e2fsck 要扫全盘找不一致，没有捷径。原文作者记了一个例子：几百 MB 的盘，崩溃后恢复花了 28 小时。这是他自己的经历，不是 benchmark。</p>
@@ -475,7 +475,7 @@ Group 2: (Blocks 65536-98303)
   Inode bitmap at 257 (bg #0 + 257)
   Inode table at 1288-1796 (bg #0 + 1288)
 </code></pre></div></code></pre>
-<p>四个信息点值得逐个看。<code>Filesystem features</code> 里没有 <code>metadata_csum</code>，说明这是较老的 e2fsprogs 建的，校验和没开，2017 年的机器上很常见。<code>Flex block group size: 16</code> 配 <code>Group 1</code> 的 <code>Block bitmap at 241 (bg #0 + 241)</code>：组 1 的位图不在组 1，而在组 0 的第 241 块，这就是 <code>flex_bg</code>，16 个组的位图和 inode 表被打包塞进组 0。<code>Reserved GDT blocks at 2-239</code> 是给 <code>resize2fs</code> 在线扩容留的余量，238 个块够扩若干轮。<code>Journal size: 32M</code> 是 8192 个 4KiB 块，ext4 的日志大小按文件系统大小取，大卷会往上加。</p>
+<p>四个信息点逐个看。<code>Filesystem features</code> 里没有 <code>metadata_csum</code>，说明这是较老的 e2fsprogs 建的，校验和没开，2017 年的机器上很常见。<code>Flex block group size: 16</code> 配 <code>Group 1</code> 的 <code>Block bitmap at 241 (bg #0 + 241)</code>：组 1 的位图不在组 1，而在组 0 的第 241 块，这就是 <code>flex_bg</code>，16 个组的位图和 inode 表被打包塞进组 0。<code>Reserved GDT blocks at 2-239</code> 是给 <code>resize2fs</code> 在线扩容留的余量，238 个块够扩若干轮。<code>Journal size: 32M</code> 是 8192 个 4KiB 块，ext4 的日志大小按文件系统大小取，大卷会往上加。</p>
 <p>原文这段输出里 <code>Inode count</code>、<code>Block count</code>、<code>Group descriptor size</code> 等字段冒号后是空的。那是抓取时丢了值，不是文件系统真没有这些值，附录里再记一次。</p>
 <h2 id="五inode-与多级间接寻址" tabindex="-1">五、inode 与多级间接寻址 <a class="header-anchor" href="#五inode-与多级间接寻址"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>inode 是文件的户口本，磁盘上定长，ext2 时代 128 字节，ext4 默认 256 字节。多出来的空间放扩展属性、纳秒时间戳高位、项目 ID。内核文档给的 <code>struct ext4_inode</code> 前半段：</p>
@@ -513,7 +513,7 @@ i_block[14]     ──► 三重间接 ──► 再套两层
   5. 再算一次偏移，读 b.txt 的 inode
   6. 顺着 i_block 里的指针或 extent 取数据块
 </code></pre></div></code></pre>
-<p>第 3 步的算式值得一提：组号 = inode 号 / 每组 inode 数，组内偏移 = inode 号 % 每组 inode 数。这就是 <code>s_inodes_per_group</code> 必须写死在超级块里的原因。目录项本身存「名字 + inode 号 + 类型」，不存 inode 内容。同一个 inode 号可以挂多个名字，这就是硬链接。inode 号只在单个文件系统内唯一，跨分区同一个号指两个不同的文件，这也是硬链接不能跨文件系统建的原因。</p>
+<p>第 3 步的算式：组号 = inode 号 / 每组 inode 数，组内偏移 = inode 号 % 每组 inode 数。这就是 <code>s_inodes_per_group</code> 必须写死在超级块里的原因。目录项本身存「名字 + inode 号 + 类型」，不存 inode 内容。同一个 inode 号可以挂多个名字，这就是硬链接。inode 号只在单个文件系统内唯一，跨分区同一个号指两个不同的文件，这也是硬链接不能跨文件系统建的原因。</p>
 <h2 id="六extent-树ext4-对间接寻址的改良" tabindex="-1">六、extent 树：ext4 对间接寻址的改良 <a class="header-anchor" href="#六extent-树ext4-对间接寻址的改良"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>extent 的思路很直白：与其一个块一个块地记，不如记「从逻辑块 N 开始，连续 L 块，映射到物理块 P」。三个结构，都是 12 字节：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">ext4_extent_header</span> {</span>   <span class="hljs-comment">/* 每个 extent 节点的开头 */</span>
@@ -596,7 +596,7 @@ mount -o nodelalloc  /dev/nvme0n1p1 /data   <span class="hljs-comment"># 写即�
 </code></pre></div></code></pre>
 <p>30 秒意味着掉电最多丢 30 秒的写入。日志盘、邮件队列这类场景别这么干。日志本身也占空间，原文那个 <code>/boot</code> 是 128MB 的文件系统，日志 32MB，占比不低。</p>
 <h3 id="64bit-与-bigalloc" tabindex="-1">64bit 与 bigalloc <a class="header-anchor" href="#64bit-与-bigalloc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>64bit</code> 把块号从 32 位扩到 64 位，配合 <code>metadata_csum</code> 把文件系统上限从 16TiB 推到 64ZiB 量级（4KiB 块）。它改的是 GDT 描述符大小，从 32 字节变 64 字节。<code>bigalloc</code> 换的是分配单位，从块变簇，默认簇是块的 16 倍，4KiB 块配 64KiB 簇。位图开销降到 1/16，代价是小文件浪费：一个 100 字节的文件占一整个 64KiB 簇。这个特性和 F2FS 的思路正好相反。F2FS 靠段管理空闲空间，不需要大簇省位图；ext4 用位图，就得靠簇来压元数据比例。</p>
+<p><code>64bit</code> 把块号从 32 位扩到 64 位字段宽度（实际有效 48 位，高 16 位存在高半字段里），配合 <code>metadata_csum</code> 把文件系统上限从 16TiB 推到 1EiB 量级（4KiB 块下 2^48 × 4KiB = 1EiB）。它改的是 GDT 描述符大小，从 32 字节变 64 字节。<code>bigalloc</code> 换的是分配单位，从块变簇，默认簇是块的 16 倍，4KiB 块配 64KiB 簇。位图开销降到 1/16，代价是小文件浪费：一个 100 字节的文件占一整个 64KiB 簇。这个特性和 F2FS 的思路正好相反。F2FS 靠段管理空闲空间，不需要大簇省位图；ext4 用位图，就得靠簇来压元数据比例。</p>
 <h3 id="flex_bg把元数据打包" tabindex="-1">flex_bg：把元数据打包 <a class="header-anchor" href="#flex_bg把元数据打包"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>flex_bg</code> 是 2.6.28 一带进来的（具体首次可用版本我没逐版本核对）。它把 2 的幂个块组打包成一个逻辑大组，组内所有位图和 inode 表集中放在第一个组里。第四章那段 dumpe2fs 就是它的现场：组 1、组 2 的位图都在组 0。mkfs 的 <code>-G</code> 控制打包几个组。好处是元数据连续，顺序读能一次读一大片。坏处是写入集中：位图全在一个地方，每次分配都要改那几块。机械盘靠缓存扛得住，闪存上这几块被反复擦写。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>mke2fs -G 16 /dev/nvme0n1p1                     <span class="hljs-comment"># 16 个组打一包，默认值</span>
@@ -725,7 +725,7 @@ F2FS（位置靠 NAT 转译）
 └─ 双重间接指针 ×1 ──► 间接节点 ──► 直接节点 ──► 数据块
 </code></pre></div></code></pre>
 <p>这组数字来自内核文档 <code>filesystems/f2fs.html</code>：inode 块里 923 个数据块索引、2 个直接节点指针、2 个间接节点指针、1 个双重间接指针，每个直接/间接节点块装 1018 项。算下来单文件上限 3.94TB。923 和 1018 这两个怪数字是这样来的：4KiB 减去头部固定字段，剩下空间除以 4 字节地址，正好这么多，不是设计选出来的整数。</p>
-<p>原译文写「最多有 3 级间接索引」，这是口误。按内核文档的结构，最深路径是双重间接（inode → 间接节点 → 直接节点 → 数据），说是 3 级索引可以，但要说清是「双重间接加一个额外层级」，别写成三层间接——那得是三重间接，F2FS 没有那一层。两个上限：单文件 3.94TB（inode 内指针容量限制）；单分区 16TB（块地址 4 字节，2^32 × 4KiB）。第二个是硬限制，卷再大也超不过，手机存储还在 1TB 以内，碰不到。</p>
+<p>原译文写「最多有 3 级间接索引」，这是口误。按内核文档的结构，最深路径是双重间接（inode → 间接节点 → 直接节点 → 数据），说是 3 级索引可以，但要说清是「双重间接加一个额外层级」，别写成三层间接：那得是三重间接，F2FS 没有那一层。两个上限：单文件 3.94TB（inode 内指针容量限制）；单分区 16TB（块地址 4 字节，2^32 × 4KiB）。第二个是硬限制，卷再大也超不过，手机存储还在 1TB 以内，碰不到。</p>
 <p>小文件有个专门优化：inline data，小于 3.4KB 的文件内容直接塞进 inode 块的剩余空间，不占数据块。Android 上小文件极多，这一条省的不只是空间，还有一次寻址和一次 I/O。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>mount -o inline_data /dev/mmcblk0p3 /data      <span class="hljs-comment"># 5.x 起默认开启</span>
 mount -o noinline_data /dev/mmcblk0p3 /data    <span class="hljs-comment"># 关掉</span>
@@ -777,7 +777,7 @@ mount -o noinline_data /dev/mmcblk0p3 /data    <span class="hljs-comment"># 关�
 <p>这套分法能调，<code>active_logs</code> 只支持 2、4、6 三个值，默认 6：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>mount -o active_logs=6 /dev/mmcblk0p3 /data
 </code></pre></div></code></pre>
-<p><code>6</code> 是热/温/冷 × 节点/数据全开；<code>4</code> 是数据分三级、节点只分热冷；<code>2</code> 只分热/冷两档。底层块设备支持 write streams（NVMe 的 stream 特性、ZNS）时，F2FS 会把热/温/冷数据分别映射到 stream 1/2/3，让主控直接知道冷热，不用猜。</p>
+<p><code>6</code> 是热/温/冷 × 节点/数据全开；<code>4</code> 是数据分热/温/冷三条，节点只留一条（都进 COLD_NODE）；<code>2</code> 是数据只分热/冷，节点同样都走 COLD_NODE（对应 <code>__get_segment_type_6/4/2()</code> 的分派）。底层块设备支持 write streams（NVMe 的 stream 特性、ZNS）时，F2FS 会把热/温/冷数据分别映射到 stream 1/2/3，让主控直接知道冷热，不用猜。</p>
 <p>温度判断靠两套启发式，一套是内核按文件类型和操作猜，一套是上层显式指定：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -897,7 +897,7 @@ mount -o noinline_data /dev/mmcblk0p3 /data    <span class="hljs-comment"># 关�
 <td>原文</td>
 </tr>
 </tbody>
-</table></div><p>作者履历也说明问题：Jaegeuk Kim 从三星到摩托罗拉，到华为，到谷歌。人走到哪，F2FS 在 Android 上的推动就到哪。没有历史包袱，可以放手针对 Android 优化——原子写提升 SQLite 在 DELETE 模式下的性能、discard 下发策略减少卡顿，都是从手机场景里长出来的。原子写这块值得单说。SQLite 默认的 rollback journal 模式要「写日志、改数据、删日志」，中间任何一步掉电都靠日志回滚。有了原子写，一次 <code>F2FS_IOC_START_ATOMIC_WRITE</code> 覆盖多块，要么全成要么全不成，不用再靠用户态日志文件兜底。这个特性对手机上的数据库和配置存储收益直接。</p>
+</table></div><p>作者履历也说明问题：Jaegeuk Kim 从三星到摩托罗拉，到华为，到谷歌。人走到哪，F2FS 在 Android 上的推动就到哪。没有历史包袱，可以放手针对 Android 优化：原子写提升 SQLite 在 DELETE 模式下的性能、discard 下发策略减少卡顿，都是从手机场景里长出来的。原子写这块单说。SQLite 默认的 rollback journal 模式要「写日志、改数据、删日志」，中间任何一步掉电都靠日志回滚。有了原子写，一次 <code>F2FS_IOC_START_ATOMIC_WRITE</code> 覆盖多块，要么全成要么全不成，不用再靠用户态日志文件兜底。这个特性对手机上的数据库和配置存储收益直接。</p>
 <p>适用场景按介质和负载分开说。值的地方：eMMC/UFS 的手机、平板、车机（小文件多、随机写多、容量紧、寿命敏感，F2FS 的设计目标就是这些）；写放大型负载（日志采集、消息队列本地盘、频繁覆盖写的缓存目录，追加写把随机写变成顺序写，主控 GC 压力小）；ZNS/SMR 这类只能顺序写的设备（F2FS 有 blkzoned 支持，ext4 在这个场景基本没得选）；小容量低端设备（Android Go 推荐 F2FS 的理由是延长器件寿命，对小容量 eMMC 站得住）。不值的地方：服务器系统盘和根分区（ext4 的工具链成熟度、恢复流程、发行版默认支持都是实打实的运维成本，<code>fsck.f2fs</code> 能力比 <code>e2fsck</code> 弱一档）；空间长期跑在 90% 以上的盘（写放大按前面的表走，F2FS 在这个区间比 ext4 更难受）；需要精细控制 inode 数量和目录索引行为的场景（ext4 的 <code>-i</code>、<code>-I</code>、<code>dir_index</code> 旋钮更细）；要求快照、在线缩容、成熟 resize 的场景（<code>resize2fs</code> 在线扩容用了二十年，F2FS 的在线 resize 是后来补的）。</p>
 <h2 id="十五ext4-与-f2fs-正面对比" tabindex="-1">十五、ext4 与 F2FS 正面对比 <a class="header-anchor" href="#十五ext4-与-f2fs-正面对比"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前十章讲机制，这一章给结论。同一件事，两边各自付出什么代价，逐项写清。</p>
@@ -1158,7 +1158,7 @@ tar --xattrs --acls --sparse -xpf /backup/data.tar -C /mnt/data
 </tr>
 <tr>
 <td>「ext4 碎片率高，要定期 defrag」</td>
-<td>原文实测 1.5%~3.3%。<code>e4defrag</code> 有限制，多数场景不值得做</td>
+<td>原文实测 1.5%~3.3%。<code>e4defrag</code> 有限制，多数场景不必做</td>
 </tr>
 <tr>
 <td>「F2FS 有 3 级间接索引」</td>

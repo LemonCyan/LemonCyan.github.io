@@ -325,13 +325,13 @@ b = tf.Variable(tf.constant(<span class="hljs-number">0.1</span>, shape=[<span c
 <span class="hljs-comment"># 输出 [batch, 24, 24, 64]</span>
 y = tf.nn.conv2d(x, W, strides=[<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>], padding=<span class="hljs-string">&#x27;SAME&#x27;</span>) + b
 </code></pre></div></code></pre>
-<p><code>filter</code> 的形状是 <code>[filter_height, filter_width, in_channels, out_channels]</code>，四个位置的含义固定：核高、核宽、进来几个通道、出去几个通道。写错顺序不会报形状错误，只会在训练时表现怪异——因为 <code>C_in</code> 和 <code>C_out</code> 恰好都是整数，<code>3</code> 和 <code>64</code> 换个位置照样能跑，只是语义全错。这是手写卷积层最容易踩的坑之一。</p>
+<p><code>filter</code> 的形状是 <code>[filter_height, filter_width, in_channels, out_channels]</code>，四个位置的含义固定：核高、核宽、进来几个通道、出去几个通道。写错顺序：<code>C_in</code> 和 <code>C_out</code> 相等时静默跑错，不等时形状报错。这是手写卷积层最容易踩的坑之一。</p>
 <p><code>padding='SAME'</code> 下输出尺寸由 <code>ceil(H / stride_h)</code> 给出，<code>padding='VALID'</code> 下是 <code>ceil((H - k + 1) / stride_h)</code>。批归一化那章会用到这个换算，先记住。</p>
 <h3 id="11-卷积不是什么都不做" tabindex="-1">1×1 卷积不是「什么都不做」 <a class="header-anchor" href="#11-卷积不是什么都不做"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>既然核是 <code>k×k×C_in</code>，那 <code>k=1</code> 时核就是 <code>1×1×C_in</code>。它不看邻域，只在通道方向做加权求和：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>out[c_out] = sum over c_in of ( x[c_in] * W[c_out, c_in] ) + b[c_out]
 </code></pre></div></code></pre>
-<p>这就是一个作用在每个像素上的全连接层，把 <code>C_in</code> 个通道压成 <code>C_out</code> 个。它便宜得离谱：参数量 <code>C_in × C_out</code>，比 <code>3×3</code> 版本少 9 倍。所以降维、升维、跨通道信息融合都喜欢先来一个 1×1。Inception 结构里那些「瓶脖子」就是干这个的。</p>
+<p>这就是一个作用在每个像素上的全连接层，把 <code>C_in</code> 个通道压成 <code>C_out</code> 个。它便宜得离谱：参数量 <code>C_in × C_out</code>，比 <code>3×3</code> 版本少 9 倍。所以降维、升维、跨通道信息融合都喜欢先来一个 1×1。Inception 结构里那些「瓶颈」就是干这个的。</p>
 <h2 id="二卷积核的数量与参数量" tabindex="-1">二、卷积核的数量与参数量 <a class="header-anchor" href="#二卷积核的数量与参数量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>理解了通道累加，参数量就是一道乘法题。一个卷积层的参数量：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>参数量 = k × k × C_in × C_out + C_out
@@ -378,7 +378,7 @@ y = tf.nn.conv2d(x, W, strides=[<span class="hljs-number">1</span>, <span class=
 <td>16010</td>
 </tr>
 </tbody>
-</table></div><p>三层加起来 12 万参数出头。第二层一个顶前两层二十多倍，原因很直白：<code>C_in</code> 和 <code>C_out</code> 都是 64，<code>64×64</code> 这一项直接把数字拉爆。通道数一上去，参数就是平方级增长。这就是为什么深网络的通道数不能随便翻倍。</p>
+</table></div><p>三层加起来 12 万参数出头。第二层一个顶第一层二十多倍，原因很直白：<code>C_in</code> 和 <code>C_out</code> 都是 64，<code>64×64</code> 这一项直接把数字拉爆。通道数一上去，参数就是平方级增长。这就是为什么深网络的通道数不能随便翻倍。</p>
 <h3 id="把-33-拆成-31-接-13" tabindex="-1">把 3×3 拆成 3×1 接 1×3 <a class="header-anchor" href="#把-33-拆成-31-接-13"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>浮点乘法比加法贵，减少乘法次数就能提速。一个思路是把大核拆成两个一维核串联。</p>
 <p>看原文那个例子。一张 5×2 的图，做一次 <code>3×3</code> 的 SAME 卷积：输出还是 5×2，共 10 个像素，每个像素要 9 次乘法，合计 90 次。</p>
@@ -493,7 +493,7 @@ y_conv = tf.nn.softmax(nt_hpool3_flat)
 </code></pre></div></code></pre>
 <p>第二层的参数量从 102464 掉到 <code>5×1×64×64 + 64</code> 加 <code>1×5×64×64 + 64</code>，也就是 20544 加 20544，一共 41088，只剩原来的四成。乘法次数同样按上面的表打折。</p>
 <h3 id="多分支同一层塞不同尺寸的核" tabindex="-1">多分支：同一层塞不同尺寸的核 <a class="header-anchor" href="#多分支同一层塞不同尺寸的核"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>另一种「多通道」思路不是拆核，而是<strong>同一层并行放不同尺寸的核，再把输出沿通道拼起来</strong>。这就是 Inception 模块的骨架。</p>
+<p>另一种「多通道」思路是<strong>同一层并行放不同尺寸的核，再把输出沿通道拼起来</strong>。这就是 Inception 模块的骨架。</p>
 <p><code>1×1</code> 看单像素跨通道关系，<code>3×3</code> 看局部纹理，<code>5×5</code> 和 <code>7×7</code> 看更大范围的结构，四路各出 64 个通道，<code>tf.concat</code> 拼成 256 个通道。感受野不同、关注点不同，后面的层能从这堆混合特征里挑自己要的。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 2. 卷积层 -&gt; 池化层：多尺寸核并行</span>
 W_conv2_1x1 = weight_variable([<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">64</span>, <span class="hljs-number">64</span>])
@@ -578,7 +578,7 @@ y_conv = tf.nn.softmax(nt_hpool3_flat)
 </tr>
 </tbody>
 </table></div><p>一个 7×7 分支吃掉二十万参数，输出通道才 64 个。拼接之后通道翻到 256，下一层 <code>5×5×256×10</code> 又是 64010。所以真做 Inception 的人都会在每个分支前塞一个 1×1 把通道压下去——这里省掉那一步，只是为了让形状对照看得清楚。</p>
-<p><code>tf.concat</code> 的 <code>axis</code> 参数要盯紧。<code>axis=3</code> 是沿通道拼，<code>axis=1</code> 会沿高度拼成 <code>[128, 48, 48, 64]</code> 这类怪东西，形状能对上却完全不是你要的语义。</p>
+<p><code>tf.concat</code> 的 <code>axis</code> 参数要盯紧。<code>axis=3</code> 是沿通道拼，<code>axis=1</code> 会沿高度拼成 <code>[128, 48, 12, 64]</code> 这类怪东西，形状能对上却完全不是你要的语义。</p>
 <h2 id="三反卷积是什么" tabindex="-1">三、反卷积是什么 <a class="header-anchor" href="#三反卷积是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>「反卷积」这个名字是历史包袱。它听起来像卷积的逆运算，实际上不是。<strong>它的正式名字叫转置卷积（transposed convolution），作用是把小特征图上采样回大尺寸，数学上做的是卷积矩阵的转置乘法，不是求逆。</strong></p>
 <p>卷积本身不可逆，这一点先讲透。前向卷积 <code>y = Cx</code> 里，<code>C</code> 是一个巨大的稀疏矩阵。下采样卷积（<code>stride &gt; 1</code>）时 <code>C</code> 的行数小于列数，映射是降维的，信息被丢掉；即便 <code>stride = 1</code>，<code>C</code> 也只是一堆 0 和核权重的排列，绝大多数奇异值为 0，不存在逆矩阵。所以「从 <code>y</code> 精确恢复 <code>x</code>」在数学上无解，说「反卷积能还原原图」是错的。</p>
@@ -588,9 +588,9 @@ y_conv = tf.nn.softmax(nt_hpool3_flat)
                      x&#x27; ≠ x，因为 C 不可逆
 </code></pre></div></code></pre>
 <h3 id="矩阵视角下它长什么样" tabindex="-1">矩阵视角下它长什么样 <a class="header-anchor" href="#矩阵视角下它长什么样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>把 <code>stride=2</code>、<code>k=3</code> 的一维情形摊开看最清楚。设输入 <code>x = [x0, x1, x2, x3]</code>，核 <code>[w0, w1, w2]</code>，VALID 卷积：</p>
+<p>把 <code>stride=2</code>、<code>k=3</code> 的一维情形摊开看最清楚。设输入 <code>x = [x0, x1, x2, x3, x4]</code>，核 <code>[w0, w1, w2]</code>，VALID 卷积：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>y0 = w0·x0 + w1·x1 + w2·x2
-y1 = w0·x2 + w1·x3 + w2·x4     （越界项舍去）
+y1 = w0·x2 + w1·x3 + w2·x4
 </code></pre></div></code></pre>
 <p>写成矩阵：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>C = [ w0 w1 w2  0   0 ]
@@ -606,7 +606,7 @@ y1 = w0·x2 + w1·x3 + w2·x4     （越界项舍去）
 <p><code>Cᵀ·y</code> 出来的 5 维向量，就是把 <code>y</code> 的每个值乘上核、按 stride 间隔「撒」回 5 个位置再叠起来。这就是转置卷积的全部机制：<strong>每个输入值乘整个核，铺到输出的对应窗口，重叠处相加。</strong> 前向卷积是「窗口内求和」，转置卷积是「单值摊开」，两者是同一组连接的两种方向。</p>
 <p><code>Cᵀ</code> 有个特点：<code>C</code> 的每一行对应一个输出位置，<code>Cᵀ</code> 的每一列对应同一个位置。所以 <code>Cᵀ</code> 的列数等于 <code>C</code> 的行数，这是「转置」的字面意思，也是形状能对上的原因。</p>
 <h3 id="尺寸怎么算" tabindex="-1">尺寸怎么算 <a class="header-anchor" href="#尺寸怎么算"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>转置卷积的输出尺寸由三样东西决定：输入尺寸 <code>i</code>、步长 <code>s</code>、核大小 <code>k</code>、填充 <code>p</code>。</p>
+<p>转置卷积的输出尺寸由四样东西决定：输入尺寸 <code>i</code>、步长 <code>s</code>、核大小 <code>k</code>、填充 <code>p</code>。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>o = (i - 1) × s + k - 2p
 </code></pre></div></code></pre>
 <p><code>s=2, k=3, p=0, i=4</code> 时 <code>o = 3×2 + 3 = 9</code>。前向卷积把 9 压到 4，转置卷积把 4 顶回 9，一来一回尺寸对上了，值回不去。</p>
@@ -874,7 +874,7 @@ img2 = un_max_pool(pooling2, mask, <span class="hljs-number">2</span>)
 <td>无棋盘格，速度快</td>
 </tr>
 </tbody>
-</table></div><p>转置卷积的「棋盘格」是 <code>stride</code> 不能被 <code>k</code> 整除时窗口重叠不均造成的，输出上会出现周期性亮暗格子。做超分和生成的人踩过很多次，后来流行先卷积再 <code>tf.depth_to_space</code> 重排（亚像素卷积），就是为了绕开这个毛病。</p>
+</table></div><p>转置卷积的「棋盘格」是 <code>k</code> 不能被 <code>stride</code> 整除时窗口重叠不均造成的，输出上会出现周期性亮暗格子。做超分和生成的人踩过很多次，后来流行先卷积再 <code>tf.depth_to_space</code> 重排（亚像素卷积），就是为了绕开这个毛病。</p>
 <h3 id="顺带说说-tf.gradients" tabindex="-1">顺带说说 tf.gradients <a class="header-anchor" href="#顺带说说-tf.gradients"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这套东西跟反向传播是同一套机制。反池化要给 <code>argmax</code> 的索引切梯度，转置卷积就是卷积的反向，<code>tf.gradients</code> 则是把「反向」这件事显式暴露出来的接口。</p>
 <p><code>tf.gradients(ys, xs)</code> 对 <code>ys</code> 关于 <code>xs</code> 求偏导。第一个参数是要被求导的式子，第二个参数指定对哪个变量求。对一个不存在的变量求偏导，返回 <code>None</code>。</p>
@@ -947,8 +947,8 @@ gradients = tf.gradients(e, xs=[a, b])
   原图[24,24,3] → conv1 → relu → pool1[12,12,64] → conv2 → relu → pool2[6,6,64] → conv3 → GAP → softmax
 
 反向（从 pool2 往回走）：
-  pool2 → unpool(mask2) → deconv(W_conv2) → 减 b_conv2 → 得到 pool1 尺寸[12,12,64]
-        → unpool(mask1) → deconv(W_conv1) → 减 b_conv1 → 得到原图尺寸[24,24,3]
+  pool2 → unpool(mask2) → 减 b_conv2 → deconv(W_conv2) → 得到 pool1 尺寸[12,12,64]
+        → unpool(mask1) → 减 b_conv1 → deconv(W_conv1) → 得到原图尺寸[24,24,3]
 </code></pre></div></code></pre>
 <p>反过来走的每一步，都对着正向的一个算子：池化对反池化，卷积对转置卷积，ReLU 直接跳过。顺序严格倒着来，权重用的还是正向那一套，不重新训练。<strong>整个过程没有学习，只是拿训好的权重做一次反向搬运。</strong></p>
 <h3 id="五个必须处理的细节" tabindex="-1">五个必须处理的细节 <a class="header-anchor" href="#五个必须处理的细节"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1622,7 +1622,7 @@ test_accuracy = sess.run(accuracy, feed_dict={
 <p>还有三个次一级的坑。</p>
 <p><strong>滑动平均慢一拍。</strong> <code>updates_collections</code> 用默认的 <code>UPDATE_OPS</code>，更新挂在 <code>train_op</code> 之后执行，这一批用的是上一批的统计量。单机小网络影响不大，深层网络会明显感到收敛变慢。改成 <code>None</code> 换即时更新。</p>
 <p><strong>滑动平均没存进 checkpoint。</strong> <code>moving_mean</code>、<code>moving_variance</code> 是 <code>GraphKeys.MOVING_AVERAGE_VARIABLES</code> 集合里的变量，<code>tf.train.Saver()</code> 默认会存全部 <code>GLOBAL_VARIABLES</code>，含它们。但要是在恢复时用了自定义的变量列表，或者只恢复了卷积核，滑动统计就丢了，推理用回初值 0/1，输出直接错。恢复后抽一批数据对一下 BN 的 <code>moving_mean</code>，比猜快。</p>
-<p><strong>batch size 太小。</strong> 一个 batch 只有 4 张图，<code>mu_B</code>、<code>var_B</code> 的估计噪声极大，BN 反而成了噪声源（这也是后面 Batch Renorm、Group Norm 出现的原因）。训练 batch 别小于 16，能到 32 以上更好。推理没有这个限制，batch 1 也能跑——前提是 <code>is_training=False</code>，用的是滑动平均。</p>
+<p><strong>batch size 太小。</strong> 一个 batch 只有 4 张图，<code>mu_B</code>、<code>var_B</code> 的估计噪声很大，BN 反而成了噪声源（这也是后面 Batch Renorm、Group Norm 出现的原因）。训练 batch 别小于 16，能到 32 以上更好。推理没有这个限制，batch 1 也能跑——前提是 <code>is_training=False</code>，用的是滑动平均。</p>
 <p>一个调试习惯：训练中途想看真实推理效果，别在训练循环里直接用 <code>is_training=False</code> 评估当前这批训练数据。那批数据的均值方差是刚被优化器「适配」过的，评估结果偏乐观。拿独立的验证集跑，才看得见真实水位。</p>
 <h2 id="九bn-到底靠什么起作用" tabindex="-1">九、BN 到底靠什么起作用 <a class="header-anchor" href="#九bn-到底靠什么起作用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>BN 的原论文给的理由是<strong>减少内部协变量偏移（internal covariate shift）</strong>：前面层的参数一动，后面层输入的分布就变，后面层一直在追移动的靶子。BN 把每层输入拉回固定分布，靶子不动了，训练就快。</p>
@@ -1672,7 +1672,7 @@ test_accuracy = sess.run(accuracy, feed_dict={
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>E(v, h) = - bᵀv - cᵀh - vᵀWh
        = - Σ_i b_i v_i - Σ_j c_j h_j - Σ_ij v_i W_ij h_j
 </code></pre></div></code></pre>
-<p>三项分别对应：可见单元自己的偏好、隐藏单元自己的偏好、以及它们之间的耦合。权重为负表示「这两个单元倾向于一起开」。</p>
+<p>三项分别对应：可见单元自己的偏好、隐藏单元自己的偏好、以及它们之间的耦合。权重为正表示「这两个单元倾向于一起开」。</p>
 <p>有了能量就有分布：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>p(v, h) = exp(-E(v, h)) / Z
 Z = Σ_{v,h} exp(-E(v, h))
@@ -1720,7 +1720,7 @@ p(v = 1 | h) = sigmoid( h · Wᵀ + b )
 <tr>
 <td>归一化</td>
 <td>全局配分函数 <code>Z</code>，算不出</td>
-<td>逐位置局部归一化，算得出</td>
+<td>线性链用前向-后向可算，一般图难</td>
 </tr>
 </tbody>
 </table></div><p>所以「RBM 是 CRF 的变体」这个说法不准确。它们共享同一套图模型语言（无向图、能量、条件独立），结构上的血缘关系在这里，不是派生关系。学 RBM 之前先把 CRF 弄明白，确实会轻松不少——<code>Z</code> 怎么约掉、条件独立怎么用，是同一套手法。</p>

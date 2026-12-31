@@ -310,7 +310,7 @@
 <td>随 down/up 事件变化</td>
 </tr>
 </tbody>
-</table></div><p>读接口是 <code>include/linux/cpumask.h</code> 里的 <code>num_online_cpus()</code>、<code>cpu_online(cpu)</code>、<code>for_each_online_cpu(cpu)</code> 一组宏，写接口 <code>set_cpu_possible/present/online/active()</code> 只给 arch boot code。<code>disable_nonboot_cpus</code>/<code>enable_nonboot_cpus</code> 是 suspend 专用：休眠时把非 boot 核全关掉，醒来再拉回来——本质就是 hotplug 的批量化。</p>
+</table></div><p>读接口是 <code>include/linux/cpumask.h</code> 里的 <code>num_online_cpus()</code>、<code>cpu_online(cpu)</code>、<code>for_each_online_cpu(cpu)</code> 一组宏，写接口 <code>set_cpu_possible/present/online/active()</code> 只在内核内部用（arch 启动代码、hotplug 和调度器 notifier）。<code>disable_nonboot_cpus</code>/<code>enable_nonboot_cpus</code> 是 suspend 专用：休眠时把非 boot 核全关掉，醒来再拉回来——本质就是 hotplug 的批量化。</p>
 <h2 id="二cpu-topologycluster--core--thread-三级" tabindex="-1">二、cpu topology：cluster / core / thread 三级 <a class="header-anchor" href="#二cpu-topologycluster--core--thread-三级"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先看一台真实机器的拓扑：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>CPU(s):                24          Thread(s) per core:    2
@@ -319,7 +319,7 @@ NUMA node(s):          2
 NUMA node0 CPU(s):     0,2,4,6,8,10,12,14,16,18,20,22
 NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
 </code></pre></div></code></pre>
-<p>24 个逻辑 CPU = 2 socket × 6 core × 2 thread，还能切成 2 个 NUMA node。三层结构一目了然。</p>
+<p>24 个逻辑 CPU = 2 socket × 6 core × 2 thread，还能切成 2 个 NUMA node。三层结构对上了。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>术语</th>
@@ -428,9 +428,9 @@ NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
 <td>cluster 编号</td>
 </tr>
 <tr>
-<td>[31:24]</td>
+<td>[39:32]</td>
 <td>Aff3</td>
-<td>更高的扩展层级（ARMv8.2 之后多核 cluster 会用到）</td>
+<td>更高的扩展层级；AArch64 的 Aff3 在这里，不是 32 位 MPIDR 的 [31:24]</td>
 </tr>
 <tr>
 <td>[30]</td>
@@ -438,7 +438,7 @@ NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
 <td>单核系统时置 1（UP）</td>
 </tr>
 <tr>
-<td>[24] 起</td>
+<td>[24]</td>
 <td>MT</td>
 <td>多线程位，指示 Aff0 是否代表硬件线程</td>
 </tr>
@@ -463,7 +463,7 @@ NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
 }
 </code></pre></div></code></pre>
 <p>物理 ID 到逻辑 ID 的翻译走 <code>smp_build_mpidr_hash()</code> 建的哈希表。逻辑 ID 是内核从 0 开始编的连续编号，物理 ID 是 ARM 平台给的 Aff 组合，两者不保证一致——DTS 里 <code>reg</code> 写 <code>&lt;0x0 0x2&gt;</code> 的核，逻辑 ID 完全可以不是 1。同一套约定在 spin-table 里也出现过：<code>write_pen_release(cpu_logical_map(cpu))</code> 用物理 ID 做匹配，因为此时 MMU 还没开。</p>
-<p>4.x 之后，<code>MPIDR_HWID_BITMASK</code> 的定义被收进 <code>asm/cputype.h</code>，Aff3 的处理也有调整，具体位域以你的树为准，未验证。</p>
+<p>3.18 里 <code>MPIDR_HWID_BITMASK</code> 已经在 <code>asm/cputype.h</code>（<code>0xff00ffffff</code>），更新的内核里这个宏还在同一文件；Aff3 在 Linux 侧怎么用、各版本有没有调整，未逐个验证。</p>
 <h2 id="四设备树里的-cpu-node-与-topology-属性" tabindex="-1">四、设备树里的 cpu node 与 topology 属性 <a class="header-anchor" href="#四设备树里的-cpu-node-与-topology-属性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>CPU 的 DTS 描述分两块：<code>cpus</code> 节点下的 <code>cpu@N</code> 子节点描述「有哪些核」，<code>cpu-map</code> 子节点描述「怎么分组」。</p>
 <p>核的描述（3.18 时代典型写法）：</p>
@@ -480,7 +480,7 @@ NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
         <span class="hljs-title class_">cpu@1</span> <span class="hljs-punctuation">{</span> ... <span class="hljs-attr">reg</span> <span class="hljs-operator">=</span> <span class="hljs-params">&lt;<span class="hljs-number">0x0</span> <span class="hljs-number">0x1</span>&gt;</span><span class="hljs-punctuation">;</span> <span class="hljs-attr">enable-method</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;psci&quot;</span><span class="hljs-punctuation">;</span> <span class="hljs-punctuation">};</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>三个属性最要紧：<code>reg</code> 是物理 ID（MPIDR 的 Aff 组合），<code>#address-cells = &lt;2&gt;</code> 所以要写两个 cell，内核读它填 <code>cpu_logical_map</code>；<code>enable-method</code> 是 <code>&quot;spin-table&quot;</code> 还是 <code>&quot;psci&quot;</code>，决定用哪套 <code>cpu_operations</code>；<code>cpu-idle-states</code> 是 phandle 数组，指向 idle state 节点，经由 <code>cpu_operations.cpu_init_idle</code> 被 cpuidle driver 读走——这是 hotplug 与 cpuidle 在 DTS 层面的接缝。</p>
+<p>四个属性最要紧：<code>reg</code> 是物理 ID（MPIDR 的 Aff 组合），<code>#address-cells = &lt;2&gt;</code> 所以要写两个 cell，内核读它填 <code>cpu_logical_map</code>；<code>enable-method</code> 是 <code>&quot;spin-table&quot;</code> 还是 <code>&quot;psci&quot;</code>，决定用哪套 <code>cpu_operations</code>；<code>cpu-idle-states</code> 是 phandle 数组，指向 idle state 节点，经由 <code>cpu_operations.cpu_init_idle</code> 被 cpuidle driver 读走——这是 hotplug 与 cpuidle 在 DTS 层面的接缝。</p>
 <p>idle state 节点的样子（3.18 时代）：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-title class_">idle-states</span> <span class="hljs-punctuation">{</span>
         <span class="hljs-attr">entry-method</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;arm,psci&quot;</span><span class="hljs-punctuation">;</span>
@@ -566,7 +566,7 @@ NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
 <p>解析规则（<code>Documentation/devicetree/bindings/arm/topology.txt</code>）：从 <code>clusterN</code> 往下数层，<code>threadN</code> 的 <code>cpu</code> phandle 指到具体 cpu 节点，层数决定 ID，phandle 决定是哪个 CPU。DTS 里有 <code>cpu-map</code> 就信 DTS，一个字节都不去读寄存器。</p>
-<p>第二步 <code>store_cpu_topology(cpuid)</code> 对每个 CPU 调一次，DTS 没给信息时退化成从 MPIDR 抠：<code>Aff0 -&gt; thread_id</code>、<code>Aff1 -&gt; core_id</code>、<code>Aff2 -&gt; cluster_id</code>，然后把自己加进对应的 sibling 掩码——所谓 sibling，就是「和我 cluster_id 相同」的那一组。</p>
+<p>第二步 <code>store_cpu_topology(cpuid)</code> 对每个 CPU 调一次，DTS 没给信息时退化成从 MPIDR 抠：MT 位置位时 <code>Aff0 -&gt; thread_id</code>、<code>Aff1 -&gt; core_id</code>、<code>Aff2 -&gt; cluster_id</code>；MT 位不置位时 <code>thread_id = -1</code>、<code>Aff0 -&gt; core_id</code>、<code>Aff1 -&gt; cluster_id</code>。之后 <code>update_siblings_masks()</code> 按 <code>cluster_id</code> 聚合 <code>core_sibling</code>，再按 <code>core_id</code> 聚合 <code>thread_sibling</code>。</p>
 <p>4.x 之后，<code>struct cpu_topology</code> 增加了 <code>package_id</code> 字段，<code>cluster_id</code> 的语义被拆成「cluster」与「package」两级；6.x 又把 DT 解析拆成显式的 <code>parse_dt_topology()</code>，<code>store_cpu_topology()</code> 在纯 DT 平台的调用时机也变了。差异以具体版本为准，未逐个验证。</p>
 <p>最上层的 <code>drivers/base/topology.c</code> 只是把上面几个宏包成 sysfs 属性：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>/sys/devices/system/cpu/cpu0/topology/
@@ -1025,9 +1025,9 @@ cpu@<span class="hljs-number">000</span> { enable-method = <span class="hljs-str
 <td>上面那批，把状态恢复回来</td>
 </tr>
 </tbody>
-</table></div><p><code>tasks_frozen</code> 参数会产生一个变体：热插拔期间事件带 <code>CPU_TASKS_FROZEN</code> 位，用于 suspend 路径，接收方据此区分「正常 hotplug」和「休眠导致的批量下线」。状态前置条件：up 要求 online=0 且 present=1，成功则 online/active 置 1；down 要求 online=1，成功则两者清零。互斥保护是一把读信号量 <code>cpu_hotplug_begin()</code> / <code>cpu_hotplug_done()</code>，包住 <code>_cpu_up</code> 与 <code>_cpu_down</code> 的全程——同一时刻只允许一次上/下线，不是因为性能，而是因为 notifier 链的接收方大都没写过并发安全。</p>
+</table></div><p><code>tasks_frozen</code> 参数会产生一个变体：热插拔期间事件带 <code>CPU_TASKS_FROZEN</code> 位，用于 suspend 路径，接收方据此区分「正常 hotplug」和「休眠导致的批量下线」。状态前置条件：up 要求 online=0 且 present=1，成功则 online/active 置 1；down 要求 online=1，成功则两者清零。互斥保护是 <code>cpu_hotplug.lock</code> 这把 mutex，由 <code>cpu_hotplug_begin()</code> / <code>cpu_hotplug_done()</code> 包住 <code>_cpu_up</code> 与 <code>_cpu_down</code> 的全程：同一时刻只允许一次上/下线。notifier 链的接收方大多没写过并发安全，这是要串行化的原因。</p>
 <h2 id="十二cpu_down-的完整流程" tabindex="-1">十二、cpu_down 的完整流程 <a class="header-anchor" href="#十二cpu_down-的完整流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>先说结论：素材里的 cpu_down 分析不完整。原文明确写了「cpu_down 是 cpu_up 的反过程……但实际上它的处理过程却异常繁琐、复杂……鉴于篇幅，本文就不再继续分析了」。下面这条链按 3.18 的 <code>kernel/cpu.c</code> 主线整理，标 ⚠ 的步骤原文没有逐行给出。</p>
+<p>先说结论：素材里的 cpu_down 分析不完整。原文明确写了「cpu_down 是 cpu_up 的反过程……但实际上它的处理过程却异常繁琐、复杂……鉴于篇幅，本文就不再继续分析了」。下面这条链按 3.18 的 <code>kernel/cpu.c</code> 主线整理，其中一些步骤原文没有逐行给出。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>echo 0 &gt; cpuX/online
   online_store()                drivers/base/core.c
     device_offline()            drivers/base/core.c
@@ -1218,7 +1218,7 @@ out:
 </tbody>
 </table></div><p>工作队列的配合更隐蔽。WQ 有 per-CPU 的 worker pool，核下线前必须把 pending work 搬到别的核，否则任务就挂在死核上永远不跑。这就是 <code>smpboot_create_threads()</code> / <code>smpboot_unpark_threads()</code> 成对出现的动因之一——<code>smpboot</code> 管的就是「per-CPU 内核线程在核上/下线时怎么 park/unpark」。</p>
 <p>其他几位：<strong>RCU</strong> 需补 offline 核的 quiescent state 并重算；<strong>timer</strong> 侧 local timer 停了，<code>tick_nohz</code> 和 broadcast 必须知道，<code>CPU_DEAD</code> 时迁移 timer 队列；<strong>中断</strong>在 <code>__cpu_disable</code> 阶段做 IRQ migration；<strong>cpufreq / cpuidle</strong> 在 <code>CPU_DOWN_PREPARE</code> 时退出、<code>CPU_ONLINE</code> 时重新注册——后者正是 hotplug 与 cpuidle 的交汇点。</p>
-<p>原文的结论值得抄一遍：cpu control 自身的逻辑并不复杂，复杂之处在于<strong>相关的系统服务（任务、中断、timer）的迁移</strong>。要吃透这段，得先有进程调度和中断管理的底子。</p>
+<p>原文的结论：cpu control 自身的逻辑并不复杂，复杂之处在于<strong>相关的系统服务（任务、中断、timer）的迁移</strong>。要吃透这段，得先有进程调度和中断管理的底子。</p>
 <h2 id="十五cpuidle-要解决什么闲置的核怎么省电" tabindex="-1">十五、cpuidle 要解决什么：闲置的核怎么省电 <a class="header-anchor" href="#十五cpuidle-要解决什么闲置的核怎么省电"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>CPU 的职责是取指、译码、执行。没有程序可跑的时候呢？停掉。但「什么时候停、怎么停」不简单，因为运行环境太复杂。</p>
 <p>Linux 里 CPU 被两类东西占着：进程上下文和中断上下文。进程处理完事务就会让出 CPU，中断处理完也会退出。这种无所事事的状态叫 idle，cpuidle framework 就是管这个状态的。</p>
@@ -1318,7 +1318,7 @@ cpuidle core (cpuidle.c / driver.c / governor.c / sysfs.c)
 <td>立刻响应</td>
 </tr>
 </tbody>
-</table></div><p><code>CPUIDLE_DRIVER_STATE_START</code> 这个常量标出了「真正会睡」和「不睡」的分界：index 0 常留给 POLL，真正进硬件 idle 从 index 1 起。</p>
+</table></div><p><code>CPUIDLE_DRIVER_STATE_START</code> 标出了分界：开了 <code>CONFIG_ARCH_HAS_CPU_RELAX</code> 时它是 1，index 0 留给 POLL，硬件 idle 从 index 1 起；没开时是 0。</p>
 <p>C-state 的深浅由三个参数定义，也是 governor 决策的全部输入：<code>exit_latency</code> 是从该 state 返回运行态的延迟（us），决定切回来要多久；<code>power_usage</code> 是停在该 state 下的功耗（mW），决定能省多少；<code>target_residency</code> 是期望停留时间（us），进出 state 本身有额外能耗，待太短就不划算，必须「停留时间 &gt; target_residency」才值得进。三者单调：越深，功耗越低、延迟与 residency 越高。governor 就在这条曲线上找点。</p>
 <p><code>flags</code> 里三个位决定了软件要不要额外处理：</p>
 <div class="table-wrap"><table><thead>
@@ -1456,7 +1456,7 @@ cpuidle core (cpuidle.c / driver.c / governor.c / sysfs.c)
 };
 </code></pre></div></code></pre>
 <p><code>states[]</code> 那句注释别忽略——<strong>必须按功耗降序排列</strong>。后面对 state 的查找、广播 timer 的标志探测，都建立在有序这个前提上。<code>bctimer</code> 是框架算出来的，不是 driver 填的。<code>cpumask</code> 说明这个 driver 管哪些核。写 cpuidle driver 的实际工作量，就是定义 states 数组和每档的 <code>enter</code>。</p>
-<p><code>cpuidle_governor</code> 里 <code>governor_list</code> 挂到全局链表 <code>cpuidle_governors</code>（允许同时注册多个），<code>rating</code> 决定优先级，<code>enable</code>/<code>disable</code> 做使能与反操作，<code>select</code> 是核心决策、返回要进的 state index，<code>reflect</code> 告知「刚从哪个 state 回来」。<code>select</code> 的签名在 3.18 是 <code>int (*select)(drv, dev)</code>，只返回 index、选不上就返回 0；4.x 后期（约 4.14 起）menu governor 改成了 <code>int (*select)(drv, dev, bool *stop_tick)</code>，把「要不要停 tick」也交给 governor 决定。手上有 4.14+ 代码的，别看 3.18 的签名照抄。</p>
+<p><code>cpuidle_governor</code> 里 <code>governor_list</code> 挂到全局链表 <code>cpuidle_governors</code>（允许同时注册多个），<code>rating</code> 决定优先级，<code>enable</code>/<code>disable</code> 做使能与反操作，<code>select</code> 是核心决策、返回要进的 state index，<code>reflect</code> 告知「刚从哪个 state 回来」。<code>select</code> 的签名在 3.18 是 <code>int (*select)(drv, dev)</code>，只返回 index、选不上就返回 0；4.17 起 menu governor 改成了 <code>int (*select)(drv, dev, bool *stop_tick)</code>，把「要不要停 tick」也交给 governor 决定。手上有 4.17+ 代码的，别看 3.18 的签名照抄。</p>
 <p>三个实体的引用关系：同一份 <code>states[]</code> 被多个 <code>cpuidle_device</code> 共享，每个 device 用自己的 <code>states_usage[]</code> 记各自的状态，所以一个 driver 能带多个核。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cpuidle_driver --- cpumask --&gt; 一组 cpu
       |                          |
@@ -1534,7 +1534,7 @@ governor.select(drv, dev) -&gt; index -&gt; drv-&gt;states[index].enter(dev, drv
 <td><code>per_cpu(cpuidle_drivers, cpu)</code></td>
 </tr>
 </tbody>
-</table></div><p><code>__cpuidle_driver_init()</code> 探 broadcast 标志的手法值得一读——倒序扫，因为越深的 state 越容易停 timer，倒着找命中更快。前提正是 states 按功耗降序排列：<code>for (i = drv-&gt;state_count - 1; i &gt;= 0; i--)</code> 遇到第一个带 <code>CPUIDLE_FLAG_TIMER_STOP</code> 的 state 就 <code>drv-&gt;bctimer = 1</code> 并 break。</p>
+</table></div><p><code>__cpuidle_driver_init()</code> 探 broadcast 标志时是倒序扫的，因为越深的 state 越容易停 timer，倒着找命中更快。前提正是 states 按功耗降序排列：<code>for (i = drv-&gt;state_count - 1; i &gt;= 0; i--)</code> 遇到第一个带 <code>CPUIDLE_FLAG_TIMER_STOP</code> 的 state 就 <code>drv-&gt;bctimer = 1</code> 并 break。</p>
 <p><code>POLL</code> 是框架自动补的 state，由 <code>CONFIG_ARCH_HAS_CPU_RELAX</code> 控制。注意它进门第一件事是 <code>local_irq_enable()</code>——POLL 是唯一开着中断「idle」的 state，压根没睡，只是把核让出来等中断。<code>poll_idle_init()</code> 把它填进 state[0]：<code>name=&quot;POLL&quot;</code>、<code>desc=&quot;CPUIDLE CORE POLL IDLE&quot;</code>、<code>exit_latency=0</code>、<code>target_residency=0</code>、<code>power_usage=-1</code>（占位，POLL 没有功耗概念）、<code>flags=CPUIDLE_FLAG_TIME_VALID</code>、<code>enter=poll_idle</code>、<code>disabled=false</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">poll_idle</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> cpuidle_device *dev,
                 <span class="hljs-keyword">struct</span> cpuidle_driver *drv, <span class="hljs-type">int</span> index)</span>
@@ -1870,7 +1870,7 @@ s-&gt;exit_latency &gt; latency_req     -&gt; 跳过（醒得太慢，系统等�
 <td>tickless 的现代系统</td>
 </tr>
 </tbody>
-</table></div><p>ladder 在 tickless 系统里不好用：tick 不定时了，「两次 wakeup 之间的时间」这个量本身就抖，阶梯上下窜导致功耗反而不稳。所以主流系统都用 menu。原文也没分析 ladder，我们保持同样的克制，把账摆在表里就够了。真机上的现象是：<code>current_governor_ro</code> 回 <code>menu</code>，同时 <code>available_governors</code> 里能看到 <code>ladder</code> 和 <code>menu</code>，说明两个模块都编进去了，只是 menu 的 rating 高。</p>
+</table></div><p>ladder 在 tickless 系统里不好用：tick 不定时了，「两次 wakeup 之间的时间」这个量本身就抖，阶梯上下窜导致功耗反而不稳。所以主流系统都用 menu。原文也没分析 ladder，这里也不展开，参数对比放表里。真机上的现象是：<code>current_governor_ro</code> 回 <code>menu</code>，同时 <code>available_governors</code> 里能看到 <code>ladder</code> 和 <code>menu</code>，说明两个模块都编进去了，只是 menu 的 rating 高。</p>
 <h2 id="二十三cpuidle-与-tickbroadcast-的配合" tabindex="-1">二十三、cpuidle 与 tick、broadcast 的配合 <a class="header-anchor" href="#二十三cpuidle-与-tickbroadcast-的配合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>tickless 系统里，核一入睡，tick 就该停。问题是：如果 state 自带 <code>CPUIDLE_FLAG_TIMER_STOP</code>，local timer 跟着核一起停了，下一次 tick 就没人发。这时「谁来发」成了系统性问题。</p>
 <p>答案是 broadcast timer：一个独立于所有核运行的 timer，把 tick 广播到需要的核上。它的开启时机在 driver 注册阶段——<code>__cpuidle_register_driver</code> 里，<code>drv-&gt;bctimer</code> 为真就调 <code>on_each_cpu_mask(drv-&gt;cpumask, cpuidle_setup_broadcast_timer, (void *)CLOCK_EVT_NOTIFY_BROADCAST_ON, 1)</code>。</p>
@@ -1908,7 +1908,7 @@ s-&gt;exit_latency &gt; latency_req     -&gt; 跳过（醒得太慢，系统等�
 </tbody>
 </table></div><p>broadcast 不是免费的：多一个 timer 就得让某个硬件常开，深睡省下来的电有相当一部分被它吃掉。所以驱动作者经常「在 DTS 里少标一个 <code>local-timer-stop</code>」——这是 bug，不是优化。</p>
 <p><code>CPUIDLE_FLAG_COUPLED</code> 是另一层配合。多个核共用一个 power domain 时，必须一起睡一起醒，否则先睡的会被后醒的拖回来。coupled idle 在 <code>drivers/cpuidle/coupled.c</code>，源码里有将近 70 行注释解释为什么需要它。它的核心是 <code>safe_state_index</code>——协商失败时所有核都能安全进入的那一档。这个功能本身能写一整篇，不在本篇范围。</p>
-<p>还有一个隐蔽的交互：<code>cpuidle_select</code> 返回深 state 之后，<code>tick_nohz</code> 那边得知道「这个核要睡多久」。3.18 的写法是 governor 调 <code>tick_nohz_get_sleep_length()</code> 拿到长度；4.14 之后改成 governor 通过 <code>select(drv, dev, bool *stop_tick)</code> 的第三个参数告诉 tick 层「这次要不要停 tick」。同一件事，接口方向反过来了。</p>
+<p>还有一个隐蔽的交互：<code>cpuidle_select</code> 返回深 state 之后，<code>tick_nohz</code> 那边得知道「这个核要睡多久」。3.18 的写法是 governor 调 <code>tick_nohz_get_sleep_length()</code> 拿到长度；4.17 起改成 governor 通过 <code>select(drv, dev, bool *stop_tick)</code> 的第三个参数告诉 tick 层「这次要不要停 tick」。同一件事，接口方向反过来了。</p>
 <h2 id="二十四cpuidle-与-runtime-pm-的关系" tabindex="-1">二十四、cpuidle 与 Runtime PM 的关系 <a class="header-anchor" href="#二十四cpuidle-与-runtime-pm-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两者都叫「电源管理」，但管的不是一个东西：</p>
 <div class="table-wrap"><table><thead>
@@ -1947,7 +1947,7 @@ s-&gt;exit_latency &gt; latency_req     -&gt; 跳过（醒得太慢，系统等�
 </tbody>
 </table></div><p>耦合点只有一个：<strong>PM QoS</strong>。cpuidle 里的 latency 约束来自 <code>pm_qos_request(PM_QOS_CPU_DMA_LATENCY)</code>，而这个约束任何驱动都能加。举例：某个音频驱动知道自己 200us 内必须响应，就往 <code>PM_QOS_CPU_DMA_LATENCY</code> 里写 200。menu governor 下次 <code>select</code> 时读到 200，<code>exit_latency &gt; 200</code> 的 state 全被过滤掉。结果就是——<strong>一个设备驱动的需求，直接限制了 CPU 能睡多深</strong>。这条链在代码上体现为 <code>cpuidle_init</code> 里的 <code>latency_notifier_init(&amp;cpuidle_latency_notifier)</code>：挂一个 PM QoS notifier，约束一变 cpuidle 这边立刻知道，不用等到下次 <code>select</code> 才发现。</p>
 <p>一个反直觉的后果：调 runtime PM 会间接影响 cpuidle。驱动一旦主动 suspend，往往会释放自己的 latency 约束，CPU 就能睡得更深；反过来，设备被 <code>pm_runtime_get()</code> 拉起来，约束加上去，CPU 只能浅睡。想在 ARM 上榨出续航，两头都得看。</p>
-<p><code>PM_QOS_CPU_DMA_LATENCY</code> 的默认值是无限大（允许任何延迟），所以没有驱动主动约束时，cpuidle 可以随便睡深。<code>latency_req == 0</code> 是另一个极端——menu 的 <code>select</code> 第一句判断就是这个，返回 0（POLL）。往 <code>PM_QOS_CPU_DMA_LATENCY</code> 写 0 在调试里很常用，专门用来「关掉所有深睡」测延迟。</p>
+<p><code>PM_QOS_CPU_DMA_LATENCY</code> 的默认值很大（3.18 是 <code>2000 * USEC_PER_SEC</code>，即 2000 秒），对 governor 来说等于不设限制，所以没有驱动主动约束时，cpuidle 可以随便睡深。<code>latency_req == 0</code> 是另一个极端——menu 的 <code>select</code> 第一句判断就是这个，返回 0（POLL）。往 <code>PM_QOS_CPU_DMA_LATENCY</code> 写 0 在调试里很常用，专门用来「关掉所有深睡」测延迟。</p>
 <h2 id="二十五sysdevicessystemcpu-下的观测接口" tabindex="-1">二十五、/sys/devices/system/cpu 下的观测接口 <a class="header-anchor" href="#二十五sysdevicessystemcpu-下的观测接口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>所有接口都挂在 <code>cpu_subsys</code> 这个 subsystem 下。<code>cpu_subsys</code> 在 <code>drivers/base/cpu.c</code> 里定义，由 <code>cpu_dev_init</code> 调 <code>subsys_system_register()</code> 注册。</p>
 <div class="table-wrap"><table><thead>
@@ -2060,9 +2060,9 @@ s-&gt;exit_latency &gt; latency_req     -&gt; 跳过（醒得太慢，系统等�
 <td><code>cat present</code></td>
 </tr>
 <tr>
-<td>cpu0 下不去</td>
-<td>boot CPU 不允许 down</td>
-<td><code>_cpu_down</code> 的 <code>cpu_is_bsp()</code> 检查</td>
+<td>想关掉唯一在线的核（常表现为 cpu0 下不去）</td>
+<td><code>_cpu_down</code> 开头 <code>num_online_cpus() == 1</code> 就返回 <code>-EBUSY</code></td>
+<td><code>cat online</code> 看是不是只剩一个；3.18 没有 <code>cpu_is_bsp()</code> 检查</td>
 </tr>
 <tr>
 <td>down 卡住几十毫秒</td>
@@ -2095,7 +2095,7 @@ s-&gt;exit_latency &gt; latency_req     -&gt; 跳过（醒得太慢，系统等�
 <td>打印 <code>states[i].power_usage</code> 序列</td>
 </tr>
 <tr>
-<td>上过线的核重来不省电</td>
+<td>上过线的核从来不省电</td>
 <td>hotplug 后 <code>correction_factor</code> 被 memset 成 0</td>
 <td><code>menu_enable_device</code> 的初始化</td>
 </tr>

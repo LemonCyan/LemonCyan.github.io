@@ -297,16 +297,16 @@
 </ul>
 <p>其他子系统里用到 GPIO 的驱动——比如素材提到的 SPI OLED SSD1306——调用的是同一套接口，换 SoC 不用改一行。</p>
 <p>内核里这部分代码集中在 <code>drivers/gpio/</code>。核心是 <code>gpiolib.c</code>，另有 <code>gpiolib-legacy.c</code>（老接口层）、<code>gpiolib-sysfs.c</code>（sysfs 层）、<code>gpiolib-devres.c</code>（devm 封装）、<code>gpiolib-of.c</code>（设备树解析）、<code>gpiolib-acpi.c</code>。目录里还有几十个 <code>gpio-*.c</code>，每个对应一颗芯片的控制器驱动。</p>
-<p>编号空间这件事先说清楚。内核里每个 GPIO 用一个无符号整数标识，范围 0 到 MAX_INT，负数保留做「这根线这块板上不可用」或错误码。整数怎么用由平台定义，板级启动代码里常用 <code>#define</code> 把编号和原理图对起来。举例：某平台用 32~159 标识片上 GPIO；另一个平台用 0~63 标识一组控制器、64~79 标识另一类控制器，一路 FPGA 板子上再用 80~95；某个 I2C GPIO 扩展器占用 2000~2063。编号不要求连续。</p>
+<p>编号空间这件事先说清楚。内核里每个 GPIO 用一个无符号整数标识，<code>gpio_is_valid()</code> 的上界是 <code>ARCH_NR_GPIOS</code>（常见默认 512），负数保留做「这根线这块板上不可用」或错误码。整数怎么用由平台定义，板级启动代码里常用 <code>#define</code> 把编号和原理图对起来。举例：某平台用 32~159 标识片上 GPIO；另一个平台用 0~63 标识一组控制器、64~79 标识另一类控制器，一路 FPGA 板子上再用 80~95；某个 I2C GPIO 扩展器占用 2000~2063。编号不要求连续。</p>
 <p>这个全局编号在 5.2.8 里已经是被官方判了死刑的东西——<code>gpio_chip.base</code> 的注释里明写 <code>DEPRECATION</code>，希望长期内干掉静态 GPIO 编号空间。但它仍然是 sysfs 和错误日志的载体，所以还得讲。</p>
 <h2 id="二为什么需要gpio-系统而不是gpio-driver" tabindex="-1">二、为什么需要「GPIO 系统」而不是「GPIO driver」 <a class="header-anchor" href="#二为什么需要gpio-系统而不是gpio-driver"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>很多人第一次写 GPIO 相关代码的姿态是：寄存器地址是已知的，<code>writel</code> 一下就行，要什么子系统。这个做法在「我的板子只有我在用」时能跑，一进产品就崩，崩在四个地方。</p>
-<p><strong>冲突无从发现。</strong> 引脚是最稀缺的资源，一块板子上十几个驱动都想用同一根脚是家常便饭。没有统一的申请登记，两个驱动各自 <code>writel</code> 同一个 GPBCON，谁后写谁生效，前一个驱动以为自己配好了。这种 bug 表现为「偶尔不工作」，重烧一遍镜像又好了，查一个月查不出来。gpiolib 用 <code>FLAG_REQUESTED</code> 标志位把这件事变成显式的：第二个申请者拿到 <code>-EBUSY</code>，启动日志直接告诉你谁抢了。</p>
-<p><strong>方向语义会丢。</strong> <code>gpio_direction_output(desc, 1)</code> 不只是写数据寄存器，它要处理 active-low（逻辑 1 对应物理低）、开漏/开源的硬件能力探测与软件模拟、正在当 IRQ 用的脚不许切成输出。这些都是「写寄存器」之外的知识，散落在每个驱动里必然写错。gpiolib 把它们收进 <code>gpiod_direction_output</code> 一处。</p>
+<p><strong>冲突无从发现。</strong> 引脚是最稀缺的资源，一块板子上十几个驱动都想用同一根脚是家常便饭。没有统一的申请登记，两个驱动各自 <code>writel</code> 同一个 GPBCON，谁后写谁生效，前一个驱动以为自己配好了。这种 bug 表现为「偶尔不工作」，重烧一遍镜像又好了，查一个月查不出来。gpiolib 用 <code>FLAG_REQUESTED</code> 标志位把这件事变成显式的：第二个申请者拿到 <code>-EBUSY</code>，调试日志里能看到谁先占了。</p>
+<p><strong>方向语义会丢。</strong> <code>gpiod_direction_output(desc, 1)</code> 除了写数据寄存器，还要处理 active-low（逻辑 1 对应物理低）、开漏/开源的硬件能力探测与软件模拟、正在当 IRQ 用的脚不许切成输出。这些都是「写寄存器」之外的知识，散落在每个驱动里必然写错。gpiolib 把它们收进 <code>gpiod_direction_output</code> 一处。</p>
 <p><strong>编号到对象的映射需要全局视图。</strong> <code>gpio_request(19)</code> 里的 19 是全局编号，它属于哪个 chip、该 chip 的 offset 是多少、chip 的寄存器基地址在哪，只有内核全局表知道。这层转换就是 <code>gpio_to_desc()</code> 干的事，遍历 <code>gpio_devices</code> 链表按 <code>[base, base+ngpio)</code> 区间命中。</p>
 <p><strong>可移植性。</strong> 同一份 sensor 驱动要跑在三颗 SoC 上，GPIO 寄存器完全不同。用 gpiolib，由设备树告诉我们「用第几个脚、什么有效电平」，驱动只写 <code>gpiod_get</code> / <code>gpiod_set_value</code>。控制器的差异被 <code>gpio_chip</code> 挡在下面。</p>
 <p>分层的做法是：<strong>控制器驱动只实现硬件动作，其余全部由核心代劳</strong>。控制器驱动填 <code>get</code>/<code>set</code>/<code>direction_input</code>/<code>direction_output</code> 这几个回调，核心负责标志位、互斥、引用计数、sysfs、字符设备、设备树翻译、方向和电平的语义包装。</p>
-<p>对照中断子系统看更清楚。中断有 <code>struct irq_chip</code> 抽象控制器接口（屏蔽、使能、清状态），GPIO 有 <code>struct gpio_chip</code> 抽象控制器接口（设方向、读写值、映射中断）。两个结构体的思路一模一样：成员大部分是操作底层硬件的函数指针，核心拿着它去适配不同芯片。素材作者当年正是从 <code>irq_chip</code> 猜到 <code>gpio_chip</code> 的用法的，这个类比值得记住。</p>
+<p>对照中断子系统看更清楚。中断有 <code>struct irq_chip</code> 抽象控制器接口（屏蔽、使能、清状态），GPIO 有 <code>struct gpio_chip</code> 抽象控制器接口（设方向、读写值、映射中断）。两个结构体的思路一模一样：成员大部分是操作底层硬件的函数指针，核心拿着它去适配不同芯片。素材作者当年正是从 <code>irq_chip</code> 猜到 <code>gpio_chip</code> 的用法的。</p>
 <h2 id="三整体分层gpiolibgpio_chipgpio_desc" tabindex="-1">三、整体分层：gpiolib、gpio_chip、gpio_desc <a class="header-anchor" href="#三整体分层gpiolibgpio_chipgpio_desc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先把三层摆出来，后面每章都在往里填东西。</p>
 <div class="table-wrap"><table><thead>
@@ -373,7 +373,7 @@
 <p>所有 <code>gpio_device</code> 挂在上面，查找 GPIO 编号时遍历它。这也是为什么全局编号必须是唯一的——同一段编号不能出现两次。</p>
 <h2 id="四struct-gpio_chip控制器驱动的实现接口" tabindex="-1">四、struct gpio_chip：控制器驱动的实现接口 <a class="header-anchor" href="#四struct-gpio_chip控制器驱动的实现接口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>写控制器驱动，八成的活是填这个结构体。定义在 <code>include/linux/gpio/driver.h</code>。</p>
-<p>在 5.2.8 里，<code>&lt;linux/gpio.h&gt;</code> 已经不再是那个万能头：老的 <code>gpio_request</code>/<code>gpio_set_value</code> 那套还在 <code>&lt;linux/gpio.h&gt;</code>，但只给 legacy 使用者；<strong>写控制器驱动要包含 <code>&lt;linux/gpio/driver.h&gt;</code>，使用方（消费者）要包含 <code>&lt;linux/gpio/consumer.h&gt;</code></strong>。这两个头在 4.16 前后拆出来，5.x 里拆得更干净，<code>&lt;linux/gpio.h&gt;</code> 只剩下 <code>gpio_is_valid</code>、legacy 内联函数和兼容包含。老代码里 <code>#include &lt;linux/gpio.h&gt;</code> 一把梭的写法，在 5.2.8 上仍然能编译，但向下游（5.10 以上）会陆续报错。</p>
+<p>在 5.2.8 里，<code>&lt;linux/gpio.h&gt;</code> 已经不再是那个万能头：老的 <code>gpio_request</code>/<code>gpio_set_value</code> 那套还在 <code>&lt;linux/gpio.h&gt;</code>，但只给 legacy 使用者；<strong>写控制器驱动要包含 <code>&lt;linux/gpio/driver.h&gt;</code>，使用方（消费者）要包含 <code>&lt;linux/gpio/consumer.h&gt;</code></strong>。这两个头早就拆出来了，5.x 里分得更干净，<code>&lt;linux/gpio.h&gt;</code> 只剩下 <code>gpio_is_valid</code>、legacy 内联函数和兼容包含。老代码里 <code>#include &lt;linux/gpio.h&gt;</code> 一把梭的写法，在 5.2.8 和 5.10 上仍然能编译，但新代码不该再用，跨版本移植时以目标内核的头文件为准。</p>
 <p>结构体本体，按 5.2.8 原文：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">gpio_chip</span> {</span>
         <span class="hljs-type">const</span> <span class="hljs-type">char</span> *label;                  <span class="hljs-comment">/* 功能名，如 &quot;GPIOA&quot; */</span>
@@ -418,7 +418,7 @@
         <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> bgpio_dir;
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 
-<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_gpiolib_IRQCHIP</span>
+<span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_GPIOLIB_IRQCHIP</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">gpio_irq_chip</span> <span class="hljs-title">irq</span>;</span>           <span class="hljs-comment">/* 中断能力，注册时转成 irq_domain */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 
@@ -433,8 +433,8 @@
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 };
 </code></pre></div></code></pre>
-<p>字段全集就是上面这些，5.2.8 没有遗漏。原文的 doc comment 很长（每条字段两三行说明），内容已经全部收进下面的三张表。</p>
-<p>字段逐个说。分三组：驱动必须关心的、可选但有坑的、能不理就不理的。</p>
+<p>字段全集就是上面这些，5.2.8 没有遗漏。原文的 doc comment 很长（每条字段两三行说明），内容已经收进下面的表里。</p>
+<p>字段按用途逐个说。</p>
 <h3 id="4.1-基础字段" tabindex="-1">4.1 基础字段 <a class="header-anchor" href="#4.1-基础字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -446,7 +446,7 @@
 <tbody>
 <tr>
 <td><code>label</code></td>
-<td>控制器的功能名，比如 「GPIOA」、「gpio-ch347」</td>
+<td>控制器的功能名，比如「GPIOA」「gpio-ch347」</td>
 <td>sysfs 和日志里显示，必填。<code>NULL</code> 会被当成 <code>&quot;unknown&quot;</code></td>
 </tr>
 <tr>
@@ -485,7 +485,7 @@
 <td>I2C/SPI 扩展器必须置位，否则调用方在原子上下文里用它会把内核搞崩</td>
 </tr>
 </tbody>
-</table></div><p><code>base</code> 这个坑值得多说一句：5.2.8 的来源注释写得很直白——「提供任何非负数并固定 GPIO 芯片的基础偏移量已经过时，请在所有可能的情况下传 -1，让 gpiolib 自己选」。留着 -1 还有个副作用：sysfs 名字会变成 <code>gpiochip0</code>、<code>gpiochip32</code> 这类紧挨着的编号，不再是 base 值。想要固定 base 往往是过时的板级代码在作祟。</p>
+</table></div><p><code>base</code> 这个坑多说一句：5.2.8 的注释写得很直白——「提供任何非负数并固定 GPIO 芯片的基础偏移量已经过时，请在所有可能的情况下传 -1，让 gpiolib 自己选」。传 -1 时核心用 <code>gpiochip_find_base()</code> 从 <code>ARCH_NR_GPIOS</code> 往下找空位，分到的 base 往往在高位（比如 480），sysfs 目录名也跟着叫 <code>gpiochip480</code>。想要固定 <code>gpiochip0</code> 这类编号得显式传 base，但这是过时的板级做法。</p>
 <p><code>can_sleep</code> 置位之后，所有调用路径都要换成 <code>_cansleep</code> 版本：<code>gpiod_get_value_cansleep()</code>、<code>gpiod_set_value_cansleep()</code>、<code>gpiod_direction_*</code> 本身就能睡。用错了核心会 <code>WARN_ON</code> 打调用栈。注释里还有一句关键推论：可睡眠的芯片如果支持中断，那些 IRQ 必须是线程化的，因为读中断状态寄存器本身就会睡。</p>
 <h3 id="4.2-回调" tabindex="-1">4.2 回调 <a class="header-anchor" href="#4.2-回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -549,7 +549,7 @@
 <tr>
 <td><code>to_irq</code></td>
 <td>把这根线映射成 IRQ 号，实现里<strong>不许睡眠</strong></td>
-<td>支持中断就要实现</td>
+<td>老式实现要写；用 <code>irq</code> 子结构走 irq_domain 时核心代劳</td>
 </tr>
 <tr>
 <td><code>dbg_show</code></td>
@@ -567,12 +567,12 @@
 <h3 id="4.3-generic-gpio-部分" tabindex="-1">4.3 generic GPIO 部分 <a class="header-anchor" href="#4.3-generic-gpio-部分"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>CONFIG_GPIO_GENERIC</code> 一段是给 <code>gpio-mmio.c</code>（原 <code>gpio-generic.c</code>）用的。如果你的控制器是「一个数据寄存器 + 一个方向寄存器 + 或者还有独立的置位/清除寄存器」这种最土的结构，别自己写回调，填 <code>reg_dat</code>、<code>reg_dir_out</code>、<code>reg_dir_in</code>、<code>bgpio_bits</code> 然后调 <code>bgpio_init()</code>，核心会把 <code>get</code>/<code>set</code>/<code>direction_*</code> 全装上。<code>read_reg</code>/<code>write_reg</code> 用来覆盖默认的读写函数（比如需要字节序转换的芯片）；<code>be_bits</code> 是大端位序标记，注释里说了「仅用于内部记录」，驱动别写它。<code>bgpio_data</code>/<code>bgpio_dir</code> 是影子寄存器，读-改-写时靠它保证原子性，<code>bgpio_lock</code> 保护它们。</p>
 <h3 id="4.4-中断部分" tabindex="-1">4.4 中断部分 <a class="header-anchor" href="#4.4-中断部分"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>struct gpio_irq_chip irq</code> 是 5.2.8 里 GPIO 与中断结合的正门。<code>CONFIG_gpiolib_IRQCHIP</code> 打开后，核心在 <code>gpiochip_add_data</code> 里调用 <code>gpiochip_add_irqchip()</code>，把这个 <code>irq</code> 子结构注册成一个 <code>irq_chip</code>，于是 <code>gpio_to_irq</code> 能直接工作。填充方式是 <code>gpiochip_set_*</code> 系列或直接赋值 <code>irq.chip</code>、<code>irq.domain_ops</code>、<code>irq.handler</code>、<code>irq.threaded</code>、<code>irq.parent_handler</code> 等字段。</p>
-<p>对多数 SoC 片上 GPIO，这是推荐路径：只填 <code>irq.chip</code>，其余交给核心。<code>bgpio_init()</code> 顺手就能把 <code>irq</code> 配好一部分（<code>bgpio_init(..., 0)</code> 之外还有 <code>devm_gpiochip_add_data</code> 之后手填 <code>irq.chip</code> 的写法）。这一层细节在 5.x 各小版本间有过改动，跨版本移植时以实际内核的 <code>include/linux/gpio/driver.h</code> 为准——具体到 5.10 之后 <code>gpio_irq_chip</code> 又加了若干字段，未验证。</p>
+<p><code>struct gpio_irq_chip irq</code> 是 5.2.8 里 GPIO 与中断结合的正门。<code>CONFIG_GPIOLIB_IRQCHIP</code> 打开后，核心在 <code>gpiochip_add_data</code> 里调用 <code>gpiochip_add_irqchip()</code>，把这个 <code>irq</code> 子结构注册成一个 <code>irq_chip</code>，于是 <code>gpio_to_irq</code> 能直接工作。填充方式是 <code>gpiochip_set_*</code> 系列或直接赋值 <code>irq.chip</code>、<code>irq.domain_ops</code>、<code>irq.handler</code>、<code>irq.threaded</code>、<code>irq.parent_handler</code> 等字段。</p>
+<p>对多数 SoC 片上 GPIO，这是推荐路径：填 <code>irq.chip</code>、<code>handler</code> 等字段，其余交给核心。<code>bgpio_init()</code> 不管中断部分，用它初始化完芯片后仍要自己填 <code>irq</code>。这一层在 5.x 各小版本间改过，跨版本移植时以实际内核的 <code>include/linux/gpio/driver.h</code> 为准。</p>
 <h3 id="4.5-mask-与设备树部分" tabindex="-1">4.5 mask 与设备树部分 <a class="header-anchor" href="#4.5-mask-与设备树部分"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>need_valid_mask</code> 置位时，核心会按 <code>ngpio</code> 分配一块 <code>valid_mask</code>，初始全 1（如果实现了 <code>init_valid_mask</code> 就调它来改）。用途是「这个芯片上报了 32 根线，但封装上只引出 20 根」——把无效位置 0，核心就不会把它们暴露给使用者。这个机制在 5.2.8 是新的（4.20 前后引入），老控制器驱动没填就是全 1，行为等价。</p>
+<p><code>need_valid_mask</code> 置位时，核心会按 <code>ngpio</code> 分配一块 <code>valid_mask</code>，初始全 1（如果实现了 <code>init_valid_mask</code> 就调它来改）。用途是「这个芯片上报了 32 根线，但封装上只引出 20 根」——把无效位置 0，核心就不会把它们暴露给使用者。这个机制在 4.x 后期引入，5.2.8 已有，老控制器驱动没填就是全 1，行为等价。</p>
 <p><code>of_node</code> / <code>of_gpio_n_cells</code> / <code>of_xlate</code> 是设备树翻译。<code>gpio-ranges</code> 和设备树解析相关的内容在第十二章。<code>of_gpio_n_cells</code> 表示 dts 里引用这根线要用几个 cell（<code>#gpio-cells</code>），STM32 之类是 2，某些老平台是 3。</p>
-<p>一句话总结这一章：<code>gpio_chip</code> 就是「回调 + 参数」的登记表。核心拿着它干活，驱动只要保证回调里的硬件动作是真的。</p>
+<p><code>gpio_chip</code> 就是「回调 + 参数」的登记表。核心拿着它干活，驱动只要保证回调里的硬件动作是真的。</p>
 <h2 id="五gpio_chip-的注册与注销" tabindex="-1">五、gpio_chip 的注册与注销 <a class="header-anchor" href="#五gpio_chip-的注册与注销"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>填好结构体不等于生效，得注册进 gpiolib。入口是 <code>gpiochip_add</code>，定义在 <code>include/linux/gpio/driver.h</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">int</span> <span class="hljs-title function_">gpiochip_add</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_chip *chip)</span>
@@ -591,7 +591,7 @@
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> gpiochip_add_data(chip, data) gpiochip_add_data_with_key(chip, data, NULL, NULL)</span>
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 </code></pre></div></code></pre>
-<p>SoC 有 9 个控制器就调 9 次（实际是循环里调）。第二个参数 <code>data</code> 是驱动私有数据，存进 <code>gpio_device-&gt;data</code>，<code>gpiod_get_drvdata(desc)</code> 能取回来——这是从全局描述符找回「我的私有结构体」的标准路径，多实例驱动必须用它。<code>CONFIG_LOCKDEP</code> 分支的目的是给每个 chip 单独的锁类，避免 lockdep 把不同控制器的锁误判成同一把而报假死锁。</p>
+<p>SoC 有 9 个控制器就调 9 次（实际是循环里调）。第二个参数 <code>data</code> 是驱动私有数据，存进 <code>gpio_device-&gt;data</code>，控制器驱动里用 <code>gpiochip_get_data(chip)</code> 取回来，消费者侧先 <code>gpiod_to_chip(desc)</code> 再取——这是从描述符找回「我的私有结构体」的标准路径，多实例驱动必须用它。<code>CONFIG_LOCKDEP</code> 分支的目的是给每个 chip 单独的锁类，避免 lockdep 把不同控制器的锁误判成同一把而报假死锁。</p>
 <p>注释里有一条时序约束：<code>gpiochip_add_data</code> 必须在 gpiolib 初始化之后调（即 <code>core_initcall()</code> 之后）；要在启动极早期注册 chip，那 <code>chip-&gt;parent</code> 对应的设备必须先在框架的 <code>arch_initcall()</code> 之前注册好，否则 GPIO 的 sysfs 初始化会很难看地失败。</p>
 <p>devm 版本自动管理生命周期，实现只是「分配一块存 chip 指针的 devres，注册成功后 <code>devres_add</code>」：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">devm_gpiochip_add_data</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-keyword">struct</span> gpio_chip *chip,
@@ -724,12 +724,12 @@ err_free_gdev:
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
-<p>为了压长度，这里把几次独立的 <code>if (status) goto err_xxx;</code> 写成顺序调用，<code>#ifdef CONFIG_PINCTRL</code> 的 <code>INIT_LIST_HEAD(&amp;gdev-&gt;pin_ranges)</code> 也省了。真实代码每一步都判错误、每段条件编译都在，这是唯一不能省的地方。</p>
+<p>为了压长度，这里把几次独立的 <code>if (status) goto err_xxx;</code> 写成顺序调用。真实代码每一步都判错误、每段条件编译都在，这是唯一不能省的地方。</p>
 <p>流程拆成七步：</p>
 <ol>
 <li><strong>建容器。</strong> <code>kzalloc</code> 一个 <code>gpio_device</code>，设 <code>dev.bus = &amp;gpio_bus_type</code>，双向绑定 <code>gdev-&gt;chip</code> 与 <code>chip-&gt;gpiodev</code>，有 <code>parent</code> 就把设备树节点继承过来（<code>chip-&gt;of_node</code> 显式指定的优先）。</li>
 <li><strong>要 id。</strong> <code>ida_simple_get(&amp;gpio_ida, ...)</code> 拿一个小整数 id，设备命名成 <code>gpiochip%d</code>。这个 id 是字符设备次设备号，跟 <code>base</code> 不是一回事。</li>
-<li><strong>按 ngpio 分配 desc 数组。</strong> <code>ngpio == 0</code> 直接 <code>-EINVAL</code>；超过 <code>FASTPATH_NGPIO</code> 只打警告，不影响功能。</li>
+<li><strong>按 ngpio 分配 desc 数组。</strong> <code>ngpio == 0</code> 直接 <code>-EINVAL</code>。</li>
 <li><strong>定 base。</strong> 传了非负数就用它，负数就调 <code>gpiochip_find_base(ngpio)</code> 找一段空位。这一步在持 <code>gpio_lock</code> 的情况下跑。</li>
 <li><strong>挂链表。</strong> <code>gpiodev_add_to_list(gdev)</code> 按 base 排好序插入 <code>gpio_devices</code>——31~40 会插在 20~30 和 41~50 之间。</li>
 <li><strong>逐项初始化。</strong> desc 指回 gdev、名字、valid mask、<code>gpiochip_add_irqchip</code>（真正把 <code>irq</code> 子结构注册成 irq_chip 的地方）、<code>of_gpiochip_add</code>（处理 <code>gpio-ranges</code>、<code>gpio-hog</code>、<code>gpio-line-names</code>）。最后那个循环把每根线的 <code>FLAG_IS_OUT</code> 按硬件实际方向定下来——这就是 <code>get_direction</code> 建议实现的原因。</li>
@@ -785,7 +785,7 @@ err_remove_device:
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
-<p><code>cdev_device_add</code> 是 driver core 的通用封装：先 <code>cdev_add</code>，失败直接返回；再 <code>device_add</code>，失败则 <code>cdev_del</code> 回滚。于是 <code>/dev/gpiochipN</code> 和 <code>/sys/class/gpio/gpiochipN</code> 同时出现。主设备号所有 chip 共用一个（<code>gpio_devt</code> 由 <code>alloc_chrdev_region</code> 动态申请），次设备号是 <code>gdev-&gt;id</code>。</p>
+<p><code>cdev_device_add</code> 是 driver core 的通用封装：先 <code>cdev_add</code>，失败直接返回；再 <code>device_add</code>，失败则 <code>cdev_del</code> 回滚。于是 <code>/dev/gpiochip&lt;id&gt;</code> 和 <code>/sys/class/gpio/gpiochip&lt;base&gt;</code> 分别出现（节点本身靠 devtmpfs 或 udev/mdev 建）。主设备号所有 chip 共用一个（<code>gpio_devt</code> 由 <code>alloc_chrdev_region</code> 动态申请），次设备号是 <code>gdev-&gt;id</code>。</p>
 <p>sysfs 那半边在 <code>drivers/gpio/gpiolib-sysfs.c</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">gpiochip_sysfs_register</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_device *gdev)</span>
 {
@@ -817,11 +817,11 @@ err_remove_device:
 }
 </code></pre></div></code></pre>
 <p>两个细节。第一，<code>gpio_class.p</code> 没初始化时直接返回 0，因为 <code>gpio_class</code> 是在 <code>gpiolib_sysfs_init</code> 里注册的，注册更早的 chip 要靠那个函数事后补做。第二，sysfs 目录名用的是 <code>chip-&gt;base</code> 而不是 <code>gdev-&gt;id</code>——这就是 <code>base</code> 必须全局唯一的直接理由，也是 <code>ls /sys/class/gpio</code> 里能看到 <code>gpiochip32</code>、<code>gpiochip128</code> 这种洞的原因。</p>
-<p><code>/dev</code> 下没有节点是另一回事：<code>gdev-&gt;dev</code> 挂的是 <code>bus</code> 而不是 <code>class</code>，而 bus 和 class 不能同时指定，所以早期的 <code>/sys/class/gpio/gpiochipN</code> 是 <code>gpiochip_sysfs_register</code> 额外建的 <code>mockdev</code>。字符设备节点靠 mdev/udev 扫 <code>/sys/dev/char</code> 建，busybox 下 <code>mdev -s</code> 即可。</p>
+<p><code>/dev</code> 下没有节点是另一回事：<code>gdev-&gt;dev</code> 挂在 <code>gpio</code> 总线上，而 <code>/sys/class/gpio/gpiochipN</code> 是 <code>gpiochip_sysfs_register</code> 额外建的 <code>mockdev</code>。字符设备节点靠 devtmpfs 或 mdev/udev 扫 <code>/sys/dev/char</code> 建，busybox 下 <code>mdev -s</code> 即可。</p>
 <h3 id="5.3-注销与常见注册失败" tabindex="-1">5.3 注销与常见注册失败 <a class="header-anchor" href="#5.3-注销与常见注册失败"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">gpiochip_remove</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_chip *chip)</span>;
 </code></pre></div></code></pre>
-<p>要求所有线都已释放——还有使用者占着时返回 <code>-EBUSY</code>。用 <code>devm_gpiochip_add_data</code> 注册的由 devres 处理，不用手动调。</p>
+<p>要求所有线都已释放；5.2.8 的 <code>gpiochip_remove</code> 返回 <code>void</code>，还有线被占用时只打一条 critical 日志，不会返回 <code>-EBUSY</code>。用 <code>devm_gpiochip_add_data</code> 注册的由 devres 处理，不用手动调。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>现象</th>
@@ -862,7 +862,7 @@ err_remove_device:
         <span class="hljs-type">const</span> <span class="hljs-type">char</span>              *name;
 };
 </code></pre></div></code></pre>
-<p>只有四个成员，但 <code>flags</code> 里那十四个位是全部语义所在：</p>
+<p>只有四个成员，但 <code>flags</code> 里那十三个位是全部语义所在：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>位</th>
@@ -952,7 +952,7 @@ err_remove_device:
 </tr>
 </tbody>
 </table></div><p><code>label</code> 是「连接标签」，申请时传的字符串，一般为驱动名或 <code>dev_name</code>，<code>/sys/kernel/debug/gpio</code> 里能看到谁占了这根线。<code>name</code> 来自 <code>chip-&gt;names[offset]</code> 或设备树的 <code>gpio-line-names</code>，是引脚的固有名字。</p>
-<p><code>struct gpio_desc</code> <strong>不透明</strong>：对使用方它就是个指针，字段一律不直接碰。这是因为 5.x 里这几个字段还在挪位置（4.20 之后加过 <code>gdev</code> 的引用计数逻辑），直接读结构体字段的代码迟早编不过。取信息走 <code>gpiod_to_chip()</code>、<code>gpiod_get_label()</code>、<code>desc_to_gpio()</code>。</p>
+<p><code>struct gpio_desc</code> <strong>不透明</strong>：对使用方它就是个指针，字段一律不直接碰。这是因为这几个字段在版本间挪过位置（<code>gpio_device</code> 在 4.8 引入时就开始管引用计数），直接读结构体字段的代码迟早编不过。取信息走 <code>gpiod_to_chip()</code>、<code>gpiod_is_active_low()</code>、<code>desc_to_gpio()</code>。</p>
 <h3 id="6.1-gpio_devicedesc-与-chip-之间的中转" tabindex="-1">6.1 gpio_device：desc 与 chip 之间的中转 <a class="header-anchor" href="#6.1-gpio_devicedesc-与-chip-之间的中转"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">gpio_device</span> {</span>
         <span class="hljs-type">int</span>                     id;
@@ -1033,7 +1033,7 @@ err_remove_device:
 <td><code>CONFIG_PINCTRL</code> 下才有的链表头，存 <code>gpio-ranges</code> 建立的映射</td>
 </tr>
 </tbody>
-</table></div><p>注释里有一句话很关键：这个容器「can hold references and live on after the GPIO chip has been removed, if it is still being used from userspace」——控制器注销了但用户态还拿着句柄时，<code>gpio_device</code> 不会立刻消失，得等最后一个引用放掉。这是 4.20 引入 <code>gpio_device</code> 的主要动机，之前 gpiochip 一卸就 use-after-free。</p>
+</table></div><p>注释里有一句话很关键：这个容器「can hold references and live on after the GPIO chip has been removed, if it is still being used from userspace」——控制器注销了但用户态还拿着句柄时，<code>gpio_device</code> 不会立刻消失，得等最后一个引用放掉。这是 4.8 引入 <code>gpio_device</code> 的主要动机，之前 gpiochip 一卸就 use-after-free。</p>
 <p><code>pin_ranges</code> 这一行 <code>#ifdef</code> 是 GPIO 与 pinctrl 耦合的第一个物理痕迹，第十八章展开。</p>
 <h3 id="6.2-gpio_to_desc编号--描述符" tabindex="-1">6.2 gpio_to_desc：编号 → 描述符 <a class="header-anchor" href="#6.2-gpio_to_desc编号--描述符"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>使用者拿着全局编号，核心要换成 desc：</p>
@@ -1075,9 +1075,9 @@ err_remove_device:
 }
 </code></pre></div></code></pre>
 <p>指针相减得到数组下标，加上 base 就是全局编号。注释里那句 <code>This should disappear in the future</code> 是态度声明：描述符接口不需要编号，留下来的唯一理由是 sysfs 和错误日志还在用。</p>
-<p>还有一个方向：desc 到控制器内偏移，核心内部用 <code>gpio_chip_hwgpio(desc)</code>，展开就是 <code>desc_to_gpio(desc) - desc-&gt;gdev-&gt;chip-&gt;base</code>。回调里拿到的 <code>offset</code> 全是这个值。</p>
+<p>还有一个方向：desc 到控制器内偏移，核心内部用 <code>gpio_chip_hwgpio(desc)</code>，展开就是 <code>desc - &amp;desc-&gt;gdev-&gt;descs[0]</code>（等价于全局编号减 base）。回调里拿到的 <code>offset</code> 全是这个值。</p>
 <h2 id="七gpio-的申请与释放" tabindex="-1">七、gpio 的申请与释放 <a class="header-anchor" href="#七gpio-的申请与释放"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>申请是「占坑」。坑占了别人才知道这跟线不能碰，核心也才有地方记录「谁在用」。5.2.8 里所有申请最终落到同一条路上：<code>gpiod_request</code> → <code>gpiod_request_commit</code>。</p>
+<p>申请是「占坑」。坑占了别人才知道这根线不能碰，核心也才有地方记录「谁在用」。5.2.8 里所有申请最终落到同一条路上：<code>gpiod_request</code> → <code>gpiod_request_commit</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">gpiod_request</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_desc *desc, <span class="hljs-type">const</span> <span class="hljs-type">char</span> *label)</span>
 {
         <span class="hljs-type">int</span> status = -EPROBE_DEFER;
@@ -1100,7 +1100,7 @@ err_remove_device:
         <span class="hljs-keyword">return</span> status;
 }
 </code></pre></div></code></pre>
-<p>三件事：校验 desc 有效性、<code>try_module_get</code> 顶住模块引用、走 commit。成功后再 <code>get_device</code> 给 <code>gpio_device</code> 加一次设备引用，这是 4.20 之后「desc 活得比 chip 久」的实现方式。</p>
+<p>三件事：校验 desc 有效性、<code>try_module_get</code> 顶住模块引用、走 commit。成功后再 <code>get_device</code> 给 <code>gpio_device</code> 加一次设备引用，这是 4.8 之后「desc 活得比 chip 久」的实现方式。</p>
 <p>真正的坑位登记在 <code>gpiod_request_commit</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">gpiod_request_commit</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_desc *desc, <span class="hljs-type">const</span> <span class="hljs-type">char</span> *label)</span>
 {
@@ -1171,7 +1171,7 @@ done:
 <p>有三条纪律，违反了就是教科书级 bug：</p>
 <ul>
 <li><strong>必须在 <code>remove</code>/错误路径里释放。</strong> 忘了 <code>gpio_free</code>/<code>gpiod_put</code>，rebind 时第二次 probe 拿到 <code>-EBUSY</code>，而且 debugfs 里留着上一次的 label 骗你。</li>
-<li><strong>不要在持锁的上下文里申请。</strong> <code>gpiod_request</code> 会睡（<code>kstrdup_const</code> + <code>chip-&gt;request</code>），中断上下文里只能用 <code>gpiod_get_optional</code> 之类的早期完成版本——实际上正确做法是在 probe 里申请完再注册中断。</li>
+<li><strong>不要在持锁或中断上下文里申请。</strong> <code>gpiod_request</code> 会睡（<code>kstrdup_const</code> + <code>chip-&gt;request</code>），正确做法是在 probe 里申请完再注册中断。</li>
 <li><strong>一个驱动不要重复申请同一根线。</strong> 核心会拦，但如果你的代码在 <code>open()</code> 里申请、<code>close()</code> 里释放，同时两个进程 <code>open</code> 就会出问题。要么在 probe 里申请，要么自己加互斥。</li>
 </ul>
 <h2 id="八方向与值的读写" tabindex="-1">八、方向与值的读写 <a class="header-anchor" href="#八方向与值的读写"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1282,7 +1282,7 @@ set_output_value:
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>三处设计值得盯住。<strong>active-low 在第一行被消化掉</strong>：参数 <code>value</code> 是逻辑值，dts 标了 <code>GPIO_ACTIVE_LOW</code> 之后，<code>gpiod_direction_output(desc, 1)</code> 的意思是「让它处于有效态」，物理上拉低，往后走的一律是物理值。<strong>中断线不许变输出</strong>：两个标志一起成立直接 <code>-EIO</code>，正在监听中断的脚被切成输出，边沿事件就没了。<strong>开漏/开源优先尝试硬件</strong>，失败就退化成「输出 1 时改成输入」的软件模拟，很多 I2C 位操作驱动当年就是这么干的。</p>
+<p>三处设计要留意。<strong>active-low 在第一行被消化掉</strong>：参数 <code>value</code> 是逻辑值，dts 标了 <code>GPIO_ACTIVE_LOW</code> 之后，<code>gpiod_direction_output(desc, 1)</code> 的意思是「让它处于有效态」，物理上拉低，往后走的一律是物理值。<strong>中断线不许变输出</strong>：两个标志一起成立直接 <code>-EIO</code>，正在监听中断的脚被切成输出，边沿事件就没了。<strong>开漏/开源优先尝试硬件</strong>，失败就退化成「输出 1 时改成输入」的软件模拟，很多 I2C 位操作驱动当年就是这么干的。</p>
 <p><code>direction_output</code> 回调的签名里带 <code>value</code>，就是要求「一次写完方向和初值」，避免先配输出再写值之间的毛刺。</p>
 <h3 id="8.3-读值与写值" tabindex="-1">8.3 读值与写值 <a class="header-anchor" href="#8.3-读值与写值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">gpiod_get_raw_value</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> gpio_desc *desc)</span>
@@ -1574,16 +1574,9 @@ GPIO C base -&gt; S3C2410_GPC(0) = 32 + 32 + 0 = 64
 <td><code>GPIOD_OUT_HIGH_OPEN_DRAIN</code></td>
 <td>输出高 + 开漏</td>
 </tr>
-<tr>
-<td><code>GPIOD_OUT_LOW_OPEN_SOURCE</code></td>
-<td>输出低 + 开源</td>
-</tr>
-<tr>
-<td><code>GPIOD_OUT_HIGH_OPEN_SOURCE</code></td>
-<td>输出高 + 开源</td>
-</tr>
 </tbody>
-</table></div><p>带 <code>GPIOD_OUT_*</code> 的好处是「方向和初值在同一个原子动作里设定」，不会出现中间毛刺。<code>GPIOD_ASIS</code> 保证完全不碰硬件——接管 bootloader 已配好的状态时用它。flags 还能顺带置 <code>FLAG_ACTIVE_LOW</code>、<code>FLAG_OPEN_DRAIN</code>、<code>FLAG_OPEN_SOURCE</code>，所以 <code>GPIOD_OUT_HIGH_OPEN_DRAIN</code> 之后 <code>gpiod_direction_output</code> 会走第八章那条开漏分支。</p>
+</table></div><p>5.2.8 的 <code>enum gpiod_flags</code> 只有上面这六个，没有 <code>GPIOD_OUT_*_OPEN_SOURCE</code>；要用开源得走底层接口或自己设标志。</p>
+<p>带 <code>GPIOD_OUT_*</code> 的好处是「方向和初值在同一个原子动作里设定」，不会出现中间毛刺。<code>GPIOD_ASIS</code> 保证完全不碰硬件——接管 bootloader 已配好的状态时用它。flags 还能顺带置 <code>FLAG_ACTIVE_LOW</code>、<code>FLAG_OPEN_DRAIN</code>、<code>FLAG_OPEN_SOURCE</code>，所以 <code>GPIOD_OUT_HIGH_OPEN_DRAIN</code> 之后 <code>gpiod_direction_output</code> 会走第八章那条开漏分支。</p>
 <h3 id="10.3-可选数组批量" tabindex="-1">10.3 可选、数组、批量 <a class="header-anchor" href="#10.3-可选数组批量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 板子上可能没有这根线：拿不到返回 NULL，而不是错误 */</span>
 <span class="hljs-keyword">struct</span> gpio_desc *<span class="hljs-title function_">gpiod_get_optional</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> device *dev, <span class="hljs-type">const</span> <span class="hljs-type">char</span> *con_id,
@@ -1697,7 +1690,7 @@ GPIO C base -&gt; S3C2410_GPC(0) = 32 + 32 + 0 = 64
 </tr>
 <tr>
 <td>属性</td>
-<td><code>gpiod_to_chip</code> / <code>gpiod_to_gpio</code></td>
+<td><code>gpiod_to_chip</code> / <code>desc_to_gpio</code></td>
 <td>desc → chip / 全局编号</td>
 </tr>
 <tr>
@@ -1707,8 +1700,8 @@ GPIO C base -&gt; S3C2410_GPC(0) = 32 + 32 + 0 = 64
 </tr>
 <tr>
 <td>驱动数据</td>
-<td><code>gpiod_get_drvdata</code> / <code>gpiod_set_drvdata</code></td>
-<td>取 chip 注册时传的私有数据</td>
+<td><code>gpiochip_get_data(chip)</code></td>
+<td>控制器侧取 <code>gpiochip_add_data</code> 第二个参数传的私有数据</td>
 </tr>
 <tr>
 <td>时钟</td>
@@ -1855,7 +1848,7 @@ GPIO C base -&gt; S3C2410_GPC(0) = 32 + 32 + 0 = 64
 <td><code>&lt;linux/gpio/consumer.h&gt;</code></td>
 </tr>
 </tbody>
-</table></div><p>控制器驱动侧的头文件是另一回事：<code>&lt;linux/gpio/driver.h&gt;</code>。这三者不能混。5.2.8 里包含 <code>&lt;linux/gpio.h&gt;</code> 还能编过（它内部带出兼容声明），5.10 之后就是编译错误。素材原文里「这些函数一般定义在 <code>drivers/gpio/gpiolib-devres.c</code>」这句有问题：<code>gpiolib-devres.c</code> 只放 <code>devm_*</code> 那批封装，<code>gpio_request</code> 在 <code>gpiolib-legacy.c</code>，<code>gpiod_*</code> 主体在 <code>gpiolib.c</code>，内联部分在 <code>include/linux/gpio/consumer.h</code> 和 <code>include/asm-generic/gpio.h</code>。</p>
+</table></div><p>控制器驱动侧的头文件是另一回事：<code>&lt;linux/gpio/driver.h&gt;</code>。这三者不能混。5.2.8 和 5.10 里包含 <code>&lt;linux/gpio.h&gt;</code> 都还能编过，只是 5.10 的文件头注释写明它给 legacy 代码用、新代码不该包含。素材原文里「这些函数一般定义在 <code>drivers/gpio/gpiolib-devres.c</code>」这句有问题：<code>gpiolib-devres.c</code> 只放 <code>devm_*</code> 那批封装，<code>gpio_request</code> 在 <code>gpiolib-legacy.c</code>，<code>gpiod_*</code> 主体在 <code>gpiolib.c</code>，内联部分在 <code>include/linux/gpio/consumer.h</code> 和 <code>include/asm-generic/gpio.h</code>。</p>
 <h3 id="11.2-迁移的四个动作" tabindex="-1">11.2 迁移的四个动作 <a class="header-anchor" href="#11.2-迁移的四个动作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><strong>第一步：设备树补属性。</strong> 原来平台代码里写死的编号，改写成 <code>xxx-gpios = &lt;&amp;ctrl pin flags&gt;</code>。这层不做，后面全白搭。</p>
 <p><strong>第二步：全局编号换 desc 指针。</strong> 私有结构体里 <code>unsigned int reset_gpio;</code> 改成 <code>struct gpio_desc *reset;</code>。</p>
@@ -1956,12 +1949,12 @@ GPIO C base -&gt; S3C2410_GPC(0) = 32 + 32 + 0 = 64
 <td>开源输出</td>
 </tr>
 <tr>
-<td><code>GPIO_SLEEP_MAY_LOSE_VALUE</code></td>
-<td>睡眠可能丢值，置 <code>FLAG_TRANSITORY</code></td>
+<td><code>GPIO_PERSISTENT</code></td>
+<td>睡眠保持值（默认）</td>
 </tr>
 <tr>
-<td><code>GPIO_SLEEP_MAINTAIN_VALUE</code></td>
-<td>睡眠保持值，5.x 新增，5.2.8 未验证</td>
+<td><code>GPIO_TRANSITORY</code></td>
+<td>睡眠可能丢值，置 <code>FLAG_TRANSITORY</code></td>
 </tr>
 </tbody>
 </table></div><h3 id="12.3-of_get_named_gpio编号时代的接口" tabindex="-1">12.3 of_get_named_gpio：编号时代的接口 <a class="header-anchor" href="#12.3-of_get_named_gpio编号时代的接口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2033,9 +2026,7 @@ gpio_direction_input(gpio);
 <li>属性名有特殊规则，不想走 <code>con_id</code> 的拼接。</li>
 <li>要在 <code>dev</code> 正式 probe 之前取值。</li>
 </ul>
-<p>实现上它走 <code>of_get_named_gpiod_flags()</code> → <code>of_find_gpio()</code> → <code>gpiod_get_index()</code>，最后一样落到 <code>gpiod_request</code>，所以 <code>dflags</code> 里的方向与初值照样会被设置。</p>
-<p>它和 <code>gpiod_get</code> 共用同一套「拼属性名再解析」的逻辑，在 <code>drivers/gpio/gpiolib-of.c</code> 的 <code>of_find_gpio</code> 里。那个函数对 <code>con_id</code> 做多种拼法依次尝试（<code>&lt;con_id&gt;-gpios</code>、<code>&lt;con_id&gt;-gpio</code> 等），这就是为什么两个名字都能匹配。想看确切的尝试顺序，直接读你自己内核里这个函数，比任何文档都准。</p>
-<p>这段是 5.2.8 <code>drivers/gpio/gpiolib-of.c</code> 里 <code>of_find_gpio</code> 的骨架（原文较长，中间的兼容命名尝试省略）。它解释了为什么 <code>gpiod_get(dev, &quot;reset&quot;, ...)</code> 能同时匹配 <code>reset-gpios</code> 和 <code>reset-gpio</code>：函数里对 <code>con_id</code> 做多种拼法依次尝试。想知道确切的尝试顺序，直接读你自己内核里这个函数，比任何文档都准。</p>
+<p>实现上它先用 <code>of_get_named_gpiod_flags()</code> 按传入的 <code>propname</code> 解析出 desc，再 <code>gpiod_request()</code> 并按 <code>dflags</code> 配置方向和初值。<code>gpiod_get</code> 那侧的属性名拼接在 <code>of_find_gpio()</code> 里（<code>drivers/gpio/gpiolib-of.c</code>），它依次尝试 <code>&lt;con_id&gt;-gpios</code> 和 <code>&lt;con_id&gt;-gpio</code> 两种后缀；<code>gpiod_get_from_of_node</code> 不经过这一步，也不拼后缀，属性名必须原样传对。想看确切的尝试顺序，直接读目标内核里的这个函数。</p>
 <h3 id="12.5-从-device-到-of_node" tabindex="-1">12.5 从 device 到 of_node <a class="header-anchor" href="#12.5-从-device-到-of_node"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>gpiod_get</code> 内部拿的 <code>np</code> 是 <code>dev-&gt;of_node</code>。有几个 API 会把它写成 <code>dev_of_node(dev)</code>，5.2.8 上两者等价。如果 <code>dev-&gt;of_node</code> 是 <code>NULL</code>（比如一个 platform device 由板级代码创建而不是 dt），<code>gpiod_get</code> 会退到 ACPI 路径再失败，返回 <code>-ENOENT</code>。</p>
 <p>调试这一层最快的办法是看 debugfs：</p>
@@ -2073,9 +2064,9 @@ gpio_direction_input(gpio);
 <td>5.x 主流方式，<code>irq_find_mapping(domain, offset)</code></td>
 </tr>
 <tr>
-<td>线性 IRQ 基址</td>
-<td><code>chip-&gt;irq.base</code> / 老式 hwirq 直接相加</td>
-<td>已废弃，只在极老的平台代码里</td>
+<td>平台私有换算</td>
+<td>驱动自己的 <code>irq_base + offset</code></td>
+<td>老式做法，<code>irq</code> 子结构出现前常见</td>
 </tr>
 </tbody>
 </table></div><p><code>irq_domain</code> 这一路在 5.2.8 里是默认推荐。<code>gpiochip_add_irqchip()</code> 在注册时把 <code>chip-&gt;irq</code> 子结构转成 domain，<code>gpiod_to_irq</code> 里就是一次 <code>irq_find_mapping()</code>。用 domain 的好处是 hwirq 与 virq 解耦、支持层级 domain（GPIO 挂在 SoC 的二级中断控制器下）、支持 <code>irq_chip</code> 的完整回调。</p>
@@ -2179,7 +2170,7 @@ mount -t sysfs /sys /sys
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>export       gpiochip128  gpiochip32   gpiochip96
 gpiochip0    gpiochip160  gpiochip64   unexport
 </code></pre></div></code></pre>
-<p>名字里的数字就是各 chip 的 <code>base</code>。这正是 <code>base</code> 必须全局唯一的直接理由：两个 chip 撞同一个 base，后注册那个会在 <code>gpiochip_sysfs_register</code> 的 <code>device_create_with_groups</code> 上失败。</p>
+<p>名字里的数字就是各 chip 的 <code>base</code>。<code>base</code> 必须全局唯一：两个 chip 撞同一个 base，后注册的会在 <code>gpiodev_add_to_list</code> 里被 <code>-EBUSY</code> 挡下（日志 <code>GPIO integer space overlap</code>）；sysfs 目录名也直接用 <code>base</code>，重名同样建不出目录。</p>
 <p>进任一 chip 目录，三个只读属性：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2393,7 +2384,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL v2&quot;</span>);
 </tr>
 <tr>
 <td><code>devm_gpiochip_add_data</code> 第三参数传 <code>priv</code></td>
-<td><code>gpiod_get_drvdata</code> 取不到私有数据，多实例驱动没法工作</td>
+<td><code>gpiochip_get_data</code> 取不到私有数据，多实例驱动没法工作</td>
 </tr>
 <tr>
 <td><code>spin_lock</code> 保护的读-改-写</td>
@@ -2470,16 +2461,15 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL v2&quot;</span>);
 </code></pre></div></code></pre>
 <p><code>bgpio_init</code> 做了这些事（<code>drivers/gpio/gpio-mmio.c</code>）：</p>
 <ul>
-<li>把 <code>get</code> 换成 <code>bgpio_get</code>，<code>set</code> 换成 <code>bgpio_set</code>（有 set/clr 寄存器时用它们做原子置位，没有就走读-改-写 + <code>bgpio_lock</code>）；</li>
-<li>把 <code>direction_input</code>/<code>direction_output</code> 换成 <code>bgpio_dir_in</code>/<code>bgpio_dir_out</code>；</li>
-<li>如果传了 <code>dirin</code> 就同时给出 <code>get_direction</code>；</li>
-<li>填 <code>reg_dat</code>/<code>reg_dir_out</code>/<code>bgpio_bits</code>/<code>bgpio_data</code>/<code>bgpio_dir</code> 一堆字段。</li>
+<li>装上 <code>get</code>/<code>set</code> 和对应的 <code>get_multiple</code>/<code>set_multiple</code>：普通数据寄存器走 <code>bgpio_get</code>/<code>bgpio_set</code>（读-改-写 + <code>bgpio_lock</code>），有 set/clr 寄存器时改用对应的置位/清除回调；</li>
+<li>只要传了 <code>dirout</code> 或 <code>dirin</code>，就把 <code>direction_input</code>/<code>direction_output</code> 换成 <code>bgpio_dir_in</code>/<code>bgpio_dir_out</code>，并同时装上 <code>get_direction = bgpio_get_dir</code>；</li>
+<li>填 <code>reg_dat</code>/<code>reg_dir_out</code>/<code>reg_dir_in</code>/<code>bgpio_bits</code>/<code>bgpio_data</code>/<code>bgpio_dir</code> 等字段，<code>request</code> 也设为 <code>bgpio_request</code>（只检查 <code>pin &lt; ngpio</code>）。</li>
 </ul>
 <p><code>sz</code> 参数是寄存器宽度（字节），<code>4</code> 表示 32 位寄存器，于是 <code>bgpio_bits = 4 * 8 = 32</code>。<code>flags</code> 里可以传 <code>BGPIOF_BIG_ENDIAN</code>、<code>BGPIOF_BIG_ENDIAN_BYTE_ORDER</code>、<code>BGPIOF_UNREADABLE_REG_DIR</code>、<code>BGPIOF_NO_OUTPUT</code> 等。</p>
-<p>几处细节值得看：</p>
-<p><strong><code>dirin</code> 传 <code>NULL</code>，<code>dirout</code> 有值。</strong> 这意味着核心不知道方向寄存器的位序，<code>get_direction</code> 不会被装上，注册时那个初始化循环会走 else 分支按 <code>direction_input</code> 猜。想让它准，就把 <code>dirin</code> 也填上（同一个地址也行，只要方向寄存器可读）。</p>
+<p>几处细节看代码：</p>
+<p><strong><code>dirin</code> 传 <code>NULL</code>，<code>dirout</code> 有值。</strong> 只要两个方向寄存器地址里有一个非空，<code>bgpio_init()</code> 就会装上 <code>get_direction = bgpio_get_dir</code>，读 <code>dirout</code> 判断方向（为 1 是输出）。所以这里方向回读是有效的；只有两个都传 <code>NULL</code> 才会省掉 <code>get_direction</code>，注册时回退到按 <code>direction_input</code> 猜。方向寄存器不可读时要用 <code>BGPIOF_UNREADABLE_REG_DIR</code> 让核心改用影子寄存器 <code>bgpio_dir</code>。</p>
 <p><strong><code>devm_platform_ioremap_resource</code> 是 5.0 前后才有的便利函数</strong>，等价于 <code>platform_get_resource</code> + <code>devm_ioremap_resource</code>。5.2.8 上有。往 4.x 移植要改回两步写法。</p>
-<p><strong>它没有 <code>request</code>/<code>free</code> 回调。</strong> 所以这根线申请时会话：核心只置 <code>FLAG_REQUESTED</code>，不会通知 pinctrl。这在纯 GPIO 板子上没问题，在 pinctrl 与 GPIO 共存 的 SoC 上就会缺互斥保护——第十八章讲怎么补。</p>
+<p><strong><code>request</code> 只做范围检查。</strong> <code>bgpio_init()</code> 把 <code>request</code> 设成 <code>bgpio_request</code>（只检查 <code>pin &lt; ngpio</code>），<code>free</code> 仍为空。所以申请这根线时核心只置 <code>FLAG_REQUESTED</code>，不会通知 pinctrl。这在纯 GPIO 板子上没问题，在 pinctrl 与 GPIO 共存的 SoC 上会缺互斥保护，第十八章讲怎么补。</p>
 <p><strong>没有中断能力。</strong> <code>gpiod_to_irq</code> 会返回 <code>-ENXIO</code>（没有 domain 也没有 <code>to_irq</code> 时）。要用中断得自己加 <code>irq</code> 子结构。</p>
 <p>验证这个最小驱动的方式，按顺序三步：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 1. 看有没有注册上</span>
@@ -2498,7 +2488,7 @@ dmesg | grep minigpio
 <span class="hljs-comment"># 3. 看谁占着</span>
 <span class="hljs-built_in">cat</span> /sys/kernel/debug/gpio
 </code></pre></div></code></pre>
-<p>第 2 步的「回读 1」是最有价值的一条：它同时验证了 <code>set</code>、<code>get</code> 和方向寄存器三者对不对。如果读回 0，先怀疑方向寄存器位序（<code>dirout</code> 和 <code>dirin</code> 别搞反），再怀疑配置寄存器位宽。</p>
+<p>第 2 步的「回读 1」最关键：它同时验证了 <code>set</code>、<code>get</code> 和方向寄存器三者对不对。如果读回 0，先怀疑方向寄存器位序（<code>dirout</code> 和 <code>dirin</code> 别搞反），再怀疑配置寄存器位宽。</p>
 <h2 id="十七s3c2440--linux-5.2.8-的控制器实现走读" tabindex="-1">十七、S3C2440 / linux 5.2.8 的控制器实现走读 <a class="header-anchor" href="#十七s3c2440--linux-5.2.8-的控制器实现走读"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前面都是教科书式骨架。这一章看一颗真芯片：S3C2440 在 5.2.8 上的 GPIO 控制器驱动，在 <code>arch/arm/plat-samsung/</code>，属于老式非 DT 平台代码，一个文件同时支持 S3C24xx / S3C64xx / S5P 系列。</p>
 <blockquote>
@@ -2578,7 +2568,7 @@ dmesg | grep minigpio
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 };
 </code></pre></div></code></pre>
-<p>三处值得对照前文：</p>
+<p>三处对照前文：</p>
 <p><strong>两个 <code>base</code> 不同义。</strong> 外层 <code>.base</code> 是寄存器物理地址（<code>S3C2440_GPJCON</code>），<code>.chip.base</code> 是 GPIO 编号。</p>
 <p><strong>GPA 的 <code>ngpio = 27</code> 与实芯片不符。</strong> 27 是 S3C2416 的 GPA 引脚数，S3C2440 是 25（<code>gpio-samsung.h</code> 顶部那张 SoC 对比表）。偏大在功能上无害，是这张表的老毛病。GPA 同时挂着 <code>direction_input = s3c24xx_gpiolib_banka_input</code> 也有历史原因：S3C2416 的 GPA 支持输入。</p>
 <p><strong><code>.irq_base = IRQ_EINT8</code> 挂在 GPG。</strong> GPG0~GPG15 对应 EINT8~EINT23 连续一段，基址加法就够。</p>
@@ -2744,11 +2734,11 @@ core_initcall(samsung_gpiolib_init);
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>素材原文在 <code>output</code> 里第二次写 <code>__raw_writel(dat, base + 0x04)</code>，是冗余的（<code>con</code> 的写入不影响 <code>GPxDAT</code>）；另有一句注释写「写入 10 代表输出」，而 <code>1 &lt;&lt; (offset*2)</code> 写的正是 <code>01</code>。两处都在附录记了一笔。</p>
+<p>5.2.8 原文的 <code>output</code> 末尾还有第二次 <code>__raw_writel(dat, base + 0x04)</code>，上面的摘录省掉了；那次写是冗余的（<code>con</code> 的写入不影响 <code>GPxDAT</code>）。另外 <code>1 &lt;&lt; (offset * 2)</code> 写的是 <code>01</code>（输出），旧资料里若把输出写成 <code>10</code>，那是笔误。</p>
 <p><code>set</code> 与 <code>get</code>：<code>samsung_gpiolib_set</code> 读 <code>base + 0x04</code>、清位、按 value 置位、写回，全程持锁；<code>samsung_gpiolib_get</code> 读 <code>ourchip-&gt;base + 0x04</code>、右移 offset、<code>&amp; 1</code>，不加锁——读-改-写才需要锁。</p>
 <p><code>__raw_readl</code>/<code>__raw_writel</code> 不带内存屏障、不做字节序转换，在 ARM 上等于直接 <code>ldr/str</code>。S3C2440 时代这样写是主流，现代代码改用 <code>readl</code>/<code>writel</code> 或 <code>regmap</code>。这层差异在移植时会冒出来：<code>__raw_*</code> 在 ARM64 上会让编译器不考虑指针别名导致的重排。</p>
 <h3 id="17.7-这一章没有-pinctrl" tabindex="-1">17.7 这一章没有 pinctrl <a class="header-anchor" href="#17.7-这一章没有-pinctrl"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>S3C2440 这段代码完全不含 pinctrl：复用配置就是 <code>samsung_gpio_cfg</code> 那组函数指针直接写 <code>GPxCON</code>。原因是 pinctrl 子系统 2012 年才成型，这段代码比它早。现代三星平台（Exynos 之后）走 <code>pinctrl-samsung.c</code>，GPIO 功能由 pinctrl 提供，<code>gpio-samsung.c</code> 退场。</p>
+<p>S3C2440 这段代码完全不含 pinctrl：复用配置就是 <code>samsung_gpio_cfg</code> 那组函数指针直接写 <code>GPxCON</code>。原因是 pinctrl 子系统到 2011 年前后才成型，这段代码比它早。现代三星平台（Exynos 之后）走 <code>pinctrl-samsung.c</code>，GPIO 功能由 pinctrl 提供，<code>gpio-samsung.c</code> 退场。</p>
 <p>这就是本篇把「legacy 控制器」和「现代控制器」分开讲的原因：硬件上是同一件事，软件上隔了两代架构。</p>
 <h2 id="十八gpio-子系统与-pinctrl-的关系" tabindex="-1">十八、GPIO 子系统与 pinctrl 的关系 <a class="header-anchor" href="#十八gpio-子系统与-pinctrl-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>一句话：<strong>pinctrl 决定这根脚「干什么用」，gpiolib 决定这根脚「电平是多少」</strong>。两者是同一块硅、两套视图。</p>
@@ -2873,7 +2863,7 @@ gpioa:</span> <span class="hljs-title class_">gpio@0xe01b0000</span> <span class
 <td>只判断这个 pin 当前有没有被别的 function 占用，做仲裁</td>
 </tr>
 </tbody>
-</table></div><p>这样 <code>gpio_request_enable</code> 里只做互斥检查并记下占用状态，寄存器操作全留在 gpio 侧。S3C2440 那种老的 <code>samsung_gpio_cfg</code> 走的是另一个极端——复用全在 pinctrl 那一层（当年还没 pinctrl 时就是 gpio 驱动自己干）。</p>
+</table></div><p>这样 <code>gpio_request_enable</code> 里只做互斥检查并记下占用状态，寄存器操作全留在 gpio 侧。S3C2440 那种老的 <code>samsung_gpio_cfg</code> 是另一个极端：当时还没有 pinctrl，复用配置由平台 GPIO 代码自己写 <code>GPxCON</code>。</p>
 <h3 id="18.6-没有-gpio-ranges-会怎样" tabindex="-1">18.6 没有 gpio-ranges 会怎样 <a class="header-anchor" href="#18.6-没有-gpio-ranges-会怎样"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2986,9 +2976,8 @@ CONFIG_GPIOLIB_IRQCHIP=y       # 用 gpio_irq_chip 时
 CONFIG_PINCTRL=y               # 有 pinctrl 时
 CONFIG_OF_GPIO=y               # 走设备树时
 </code></pre></div></code></pre>
-<p>有用的启动参数与开关：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>gpiolib_dbg                      # 打开 gpiolib 动态调试
-dyndbg=&quot;file drivers/gpio/* +p&quot;  # 只开 gpio 目录的动态调试
+<p>有用的调试开关：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>dyndbg=&quot;file drivers/gpio/* +p&quot;  # 只开 gpio 目录的动态调试
 </code></pre></div></code></pre>
 <p><code>dyndbg</code> 在 5.2.8 上可用，需要 <code>CONFIG_DYNAMIC_DEBUG</code>。打开后 <code>gpiod_dbg</code>、<code>chip_dbg</code> 那些平时不出的日志会出现在 <code>dmesg</code> 里。</p>
 <h3 id="19.4-用户态验收" tabindex="-1">19.4 用户态验收 <a class="header-anchor" href="#19.4-用户态验收"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -3009,7 +2998,7 @@ dyndbg=&quot;file drivers/gpio/* +p&quot;  # 只开 gpio 目录的动态调试
 </code></pre></div></code></pre>
 <p>第 3 步的回读只能在「控制器支持输出回读」时有意义。S3C2440 的 <code>GPxDAT</code> 在输出模式下读回的就是输出值，所以能验；有些控制器读回的是引脚实际电平，外部拉低就读到 0，别误判成 bug。</p>
 <h3 id="19.5-一个真实的排查顺序" tabindex="-1">19.5 一个真实的排查顺序 <a class="header-anchor" href="#19.5-一个真实的排查顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>假设「LED 不亮」。按这个顺序走，五分钟定位：</p>
+<p>假设「LED 不亮」，按这个顺序排查：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>① 控制器注册了吗？      dmesg | grep -i gpiochip        没有 → 驱动没编进去 / dt status 不对
 ② 线在不在这台芯片上？  cat /sys/kernel/debug/gpio       没有这一行 → 编号算错 / chip 没起来
 ③ 谁占着这根线？        同上，看 label                   是 sysfs → 有人忘了 unexport
@@ -3063,7 +3052,7 @@ dyndbg=&quot;file drivers/gpio/* +p&quot;  # 只开 gpio 目录的动态调试
 <tr>
 <td>6</td>
 <td><code>devm_gpiochip_add_data(dev, gc, NULL)</code></td>
-<td>第三参数传私有数据，否则 <code>gpiod_get_drvdata</code> 拿不到</td>
+<td>第三参数传私有数据，否则 <code>gpiochip_get_data</code> 拿不到</td>
 </tr>
 <tr>
 <td>7</td>
@@ -3152,7 +3141,7 @@ dyndbg=&quot;file drivers/gpio/* +p&quot;  # 只开 gpio 目录的动态调试
 </tr>
 <tr>
 <td>24</td>
-<td><code>enabled</code>/<code>disable</code> 回调</td>
+<td><code>enable</code>/<code>disable</code> 回调</td>
 <td>5.2.8 已删，用 <code>request</code>/<code>free</code></td>
 </tr>
 <tr>

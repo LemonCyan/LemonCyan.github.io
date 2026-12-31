@@ -191,7 +191,7 @@
                   
                   <div class="article-body">
                     <h2 id="一前言" tabindex="-1">一、前言 <a class="header-anchor" href="#一前言"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>本文以类似 hello world 这样的简单程序为例，描述了动态连接的概念。第二章描述了整个动态链接的大概过程，随后的两章解析了程序访问动态库中的数据和调用动态库中函数的过程。</p>
+<p>本文以类似 hello world 这样的简单程序为例，描述了动态链接的概念。第二章描述了整个动态链接的大概过程，随后的两章解析了程序访问动态库中的数据和调用动态库中函数的过程。</p>
 <p>注意：阅读本文之前需要先了解 relocatable object file、静态链接以及动态库和 PIC 这些内容。</p>
 <h2 id="二动态链接的过程概述" tabindex="-1">二、动态链接的过程概述 <a class="header-anchor" href="#二动态链接的过程概述"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>下面的图展示了动态链接的过程：</p>
@@ -225,7 +225,7 @@
 <p>运行模块内的符号访问是不需要特别关注的，例如上面的这个程序，如果自己定义的一个全局变量 ppp 并在 main 函数中访问。在这种情况下，编译成可执行文件的时候，ppp 的地址已经确定了，因此可以 main 函数的尾部定义一个 ppp 地址的 memory（在 .text section），然后使用 PC-relative 类型的访问获取 ppp 地址就 OK 了，static linker 在最后生成可执行的 ELF 文件的时候，会把 ppp 的地址写入 code segment，一切都很简单。但是，运行模块之间的符号访问（例如 test.c 程序访问 libfoo 动态库模块的 xxx 全局变量）的情况是怎样的呢？</p>
 <p>我们不看结果，先自己思考一下，然后检查自己思考的是否正确。</p>
 <p>由于 xxx 符号没有确定 running address，考虑通过 GOT 来完成对 xxx 的访问。static linker 生成动态链接的 test 可执行程序的时候，应该可以确定 GOT 的地址以及 xxx 符号在 GOT 中的 offset，这时候，static linker 会在 data segment 中创建一个 GOT，并且包括一个关于 xxx 符号的 entry（当然，这时候，GOT 中的 xxx 符号的 entry 不可能写入正确的 xxx 地址，都还没有确定呢）。虽然编译的时候我们不知道 xxx 的运行地址（动态库 libfoo 可以被加载到任何的地址），但是 dynamic linker 知道啊，因此，在 loading test 这个程序的时候，dynamic linker 可以改写 GOT 中 xxx 符号的 entry，把真实的 runtime 地址写入就 OK 了。</p>
-<p>看起来很完美，不过我们还可以进一步思考一下动态库中的共享情况。多个程序要加载 libfoo 动态库的时候，正文段的共享是没有问题的，因为是 read only 的，虽然加载到不同程序的不同的虚拟地址上去，但是通过页表可以 mapping 到相同的物理地址上，因此，所有进程的 libfoo 动态库的 code segment 只要 copy 一次就 OK 了。不过 libfoo 的 data segment 是 RW 的，因此无法在多个进程中共享，怎么办？每个进程都会将 libfoo 的 data segment mapping 到自己的地址空间，但设定为 Read only，在进程修改该 memory 的内容的时候，产生异常，这时候分配物理内存，copy，建立页表，也就是是利用 linux 的 COW（copy-on-write）技术，可以实现各个进程自己特定的动态库数据区。</p>
+<p>看起来可行，不过动态库的共享情况还需要再想想。多个程序要加载 libfoo 动态库的时候，正文段的共享是没有问题的，因为是 read only 的，虽然加载到不同程序的不同的虚拟地址上去，但是通过页表可以 mapping 到相同的物理地址上，因此，所有进程的 libfoo 动态库的 code segment 只要 copy 一次就 OK 了。不过 libfoo 的 data segment 是 RW 的，因此无法在多个进程中共享，怎么办？每个进程都会将 libfoo 的 data segment mapping 到自己的地址空间，但设定为 Read only，在进程修改该 memory 的内容的时候，产生异常，这时候分配物理内存，copy，建立页表，也就是是利用 linux 的 COW（copy-on-write）技术，可以实现各个进程自己特定的动态库数据区。</p>
 <h3 id="3观察实际的情况" tabindex="-1">3、观察实际的情况 <a class="header-anchor" href="#3观察实际的情况"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>我们看看在程序中是如何访问 xxx 符号的：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>000085cc
@@ -240,8 +240,8 @@ Offset     Info    Type            Sym.Value  Sym. Name
 000107e8  00000114 R_ARM_COPY        000107e8   yyy
 000107ec  00000614 R_ARM_COPY        000107ec   xxx
 </code></pre></div></code></pre>
-<p>R_ARM_COPY 这种类型的重定位信息只是用于 ELF 可执行文件，dynamic linker 看到 R_ARM_COPY 这种类型的重定位信息就知道是在定位动态库中的一个符号，这时候，dynamic linker 会 copy 指定 size（动态连接符号表 .dynsym 中有该符号的 size）的动态库中的 memory 到目标地址（对应 xxx 这个场景就是 0x107ec，也就是 bss section 中的 xxx 符号）。copy 之后，dynamic linker 还会做一件事情，就是把所有访问该符号（包括动态库）的进行重定位，让这些代码使用 0x107ec 来访问 xxx 这个符号。在动态库和位置无关代码文档中，我们知道，动态库代码访问 xxx 变量也是通过 GOT 进行的，dynamic linker 将 xxx 符号对应的 GOT Entry 修改成 0x107ec 即可。</p>
-<p>OK，我们根据实际的观察可以得出结论：动态库中的 data segemnt 中的 data 和 bss section 中的数据并不会直接被进程中的代码访问，虽然它们被 mapping 到了进程的地址空间中去，它们的唯一的作用是作为 initial data copy，也就是说，每次一个依赖该动态库的新进程 loading，动态库被 mapping 到进程，当进程实际访问动态库中的 data 的时候，实际上并没有直接引用到动态库 data segment mapping 的那个虚拟地址上去，实际上，进程也会分配这些内存，但是这些内存的内容会在被访问之前用动态库中的 initial copy 来填充。</p>
+<p>R_ARM_COPY 这种类型的重定位信息只是用于 ELF 可执行文件，dynamic linker 看到 R_ARM_COPY 这种类型的重定位信息就知道是在定位动态库中的一个符号，这时候，dynamic linker 会 copy 指定 size（动态链接符号表 .dynsym 中有该符号的 size）的动态库中的 memory 到目标地址（对应 xxx 这个场景就是 0x107ec，也就是 bss section 中的 xxx 符号）。copy 之后，dynamic linker 还会做一件事情，就是把所有访问该符号的代码（包括动态库里的代码）重定位，让这些代码使用 0x107ec 来访问 xxx 这个符号。在动态库和位置无关代码文档中，我们知道，动态库代码访问 xxx 变量也是通过 GOT 进行的，dynamic linker 将 xxx 符号对应的 GOT Entry 修改成 0x107ec 即可。</p>
+<p>OK，我们根据实际的观察可以得出结论：动态库中的 data segment 中的 data 和 bss section 中的数据并不会直接被进程中的代码访问，虽然它们被 mapping 到了进程的地址空间中去，它们的唯一的作用是作为 initial data copy，也就是说，每次一个依赖该动态库的新进程 loading，动态库被 mapping 到进程，当进程实际访问动态库中的 data 的时候，实际上并没有直接引用到动态库 data segment mapping 的那个虚拟地址上去，实际上，进程也会分配这些内存，但是这些内存的内容会在被访问之前用动态库中的 initial copy 来填充。</p>
 <p>上节中我们思考的方法虽然可行，但是用 COW 技术导致了开销。</p>
 <h2 id="四可执行程序调用动态库中的函数" tabindex="-1">四、可执行程序调用动态库中的函数 <a class="header-anchor" href="#四可执行程序调用动态库中的函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1引言" tabindex="-1">1、引言 <a class="header-anchor" href="#1引言"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>

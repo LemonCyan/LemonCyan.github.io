@@ -192,7 +192,7 @@
                   <div class="article-body">
                     <h2 id="一自旋锁要解决什么问题" tabindex="-1">一、自旋锁要解决什么问题 <a class="header-anchor" href="#一自旋锁要解决什么问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核里最常见的麻烦是这样一屏：一块共享数据，进程上下文在读，中断上下文也在写。</p>
-<p>进程上下文之间的互斥好办，<code>semaphore</code>、<code>mutex</code> 都能干，策略是「抢不到就睡，把 CPU 让出去，等人叫醒」。这套策略在中断上下文里直接失效——那儿没有 task 可以挂，没有 <code>schedule()</code> 可以调，睡下去没人唤醒你。于是需要一种「抢不到也不睡，原地重试」的锁。<code>spinlock</code> 就是这个东西。它的特点四条：</p>
+<p>进程上下文之间的互斥好办，<code>semaphore</code>、<code>mutex</code> 都能干，策略是「抢不到就睡，把 CPU 让出去，等人叫醒」。这套策略在中断上下文里直接失效：那儿没有 task 可以挂，没有 <code>schedule()</code> 可以调，睡下去没人唤醒你。于是需要一种「抢不到也不睡，原地重试」的锁。<code>spinlock</code> 就是这个东西。它的特点四条：</p>
 <ol>
 <li><strong>死等</strong>。冲突时不挂起当前执行流，而是不停重试，直到持锁者放手。</li>
 <li><strong>只允许一个执行流进入</strong>。<code>semaphore</code> 的计数可以大于 1，允许多个执行流同时进入；<code>spinlock</code> 永远只有一个赢家，其余在门口空转。</li>
@@ -255,7 +255,7 @@
 </tbody>
 </table></div><p>三行的差别不是配置差异，是语义差异。第一行连锁变量都不存在，第二行锁变量存在但永远抢得到，第三行才是真锁。后面第四、五、六章分别把这三行摊开。</p>
 <h2 id="二自旋锁与睡眠为什么它不能睡" tabindex="-1">二、自旋锁与睡眠：为什么它不能睡 <a class="header-anchor" href="#二自旋锁与睡眠为什么它不能睡"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>一句话版本：<strong>持锁者睡下去，等锁的人就永远等不到释放。</strong></p>
+<p>原因就一条：<strong>持锁者睡下去，等锁的人就永远等不到释放。</strong></p>
 <p>展开成两条路径。</p>
 <p>路径一，不同 CPU。CPU0 上的 A 持锁后睡了，CPU1 上的 B 在自旋。B 不会自己退出（<code>spin_lock</code> 没有超时），它就一直占着 CPU1 空转。等 A 被唤醒后释放锁，B 才能走。这条路只是浪费，不致命。</p>
 <p>路径二，同一个 CPU。CPU0 上的 A 持锁后睡了，调度器把 C 换上来，C 也要这把锁。于是 C 在 CPU0 上自旋，而唯一能释放锁的 A 正躺在运行队列里等 CPU0。CPU0 被 C 占着不放，A 永远上不来，这一个 CPU 直接锁死。素材 5 把这个叫「第二种死锁」，描述得很准：</p>
@@ -298,7 +298,7 @@ down()                              信号量，睡
 <p><code>include/linux/spinlock_types_up.h</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span> } <span class="hljs-type">arch_spinlock_t</span>;
 </code></pre></div></code></pre>
-<p>什么都没有，一切皆空。这跟第四章的分析对得上：单核非抢占下根本不需要锁变量。空结构体在 C 里占 1 字节（GCC 扩展），不占实际存储，关键是让 <code>&amp;lock-&gt;rlock.raw_lock</code> 这类表达式还能编译通过。</p>
+<p>什么都没有，不占存储。GCC 的 C 扩展里空结构体 <code>sizeof</code> 为 0（C++ 里才是 1），关键是让 <code>&amp;lock-&gt;rlock.raw_lock</code> 这类表达式还能编译通过。</p>
 <h3 id="arm32ticket-的双字段" tabindex="-1">ARM32：ticket 的双字段 <a class="header-anchor" href="#arm32ticket-的双字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>arch/arm/include/asm/spinlock_types.h</code>（3.x）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">typedef</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> {</span>
@@ -419,7 +419,7 @@ do { \
 <p>也就是说，<strong>抢占式单核上，<code>spin_lock()</code> 等价于「禁止内核抢占」，没有自旋</strong>。锁变量存在，但永远不会被争用，<code>arch_spin_lock()</code> 在 UP 上压根不会被调用。</p>
 <p><code>barrier()</code> 不能省。它挡住编译器把临界区里的访存重排到 <code>preempt_count_inc()</code> 之前，也挡住把锁外的访存挪进临界区。</p>
 <h3 id="那个永久-spin的场景" tabindex="-1">那个「永久 spin」的场景 <a class="header-anchor" href="#那个永久-spin的场景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>素材 1 用这个例子说明为什么要禁抢占：进程 A 在系统调用里访问共享资源 R；A 访问到一半中断来了，中断唤醒了沉睡的、优先级更高的 B；中断返回现场时发生进程切换，B 跑起来也要访问 R；B 去拿 <code>spin_lock</code>，锁在 A 手里，B 自旋。如果 A 和 B 在不同 CPU 上，这没问题：A 会继续跑并释放锁，B 转两圈就拿到了。但在单核上，A 被 B 顶掉了，A 跑不了，锁放不掉，B 永远自旋——CPU 卡死。</p>
+<p>素材 1 用这个例子说明为什么要禁抢占：进程 A 在系统调用里访问共享资源 R；A 访问到一半中断来了，中断唤醒了沉睡的、优先级更高的 B；中断返回现场时发生进程切换，B 跑起来也要访问 R；B 去拿 <code>spin_lock</code>，锁在 A 手里，B 自旋。如果 A 和 B 在不同 CPU 上，这没问题：A 会继续跑并释放锁，B 转两圈就拿到了。但在单核上，A 被 B 顶掉了，A 跑不了，锁放不掉，B 永远自旋，CPU 卡死。</p>
 <p><code>preempt_disable()</code> 就是切断第 3 步的：A 持锁期间抢占计数非零，中断返回时切不了人，B 只能等 A 出临界区。所以「永久 spin」在本 CPU 上被排除了。</p>
 <h3 id="还有一个残留的口子" tabindex="-1">还有一个残留的口子 <a class="header-anchor" href="#还有一个残留的口子"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>preempt_disable()</code> 只关抢占，不关中断，中断照常进来。如果中断处理程序也要这把锁，第四章分析过：UP 下没有自旋，ISR 直接穿墙，数据错乱。所以「中断会不会碰这块数据」这个问题必须由你自己回答，答案是「会」就得升到 <code>spin_lock_irq()</code>。关抢占只是挡「进程偷进程」，挡不了「中断偷进程」。</p>
@@ -514,7 +514,7 @@ do { \
 
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> raw_spin_lock(lock)    _raw_spin_lock(lock)</span>
 </code></pre></div></code></pre>
-<p>分叉点在 <code>_raw_spin_lock</code>。它有两个实现，由 <code>spinlock.h</code> 按 <code>CONFIG_SMP</code> 选一个 include 进来：单核用 <code>include/linux/spinlock_api_up.h</code>，多核用 <code>kernel/locking/spinlock.c</code>。这也是为什么不能直接 include <code>spinlock_api_up.h</code>——它依赖外层的配置判断。</p>
+<p>分叉点在 <code>_raw_spin_lock</code>。<code>spinlock.h</code> 按 <code>CONFIG_SMP</code> 选择引入哪个头：单核用 <code>include/linux/spinlock_api_up.h</code>（<code>_raw_spin_lock</code> 是宏）；多核引入 <code>include/linux/spinlock_api_smp.h</code>（<code>__raw_spin_lock</code> 内联，<code>_raw_spin_lock</code> 只有声明），后者的函数体在 <code>kernel/locking/spinlock.c</code>。这也是为什么不能直接 include <code>spinlock_api_up.h</code>：它依赖外层的配置判断。</p>
 <h3 id="up-分支与-smp-分支" tabindex="-1">UP 分支与 SMP 分支 <a class="header-anchor" href="#up-分支与-smp-分支"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/spinlock_api_up.h —— 单核 */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> _raw_spin_lock(lock)            __LOCK(lock)</span>
@@ -525,7 +525,7 @@ do { \
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> ___LOCK(lock) \
   do { __acquire(lock); (void)(lock); } while (0)</span>
 </code></pre></div></code></pre>
-<p><code>___LOCK()</code> 在 non-debug 版本里是空的，<code>__acquire()</code> 只在 sparse 检查时有意义。UP 上整个 <code>spin_lock()</code> 就剩一句 <code>preempt_disable()</code>。素材 3 提到的 debug 版（<code>spinlock_up.h</code>）会在 <code>___LOCK</code> 里加锁状态校验和持有者记录，依然不加自旋——UP 上没有第二个 CPU 跟你抢。</p>
+<p><code>___LOCK()</code> 在 non-debug 版本里是空的，<code>__acquire()</code> 只在 sparse 检查时有意义。UP 上整个 <code>spin_lock()</code> 就剩一句 <code>preempt_disable()</code>。素材 3 提到的 debug 版（<code>spinlock_up.h</code>）会在 <code>___LOCK</code> 里加锁状态校验和持有者记录，依然不加自旋，UP 上没有第二个 CPU 跟你抢。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* kernel/locking/spinlock.c —— 多核 */</span>
 <span class="hljs-type">void</span> __lockfunc _raw_spin_lock(<span class="hljs-type">raw_spinlock_t</span> *lock)
 {
@@ -556,7 +556,7 @@ do {                                                            \
         lock_acquired(&amp;(_lock)-&gt;dep_map, _RET_IP_);             \
 } while (0)</span>
 </code></pre></div></code></pre>
-<p>名字里带 <code>CONTENDED</code>，但<strong>没开 <code>CONFIG_LOCK_STAT</code></strong> 时它只是 <code>#define LOCK_CONTENDED(_lock, try, lock)  lock(_lock)</code>。开了统计才走上面那个「先 try 一次、失败记一笔 contended、再死等」的版本。所以未开统计时 <code>do_raw_spin_trylock()</code> 根本不会被调用——<code>spin_lock()</code> 一上来就是死等，不是先试后等。<code>lock_contended()</code> / <code>lock_acquired()</code> 只负责记录「这把锁被等过几次、等了多久」。</p>
+<p>名字里带 <code>CONTENDED</code>，但<strong>没开 <code>CONFIG_LOCK_STAT</code></strong> 时它只是 <code>#define LOCK_CONTENDED(_lock, try, lock)  lock(_lock)</code>。开了统计才走上面那个「先 try 一次、失败记一笔 contended、再死等」的版本。所以未开统计时 <code>do_raw_spin_trylock()</code> 根本不会被调用：<code>spin_lock()</code> 一上来就是死等，不是先试后等。<code>lock_contended()</code> / <code>lock_acquired()</code> 只负责记录「这把锁被等过几次、等了多久」。</p>
 <h3 id="do_raw_spin_lock两个版本" tabindex="-1">do_raw_spin_lock：两个版本 <a class="header-anchor" href="#do_raw_spin_lock两个版本"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>同名函数有两个实现，取决于 <code>CONFIG_DEBUG_SPINLOCK</code>。<strong>non-debug</strong> 版本在 <code>include/linux/spinlock.h</code>，是内联的：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">do_raw_spin_lock</span><span class="hljs-params">(<span class="hljs-type">raw_spinlock_t</span> *lock)</span> __<span class="hljs-title function_">acquires</span><span class="hljs-params">(lock)</span>
@@ -578,7 +578,7 @@ do {                                                            \
         debug_spin_lock_after(lock);
 }
 </code></pre></div></code></pre>
-<p><code>debug_spin_lock_before()</code> 检查锁是不是已经被当前 CPU 持有（递归加锁会直接报错而不是卡死），<code>debug_spin_lock_after()</code> 记下持有者，<code>mmiowb_spin_lock()</code> 处理 MMIO 写序。注释那句值得读：<strong>内核靠 NMI watchdog 检测锁死，不再在锁内部做周期性检测</strong>，因为在不公平的锁上做检测本身会引入新问题。素材 3 给的是 debug 版，素材 1 给的是 non-debug 版，两份都对，只是配置不同。</p>
+<p><code>debug_spin_lock_before()</code> 检查锁是不是已经被当前 CPU 持有（递归加锁会直接报错而不是卡死），<code>debug_spin_lock_after()</code> 记下持有者，<code>mmiowb_spin_lock()</code> 处理 MMIO 写序。注释那句说得很直白：<strong>内核靠 NMI watchdog 检测锁死，不再在锁内部做周期性检测</strong>，因为在不公平的锁上做检测本身会引入新问题。素材 3 给的是 debug 版，素材 1 给的是 non-debug 版，两份都对，只是配置不同。</p>
 <h3 id="最后一跳与一张表" tabindex="-1">最后一跳与一张表 <a class="header-anchor" href="#最后一跳与一张表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>到 <code>arch_spin_lock</code> 就彻底交给架构了，ARM32 / ARM64 的实现在第十一章展开。</p>
 <div class="table-wrap"><table><thead>
@@ -698,7 +698,7 @@ spin_unlock_bh()     = spin_unlock() + local_bh_enable()
 <h3 id="还有-trylock" tabindex="-1">还有 trylock <a class="header-anchor" href="#还有-trylock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">spin_trylock</span><span class="hljs-params">(<span class="hljs-type">spinlock_t</span> *lock)</span>;
 </code></pre></div></code></pre>
-<p>抢到返回 1，抢不到返回 0，<strong>不自旋</strong>。它同样会 <code>preempt_disable()</code>，但返回 0 时抢占计数已经被减回去了，你不用管；返回 1 就正常走 <code>spin_unlock()</code>。用处是「宁可走备用路径，也不要卡在这里」——比如中断处理程序想拿一把会被长时间持有的锁，拿不到就丢进队列延后处理。</p>
+<p>抢到返回 1，抢不到返回 0，<strong>不自旋</strong>。它同样会 <code>preempt_disable()</code>，但返回 0 时抢占计数已经被减回去了，你不用管；返回 1 就正常走 <code>spin_unlock()</code>。用处是「宁可走备用路径，也不要卡在这里」：比如中断处理程序想拿一把会被长时间持有的锁，拿不到就丢进队列延后处理。</p>
 <h3 id="一个容易踩的坑解锁顺序" tabindex="-1">一个容易踩的坑：解锁顺序 <a class="header-anchor" href="#一个容易踩的坑解锁顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>spin_unlock_irqrestore(lock, flags)</code> 展开到 <code>__raw_spin_unlock_irqrestore()</code> 是<strong>先解锁，后恢复中断状态</strong>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> spin_unlock_irqrestore(lock, flags) \
@@ -730,9 +730,9 @@ do {                                    \
 <p><code>spin_lock_irq()</code> 只在你能百分百确定「进这里时中断必然是开的」时才能用。驱动里这种情况少，所以内核代码里 <code>spin_lock_irqsave</code> 的出现频率远高于 <code>spin_lock_irq</code>。</p>
 <h3 id="素材-1-那个牛刀杀鸡的说法" tabindex="-1">素材 1 那个「牛刀杀鸡」的说法 <a class="header-anchor" href="#素材-1-那个牛刀杀鸡的说法"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>素材 1 讨论 softirq 场景时写：用 <code>spin_lock</code> + 关本地中断当然能保护，但拿牛刀杀鸡，<code>local_bh_disable()</code> 就够了。</p>
-<p>这个判断是对的。软中断不会在硬中断上下文之外异步打断你，它只在硬中断退出、或 <code>local_bh_enable()</code>、或 ksoftirqd 调度时执行。关掉 bh 就把它挡在门外了，不需要连硬中断一起关。关硬中断的代价更高——它会让整个系统的中断响应变差。</p>
+<p>这个判断是对的。软中断不会在硬中断上下文之外异步打断你，它只在硬中断退出、或 <code>local_bh_enable()</code>、或 ksoftirqd 调度时执行。关掉 bh 就把它挡在门外了，不需要连硬中断一起关。关硬中断的代价更高，它会让整个系统的中断响应变差。</p>
 <h3 id="一个跨平台的反直觉要求" tabindex="-1">一个跨平台的反直觉要求 <a class="header-anchor" href="#一个跨平台的反直觉要求"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>素材 3 提了一条，值得单独抄出来：<strong>即便你在单核上写代码，也要按多核来想</strong>。它的例子是：单核上「进程里用 <code>spin_lock_irqsave</code>，中断里不调 <code>spin_lock</code>」也能工作，因为 <code>spin_lock_irqsave</code> 已经保证本 CPU 的 ISR 跑不了。但换到多核，<code>spin_lock_irqsave</code> 关的是本 CPU 的中断，别的 CPU 上的同一个中断照样能进来，两边同时改数据。所以中断处理程序里也必须调 <code>spin_lock</code>。这条规则不分架构：<strong>只要进程和中断共享数据，两侧都要加锁，进程侧加 irqsave</strong>。</p>
+<p>素材 3 提了一条，单独抄出来：<strong>即便你在单核上写代码，也要按多核来想</strong>。它的例子是：单核上「进程里用 <code>spin_lock_irqsave</code>，中断里不调 <code>spin_lock</code>」也能工作，因为 <code>spin_lock_irqsave</code> 已经保证本 CPU 的 ISR 跑不了。但换到多核，<code>spin_lock_irqsave</code> 关的是本 CPU 的中断，别的 CPU 上的同一个中断照样能进来，两边同时改数据。所以中断处理程序里也必须调 <code>spin_lock</code>。这条规则不分架构：<strong>只要进程和中断共享数据，两侧都要加锁，进程侧加 irqsave</strong>。</p>
 <h2 id="十中断上下文里用普通-spin_lock-会死锁的那一幕" tabindex="-1">十、中断上下文里用普通 spin_lock 会死锁的那一幕 <a class="header-anchor" href="#十中断上下文里用普通-spin_lock-会死锁的那一幕"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把这一场完整走一遍，它是最容易犯、后果最重的一个错。</p>
 <h3 id="布景" tabindex="-1">布景 <a class="header-anchor" href="#布景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -776,9 +776,10 @@ do {                                    \
 }
 </code></pre></div></code></pre>
 <p>第 1 步之后 <code>local_irq_save()</code> 把 CPU0 的中断关了。第 2 步的中断落不到 CPU0 上，会被路由到别的 CPU（SMP 下由中断控制器的亲和性设置决定），或者挂起到中断重新使能。A 安稳地把 <code>counter</code> 写完、放锁、恢复中断，中断此时才进来，锁是自由的，<code>p_handler()</code> 一次拿到。</p>
-<p>关键在于：<strong>关中断这个动作必须和拿锁在一起</strong>。分开放（先 <code>local_irq_disable()</code> 再 <code>spin_lock()</code>）功能上等价，但解锁时容易配错——<code>spin_unlock_irqrestore()</code> 会替你按正确顺序做「放锁、恢复中断」两件事。</p>
+<p>关键在于：<strong>关中断这个动作必须和拿锁在一起</strong>。分开放（先 <code>local_irq_disable()</code> 再 <code>spin_lock()</code>）功能上等价，但解锁时容易配错：<code>spin_unlock_irqrestore()</code> 会替你按正确顺序做「放锁、恢复中断」两件事。</p>
 <h3 id="中断侧为什么用裸-spin_lock" tabindex="-1">中断侧为什么用裸 spin_lock <a class="header-anchor" href="#中断侧为什么用裸-spin_lock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>p_handler()</code> 保持 <code>spin_lock()</code> 就好。它运行时本 CPU 中断是关的，自己不会再被打断（NMI 除外，NMI 不能拿普通 spinlock，这是另一条规矩）。它要防的是别的 CPU 上的进程 A，独占指令已经够了。中断侧写成 <code>spin_lock_irqsave()</code> 不会错，只是白干——白白保存恢复一次中断状态。### 那一幕的变体：软中断</p>
+<p><code>p_handler()</code> 保持 <code>spin_lock()</code> 就好。它运行时本 CPU 中断是关的，自己不会再被打断（NMI 除外，NMI 不能拿普通 spinlock，这是另一条规矩）。它要防的是别的 CPU 上的进程 A，独占指令已经够了。中断侧写成 <code>spin_lock_irqsave()</code> 不会错，只是白干，白白保存恢复一次中断状态。</p>
+<h3 id="那一幕的变体软中断" tabindex="-1">那一幕的变体：软中断 <a class="header-anchor" href="#那一幕的变体软中断"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>把 handler 换成 tasklet，进程侧用 <code>spin_lock_bh()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">p_tasklet</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> data)</span>
 {
@@ -794,7 +795,7 @@ do {                                    \
     spin_unlock_bh(&amp;lock);
 }
 </code></pre></div></code></pre>
-<p>同样的道理。<code>local_bh_disable()</code> 之后本 CPU 上的软中断被推迟到 <code>local_bh_enable()</code> 之后再跑，那时锁已经放了。不用关硬中断，代价小得多。这里误用 <code>spin_lock()</code> 的话，进程 A 在临界区里被软中断打断，tasklet 里 <code>spin_lock</code> 自旋，A 跑不了——同一个死锁，只是触发源从硬中断换成软中断。</p>
+<p>同样的道理。<code>local_bh_disable()</code> 之后本 CPU 上的软中断被推迟到 <code>local_bh_enable()</code> 之后再跑，那时锁已经放了。不用关硬中断，代价小得多。这里误用 <code>spin_lock()</code> 的话，进程 A 在临界区里被软中断打断，tasklet 里 <code>spin_lock</code> 自旋，A 跑不了，同一个死锁，只是触发源从硬中断换成软中断。</p>
 <h2 id="十一spinlock-在-arm-上的实现ldrexstrex-与-wfe" tabindex="-1">十一、spinlock 在 ARM 上的实现：ldrex/strex 与 wfe <a class="header-anchor" href="#十一spinlock-在-arm-上的实现ldrexstrex-与-wfe"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>ARM 的独占访问机制是这套东西的硬件基础，先讲清楚它，后面的 ticket 汇编才读得懂。</p>
 <h3 id="ldrex--strex-干了什么" tabindex="-1">ldrex / strex 干了什么 <a class="header-anchor" href="#ldrex--strex-干了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -818,7 +819,7 @@ do {                                    \
 <blockquote>
 <p>A memory barrier is required after we get a lock, and before we release it, because V6 CPUs are assumed to have weakly ordered memory.</p>
 </blockquote>
-<p>拿到锁之后必须有一条屏障，否则临界区里的访存会被重排到锁之前执行——锁还没真正到手，数据已经被改了。释放锁之前同样需要。</p>
+<p>拿到锁之后必须有一条屏障，否则临界区里的访存会被重排到锁之前执行：锁还没真正到手，数据已经被改了。释放锁之前同样需要。</p>
 <p>ARMv8 引入的 Load-Acquire / Store-Release 语义可以用指令自带屏障替换显式 <code>dmb</code>：<code>ldaxr</code> 是 load + acquire，保证这条 load 之后的指令在所有 observer 看来都在它之后执行；<code>stlrh</code> / <code>stlr</code> 是 store + release，保证这条 store 之前的指令都在它之前完成。</p>
 <p>省一条 <code>dmb</code> 在锁这种每纳秒都在跑的热路径上不是小事。这就是为什么 ARM64 的 <code>arch_spin_lock()</code> 结尾没有 <code>smp_mb()</code>，而 ARM32 有。</p>
 <h2 id="十二ticket-spinlock为什么要排队" tabindex="-1">十二、ticket spinlock：为什么要排队 <a class="header-anchor" href="#十二ticket-spinlock为什么要排队"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -830,7 +831,7 @@ do {                                    \
 <p>规则三条：拿锁时原子地把 <code>next</code> 加一，自己留下旧的 <code>next</code> 值作为自己的号；然后轮询 <code>owner</code> 是否等于自己的号，等于就进临界区，不等就继续等；释放锁时 <code>owner</code> 加一，下一个人的号就对上了。因为发号是原子的（<code>ldrex</code>/<code>strex</code>），不会有两个 CPU 拿到同一个号。所以<strong>严格先来先得</strong>，饿死在这里不存在。</p>
 <h3 id="用餐馆讲一遍" tabindex="-1">用餐馆讲一遍 <a class="header-anchor" href="#用餐馆讲一遍"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>素材 1 用「九毛九只有一张桌子」打比方，我们沿用。最开始 <code>slock = 0</code>，<code>owner = next = 0</code>，两者相等表示空闲。</p>
-<p>第一个人来（thread 调 <code>spin_lock</code>），看到 <code>owner == next</code>，直接入席，同时 <code>next++</code> 变成 1——「下一个人来，给他 1 号」。这个人吃得快，没人竞争就 <code>spin_unlock</code>，<code>owner++</code> 变成 1，表示「1 号可以入席了」。</p>
+<p>第一个人来（thread 调 <code>spin_lock</code>），看到 <code>owner == next</code>，直接入席，同时 <code>next++</code> 变成 1：「下一个人来，给他 1 号」。这个人吃得快，没人竞争就 <code>spin_unlock</code>，<code>owner++</code> 变成 1，表示「1 号可以入席了」。</p>
 <p>1 号来了，取号拿到 1，<code>next++</code> 变成 2。1 号吃饭巨慢（thread 不该长期持锁，但存在）。期间 2 号、3 号、4 号陆续来，依次拿到 2、3、4，<code>next</code> 一路涨到 5，<code>owner</code> 停在 1 不动，所有人都在门口等。1 号终于吃完，<code>spin_unlock</code>，<code>owner++</code> 变成 2，2 号看到号对上了入席，3 号、4 号继续等。<code>owner</code> 一次只加一，所以<strong>严格按取号顺序放行</strong>。</p>
 <h3 id="arm32-的-arch_spin_lock" tabindex="-1">ARM32 的 arch_spin_lock <a class="header-anchor" href="#arm32-的-arch_spin_lock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>arch/arm/include/asm/spinlock.h</code>（3.x）：</p>
@@ -867,7 +868,7 @@ do {                                    \
 <li><code>newval = lockval + (1 &lt;&lt; 16)</code>。因为 <code>next</code> 在高 16 位，这等价于 <code>next++</code>。</li>
 <li><code>strex</code> 写回。成功 <code>tmp = 0</code>，失败 <code>tmp = 1</code>。</li>
 <li>失败就 <code>bne 1b</code> 回去重来。这是「取号」的原子操作。</li>
-<li>取完号，比较自己 <code>lockval</code> 里的 <code>next</code>（自己拿到的号）和 <code>owner</code>（服务号）。相等就直接进临界区，一次也没等——无竞争时零开销。</li>
+<li>取完号，比较自己 <code>lockval</code> 里的 <code>next</code>（自己拿到的号）和 <code>owner</code>（服务号）。相等就直接进临界区，一次也没等，无竞争时零开销。</li>
 <li>不相等就 <code>wfe</code> 睡下等 event。谁发 event？持锁者 <code>spin_unlock</code> 时写 <code>owner</code>，第十一章讲过，硬件会自动给在 <code>slock</code> 上做过 exclusive load 的 PE 发 event。</li>
 <li>被唤醒后重新读 <code>owner</code>（用 <code>READ_ONCE</code> 防止编译器把它提到循环外），回到 6 判断。只读 16 位而非整个 <code>slock</code>，虽然两者同在一个 cache line，终究会失效。</li>
 <li><code>smp_mb()</code>，ARM64 上被 acquire/release 指令代替了，ARM32 上必须有。</li>
@@ -955,7 +956,7 @@ do {                                    \
 <p>此时第一个进程释放spinlock，则执行 lock-&gt;tickets.owner++，lock-&gt;tickets.owner=2；
 虽然此时第二个进程和第三个进程都在等待spinlock，但是因为第二个进程的修改了 lockval.tickets.owner，满足了 ...</p>
 </blockquote>
-<p>两处错。<code>owner</code> 从 0 加一得 1，不是 2；真跳到 2，进程 2 的号（1）就被跳过了，进程 3 会先拿到锁，公平性直接消失——而公平性正是 ticket lock 存在的理由。「第二个进程修改了 <code>lockval.tickets.owner</code>」这个说法把方向搞反了：<code>lockval</code> 是每个 CPU 自己的栈上局部变量，别人改不了。进程 2 是在 <code>wfe</code> 循环里<strong>重新读</strong>了 <code>lock-&gt;tickets.owner</code> 并写进自己的 <code>lockval</code>（上面第 8 步），然后重新比较。素材 3 自己给的代码写的就是 <code>lockval.tickets.owner = ACCESS_ONCE(lock-&gt;tickets.owner)</code>，是对的，推演段落写岔了。</p>
+<p>两处错。<code>owner</code> 从 0 加一得 1，不是 2；真跳到 2，进程 2 的号（1）就被跳过了，进程 3 会先拿到锁，公平性直接消失，而公平性正是 ticket lock 存在的理由。「第二个进程修改了 <code>lockval.tickets.owner</code>」这个说法把方向搞反了：<code>lockval</code> 是每个 CPU 自己的栈上局部变量，别人改不了。进程 2 是在 <code>wfe</code> 循环里<strong>重新读</strong>了 <code>lock-&gt;tickets.owner</code> 并写进自己的 <code>lockval</code>（上面第 8 步），然后重新比较。素材 3 自己给的代码写的就是 <code>lockval.tickets.owner = ACCESS_ONCE(lock-&gt;tickets.owner)</code>，是对的，推演段落写岔了。</p>
 <p>素材 3 的汇编逐条表也有问题：它有 13 行，里面 <code>ldrex R0, [R3]</code> 出现了三次、<code>strex R1, R0, [R3]</code> 出现一次（这条在源码里不存在）。那张表把三个 CPU 的执行交织错了位。以上面那张表为准。</p>
 <h3 id="arm64-的-arch_spin_lock" tabindex="-1">ARM64 的 arch_spin_lock <a class="header-anchor" href="#arm64-的-arch_spin_lock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>arch/arm64/include/asm/spinlock.h</code>（4.1.10）：</p>
@@ -1059,12 +1060,12 @@ do {                                    \
     : <span class="hljs-string">&quot;memory&quot;</span>)</span>;
 }
 </code></pre></div></code></pre>
-<p>主体是「读 <code>owner</code>、加一、写回」，三步。<strong>这里不需要 <code>ldrex</code>/<code>strex</code></strong>——一次只有一个执行流在临界区里，只有一个执行流会走到 <code>unlock</code>，<code>owner</code> 的读改写不会被并发。这个推论解释了为什么 <code>unlock</code> 比 <code>lock</code> 短得多。</p>
-<p><code>stlrh</code> 的 <code>l</code> 是 release。它保证临界区里的所有写，在别的 CPU 看来都发生在 <code>owner</code> 更新之前。少了这个，下一个持锁者会先看到 <code>owner</code> 变了、拿锁进临界区，然后才看到上一个持锁者写的数据——数据竞争。<code>ARM64_LSE_ATOMIC_INSN</code> 是个编译期二选一：处理器有 LSE（Large System Extensions，ARMv8.1 引入的原子指令扩展）时用 <code>staddlh</code>（带 release 的原子加）一条搞定，没有就用 <code>ldrh</code>/<code>add</code>/<code>stlrh</code> 三连。前面取号那半段同理，有 LSE 就用 <code>ldadda</code>。</p>
+<p>主体是「读 <code>owner</code>、加一、写回」，三步。<strong>这里不需要 <code>ldrex</code>/<code>strex</code></strong>：一次只有一个执行流在临界区里，只有一个执行流会走到 <code>unlock</code>，<code>owner</code> 的读改写不会被并发。这个推论解释了为什么 <code>unlock</code> 比 <code>lock</code> 短得多。</p>
+<p><code>stlrh</code> 的 <code>l</code> 是 release。它保证临界区里的所有写，在别的 CPU 看来都发生在 <code>owner</code> 更新之前。少了这个，下一个持锁者会先看到 <code>owner</code> 变了、拿锁进临界区，然后才看到上一个持锁者写的数据，数据竞争。<code>ARM64_LSE_ATOMIC_INSN</code> 是个编译期二选一：处理器有 LSE（Large System Extensions，ARMv8.1 引入的原子指令扩展）时用 <code>staddlh</code>（带 release 的原子加）一条搞定，没有就用 <code>ldrh</code>/<code>add</code>/<code>stlrh</code> 三连。前面取号那半段同理，有 LSE 就用 <code>ldadda</code>。</p>
 <h3 id="为什么-arm-至今还是-ticket" tabindex="-1">为什么 ARM 至今还是 ticket <a class="header-anchor" href="#为什么-arm-至今还是-ticket"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>4.2 之后 x86 换成了 qspinlock（MCS 的 4 字节压缩版），ARM 一直留在 ticket。原因不是 ARM 落后，是 qspinlock 依赖 <code>xchg</code> 和 per-CPU 变量布局，在 ARM 上的收益相对小；而 ARM 的 ticket 已经配好了 <code>wfe</code>，空转不烧 CPU，cache 行争用的痛点被削弱了。排队锁的状态机、<code>pending</code> 位、<code>_Q_LOCKED_VAL</code> 那些，本篇不展开，<strong>排队锁见同批另一篇</strong>。</p>
+<p>4.2 之后 x86 换成了 qspinlock（MCS 的 4 字节压缩版），而素材涉及的 4.1 时代 ARM 还是 ticket。原因不是 ARM 落后，是 qspinlock 依赖 <code>xchg</code> 和 per-CPU 变量布局，在 ARM 上的收益相对小；而 ARM 的 ticket 已经配好了 <code>wfe</code>，空转不烧 CPU，cache 行争用的痛点被削弱了。后来 arm64 也换成了 qspinlock（具体版本未验证），但那是素材之后的事了。排队锁的状态机、<code>pending</code> 位、<code>_Q_LOCKED_VAL</code> 那些，本篇不展开，<strong>排队锁见同批另一篇</strong>。</p>
 <h2 id="十三自旋锁保护的边界它保护的是数据不是代码" tabindex="-1">十三、自旋锁保护的边界：它保护的是数据，不是代码 <a class="header-anchor" href="#十三自旋锁保护的边界它保护的是数据不是代码"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>这是误解最多的一条。写下来一句话：<strong>锁保护的是数据实例，不是代码段。</strong></p>
+<p>这是误解最多的一条。记住这一条：<strong>锁保护的是数据实例，不是代码段。</strong></p>
 <p>一条推论会让人不适应：同一个函数可以在两个 CPU 上同时执行，只要它不碰受保护的数据。<code>spin_lock</code> 不负责「让这个函数串行」，它只负责「让通过这把锁访问这份数据的执行流串行」。举两个写错的样子。</p>
 <p><strong>错法一：以为加锁就串行了。</strong></p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-title function_">DEFINE_SPINLOCK</span><span class="hljs-params">(lock)</span>;
@@ -1095,14 +1096,14 @@ do {                                    \
 </code></pre></div></code></pre>
 <p>锁嵌在 <code>queue</code> 里，每个队列一把。一百个队列就是一百把独立的锁，互不干扰。写成函数外的 <code>static DEFINE_SPINLOCK(lock)</code>，一百个队列就抢一把。</p>
 <h3 id="临界区的边界怎么划" tabindex="-1">临界区的边界怎么划 <a class="header-anchor" href="#临界区的边界怎么划"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>标准是「不变量」：临界区要刚好包住「不变量被破坏」的那段窗口，不多不少。链表插入的不变量是「<code>head</code> 的指针和 <code>it-&gt;node</code> 的指针要么都旧、要么都新」，所以 <code>list_add_tail()</code> 整段必须在锁内。插入之后要打印一行日志，那行打印不该在锁内——它不参与不变量，放进去只让临界区变长。</p>
+<p>标准是「不变量」：临界区要刚好包住「不变量被破坏」的那段窗口，不多不少。链表插入的不变量是「<code>head</code> 的指针和 <code>it-&gt;node</code> 的指针要么都旧、要么都新」，所以 <code>list_add_tail()</code> 整段必须在锁内。插入之后要打印一行日志，那行打印不该在锁内，它不参与不变量，放进去只让临界区变长。</p>
 <h3 id="一个反直觉的结论" tabindex="-1">一个反直觉的结论 <a class="header-anchor" href="#一个反直觉的结论"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>自旋锁不阻止任何代码执行，它只让抢不到锁的执行流原地空转。「加了锁」从来不等于「安全了」。安全的充分条件是：<strong>所有访问这份数据的路径，都用了同一把锁</strong>。漏掉一条，锁就等于没加。这也是 <code>CONFIG_DEBUG_SPINLOCK</code> 和 lockdep 存在的理由——它们检查的正是「有没有漏」。</p>
+<p>自旋锁不阻止任何代码执行，它只让抢不到锁的执行流原地空转。「加了锁」从来不等于「安全了」。安全的充分条件是：<strong>所有访问这份数据的路径，都用了同一把锁</strong>。漏掉一条，锁就等于没加。这也是 <code>CONFIG_DEBUG_SPINLOCK</code> 和 lockdep 存在的理由：它们检查的正是「有没有漏」。</p>
 <h2 id="十四嵌套与加锁顺序" tabindex="-1">十四、嵌套与加锁顺序 <a class="header-anchor" href="#十四嵌套与加锁顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="同一把锁不能嵌套" tabindex="-1">同一把锁不能嵌套 <a class="header-anchor" href="#同一把锁不能嵌套"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>已经持有 <code>spin_lock(&amp;lock)</code>，再 <code>spin_lock(&amp;lock)</code> 一次会怎样？</p>
 <p>SMP 上：第二次发现 <code>next != owner</code>，<code>wfe</code> 睡下等自己释放锁，等到天荒地老。这叫自死锁（self-deadlock）。</p>
-<p>UP 上更阴：<code>spin_lock</code> 只做 <code>preempt_disable()</code>，第二次调用照样成功返回，抢占计数变成 2，代码一路跑下去看着没事。等第一次 <code>spin_unlock()</code> 把计数减回 1，锁其实已经「放」了，你的代码却以为还持有——保护漏了。UP 上不报错，只是静默失效。</p>
+<p>UP 上更阴：<code>spin_lock</code> 只做 <code>preempt_disable()</code>，第二次调用照样成功返回，抢占计数变成 2，代码一路跑下去看着没事。等第一次 <code>spin_unlock()</code> 把计数减回 1，锁其实已经「放」了，你的代码却以为还持有，保护漏了。UP 上不报错，只是静默失效。</p>
 <p><code>CONFIG_DEBUG_SPINLOCK</code> 的 <code>debug_spin_lock_before()</code> 专门查这个：它记了持有者，发现当前 CPU 已经持有同一把锁就立刻报错，不让你卡死。这是第七章那个 debug 版本存在的最大价值。<strong>绝不对同一把锁递归加锁。</strong> 需要递归保护的场景说明临界区划分有问题，重新设计。</p>
 <h3 id="多把锁必须定序" tabindex="-1">多把锁必须定序 <a class="header-anchor" href="#多把锁必须定序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>两个临界区各要两把锁，顺序不一致就是 ABBA 死锁：</p>
@@ -1111,7 +1112,8 @@ spin_lock(&amp;a);                spin_lock(&amp;b);
 spin_lock(&amp;b);                spin_lock(&amp;a);
 </code></pre></div></code></pre>
 <p>CPU0 拿到 a 等 b，CPU1 拿到 b 等 a。两边都在自旋，谁都不放，系统挂死。</p>
-<p>规则：<strong>给所有锁排一个全局顺序，任何路径都按这个顺序加锁。</strong> 顺序怎么定都行，关键是要有，且全代码库一致，用「锁的地址大小」「模块内编号」「数据结构层次」都可以，写进注释。内核里成对使用、顺序已经定死的有 <code>mm-&gt;page_table_lock</code> 与 <code>pte_lock</code>、<code>task_struct-&gt;alloc_lock</code> 与 <code>signal-&gt;siglock</code>，这类顺序在内核文档里有记载，改之前要先查。### 嵌套时的 irqsave 变量</p>
+<p>规则：<strong>给所有锁排一个全局顺序，任何路径都按这个顺序加锁。</strong> 顺序怎么定都行，关键是要有，且全代码库一致，用「锁的地址大小」「模块内编号」「数据结构层次」都可以，写进注释。内核里成对使用、顺序已经定死的有 <code>mm-&gt;page_table_lock</code> 与 <code>pte_lock</code>、<code>task_struct-&gt;alloc_lock</code> 与 <code>signal-&gt;siglock</code>，这类顺序在内核文档里有记载，改之前要先查。</p>
+<h3 id="嵌套时的-irqsave-变量" tabindex="-1">嵌套时的 irqsave 变量 <a class="header-anchor" href="#嵌套时的-irqsave-变量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">outer</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
     <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags;
@@ -1130,7 +1132,7 @@ spin_lock(&amp;b);                spin_lock(&amp;a);
     spin_unlock_irqrestore(&amp;b, f2);
 }
 </code></pre></div></code></pre>
-<p>两层各用自己的 <code>flags</code> 变量。图省事共用一个，内层 <code>local_irq_save()</code> 会把「外层已经关了中断」这个事实覆盖掉，外层恢复时就恢复错了。这也是 <code>local_irq_save()</code> 存在的全部理由——它把状态存下来，恢复时按存的值恢复，不是无脑开。</p>
+<p>两层各用自己的 <code>flags</code> 变量。图省事共用一个，内层 <code>local_irq_save()</code> 会把「外层已经关了中断」这个事实覆盖掉，外层恢复时就恢复错了。这也是 <code>local_irq_save()</code> 存在的全部理由：它把状态存下来，恢复时按存的值恢复，不是无脑开。</p>
 <h3 id="lockdep-能查什么" tabindex="-1">lockdep 能查什么 <a class="header-anchor" href="#lockdep-能查什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>CONFIG_PROVE_LOCKING</code>（lockdep）在运行时记录「谁在持有什么锁的时候申请了什么锁」，维护一张锁依赖图。它抓得住的：ABBA 死锁的潜在顺序（还没真死就报）、持有锁时申请另一把已知会冲突的锁、中断上下文与进程上下文的锁使用不一致（靠 <code>spin_lock_irqsave</code> 与 <code>spin_lock</code> 的类别标记推断）、同一把锁递归申请。它抓不住数据竞争本身。锁用对了，代码照样会漏保护某条路径，那个得靠 KCSAN 这类工具。</p>
 <h2 id="十五几道常见的自旋锁问题" tabindex="-1">十五、几道常见的自旋锁问题 <a class="header-anchor" href="#十五几道常见的自旋锁问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1138,7 +1140,7 @@ spin_lock(&amp;b);                spin_lock(&amp;a);
 <h3 id="q1单核上-spin_lock-什么都不做那我写了有什么用" tabindex="-1">Q1：单核上 <code>spin_lock()</code> 什么都不做，那我写了有什么用？ <a class="header-anchor" href="#q1单核上-spin_lock-什么都不做那我写了有什么用"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>在你自己那块单核板子上，确实什么都没做。但代码不是只为一块板子写的。三个理由：跨配置编译（同一份代码在 SMP 配置下需要它）；关抢占这个副作用真实生效，它挡住了内核态抢占；<code>CONFIG_DEBUG_SPINLOCK</code> / lockdep 打开后它是检查器挂载点，能抓出漏保护的路径。省掉它的代价是「在你的板子上能跑，在别人的板子上炸」。</p>
 <h3 id="q2持锁期间我的代码会被打断吗" tabindex="-1">Q2：持锁期间，我的代码会被打断吗？ <a class="header-anchor" href="#q2持锁期间我的代码会被打断吗"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>分三层：<strong>被别的进程抢走</strong>——不会，<code>preempt_disable()</code> 挡住了；<strong>被硬中断打断</strong>——会，<code>spin_lock()</code> 不关中断，除非你用 <code>spin_lock_irq</code> / <code>spin_lock_irqsave</code>；<strong>被软中断打断</strong>——会，除非你用 <code>spin_lock_bh</code>。所以「持锁期间不可打断」这句话只在 <code>spin_lock_irqsave</code> 这个级别成立，裸 <code>spin_lock</code> 只保证「不会被别的进程抢走 CPU」。</p>
+<p>分三层：<strong>被别的进程抢走</strong>：不会，<code>preempt_disable()</code> 挡住了；<strong>被硬中断打断</strong>：会，<code>spin_lock()</code> 不关中断，除非你用 <code>spin_lock_irq</code> / <code>spin_lock_irqsave</code>；<strong>被软中断打断</strong>：会，除非你用 <code>spin_lock_bh</code>。所以「持锁期间不可打断」这句话只在 <code>spin_lock_irqsave</code> 这个级别成立，裸 <code>spin_lock</code> 只保证「不会被别的进程抢走 CPU」。</p>
 <h3 id="q3spin_lock-和-spin_lock_irqsave-到底怎么选" tabindex="-1">Q3：<code>spin_lock</code> 和 <code>spin_lock_irqsave</code> 到底怎么选？ <a class="header-anchor" href="#q3spin_lock-和-spin_lock_irqsave-到底怎么选"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>回到第九章那三个问题。核心判据只有一条：<strong>这块数据会被中断处理程序碰吗？</strong> 会就用 <code>spin_lock_irqsave</code>（进程侧），不会就有机会用便宜的。</p>
 <p>不确定的时候选 <code>spin_lock_irqsave</code>。它多一点开销（保存恢复一次中断状态），但错了会死锁，而死锁在现场极难查。</p>
@@ -1228,8 +1230,8 @@ spin_lock(&amp;b);                spin_lock(&amp;a);
 <tr>
 <td>11</td>
 <td>NMI 里用 <code>spin_lock</code> 卡死</td>
-<td>NMI 不能被屏蔽，持锁者永远等不到</td>
-<td>NMI 里不能用普通 <code>spinlock</code>，要用 <code>raw_spin_lock</code> 加特殊处理</td>
+<td>NMI 打断的上下文可能正持着这把锁，NMI 里没有机会等它释放</td>
+<td>NMI 里不要拿可能被 NMI 打断的上下文持有的普通锁；用无锁/per-CPU 结构、<code>trylock</code> 或专门的 NMI 安全锁（<code>raw_spin_lock</code> 本身并不让 NMI 安全）</td>
 </tr>
 <tr>
 <td>12</td>
@@ -1384,6 +1386,8 @@ spin_lock(&amp;b);                spin_lock(&amp;a);
                     
                     <a class="toc-item toc-lv3" href="#中断侧为什么用裸-spin_lock" data-toc-target="中断侧为什么用裸-spin_lock">中断侧为什么用裸 spin_lock</a>
                     
+                    <a class="toc-item toc-lv3" href="#那一幕的变体软中断" data-toc-target="那一幕的变体软中断">那一幕的变体：软中断</a>
+                    
                     <a class="toc-item toc-lv2" href="#十一spinlock-在-arm-上的实现ldrexstrex-与-wfe" data-toc-target="十一spinlock-在-arm-上的实现ldrexstrex-与-wfe">十一、spinlock 在 ARM 上的实现：ldrex/strex 与 wfe</a>
                     
                     <a class="toc-item toc-lv3" href="#ldrex--strex-干了什么" data-toc-target="ldrex--strex-干了什么">ldrex / strex 干了什么</a>
@@ -1425,6 +1429,8 @@ spin_lock(&amp;b);                spin_lock(&amp;a);
                     <a class="toc-item toc-lv3" href="#同一把锁不能嵌套" data-toc-target="同一把锁不能嵌套">同一把锁不能嵌套</a>
                     
                     <a class="toc-item toc-lv3" href="#多把锁必须定序" data-toc-target="多把锁必须定序">多把锁必须定序</a>
+                    
+                    <a class="toc-item toc-lv3" href="#嵌套时的-irqsave-变量" data-toc-target="嵌套时的-irqsave-变量">嵌套时的 irqsave 变量</a>
                     
                     <a class="toc-item toc-lv3" href="#lockdep-能查什么" data-toc-target="lockdep-能查什么">lockdep 能查什么</a>
                     

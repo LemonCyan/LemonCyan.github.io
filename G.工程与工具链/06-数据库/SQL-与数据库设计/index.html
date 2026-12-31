@@ -323,7 +323,7 @@
 <p>主键类型一旦定下，改起来很痛。所有二级索引都存着主键值，改主键等于重建全表索引。上线前想清楚。</p>
 <h3 id="自增的坑" tabindex="-1">自增的坑 <a class="header-anchor" href="#自增的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>自增不保证连续。回滚、批量插入失败、<code>INSERT IGNORE</code> 都会跳号。别拿自增 ID 当业务单号，也别用它算“今天新增多少”。</p>
-<p>自增锁在 MySQL 8.0 默认是轻量模式（<code>innodb_autoinc_lock_mode=2</code>），并发插入性能好，但批量插入的 ID 可能不连续。5.7 默认是 1，行为不同，未验证具体版本差异。</p>
+<p>自增锁在 MySQL 8.0 默认是轻量模式（<code>innodb_autoinc_lock_mode=2</code>），并发插入性能好，但批量插入的 ID 可能不连续。5.7 默认是 1（为兼容语句复制）。</p>
 <p>分库分表后自增会撞。方案：步长（<code>auto_increment_increment</code>）、号段服务、雪花算法。</p>
 <h3 id="uuid-的坑" tabindex="-1">UUID 的坑 <a class="header-anchor" href="#uuid-的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>UUIDv4 做主键，写入 QPS 高时能看到明显的页分裂和写放大。表小于百万行感觉不到，大了就明显。</p>
@@ -429,7 +429,11 @@
 <p>手机号别用 INT。11 位号码超过 INT 范围，而且前导零会丢。用 <code>VARCHAR(20)</code>。</p>
 <h3 id="定点与浮点" tabindex="-1">定点与浮点 <a class="header-anchor" href="#定点与浮点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>FLOAT</code> 4 字节，约 7 位有效数字。<code>DOUBLE</code> 8 字节，约 15 位。都是二进制浮点，很多十进制小数无法精确表示。</p>
-<pre><code class="language-sql"><div class="code-block" data-lang="sql"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">sql</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">SELECT</span> <span class="hljs-number">0.1</span> <span class="hljs-operator">+</span> <span class="hljs-number">0.2</span> <span class="hljs-operator">=</span> <span class="hljs-number">0.3</span>;  <span class="hljs-comment">-- 0，不是 1</span>
+<pre><code class="language-sql"><div class="code-block" data-lang="sql"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">sql</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">-- 字面量按 DECIMAL 精确算，MySQL 里这句返回 1</span>
+<span class="hljs-keyword">SELECT</span> <span class="hljs-number">0.1</span> <span class="hljs-operator">+</span> <span class="hljs-number">0.2</span> <span class="hljs-operator">=</span> <span class="hljs-number">0.3</span>;
+
+<span class="hljs-comment">-- 二进制浮点才有经典陷阱，FLOAT/DOUBLE 列或 CAST 之后：</span>
+<span class="hljs-keyword">SELECT</span> <span class="hljs-built_in">CAST</span>(<span class="hljs-number">0.1</span> <span class="hljs-keyword">AS</span> <span class="hljs-keyword">DOUBLE</span>) <span class="hljs-operator">+</span> <span class="hljs-built_in">CAST</span>(<span class="hljs-number">0.2</span> <span class="hljs-keyword">AS</span> <span class="hljs-keyword">DOUBLE</span>) <span class="hljs-operator">=</span> <span class="hljs-number">0.3</span>;  <span class="hljs-comment">-- 0，不是 1</span>
 </code></pre></div></code></pre>
 <p>金额、单价、税率、积分，一律 <code>DECIMAL</code>。<code>DECIMAL(19,4)</code> 表示总共 19 位数字，小数点后 4 位，整数部分 15 位。</p>
 <p>另一种做法：用 BIGINT 存最小货币单位，比如分。计算全用整数，展示时除 100。好处是运算快、没有精度问题；坏处是汇率、费率这类要保留多位小数的场景不好办。</p>
@@ -443,7 +447,7 @@
 <h3 id="时间类型" tabindex="-1">时间类型 <a class="header-anchor" href="#时间类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>MySQL 的两种主力：</p>
 <ul>
-<li><code>DATETIME</code>：范围 1000-01-01 到 9999-12-31，存字面值，不带时区。占 5 字节，<code>DATETIME(3)</code> 占 6 字节。</li>
+<li><code>DATETIME</code>：范围 1000-01-01 到 9999-12-31，存字面值，不带时区。占 5 字节，<code>DATETIME(3)</code> 占 7 字节（5 字节主体加 2 字节小数秒）。</li>
 <li><code>TIMESTAMP</code>：范围 1970-01-01 00:00:01 UTC 到 2038-01-19 03:14:07 UTC，受 <code>time_zone</code> 影响，写入时转 UTC，读出时转会话时区。占 4 字节。</li>
 </ul>
 <p>2038 问题是真的。用 TIMESTAMP 存未来时间，比如合同到期日 2040 年，直接溢出。</p>

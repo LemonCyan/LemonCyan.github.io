@@ -562,7 +562,7 @@ asmlinkage <span class="hljs-type">int</span> <span class="hljs-title function_"
 </tr>
 </tbody>
 </table></div><p>为什么要两组？<code>idx</code> 是偏移量，<code>u32</code> 够用但会回绕；<code>seq</code> 是绝对计数，<code>u64</code> 不回绕。判断「有没有被新日志覆盖」必须用 <code>seq</code> 比——两个 <code>idx</code> 差了半个缓冲区时，你没法只靠 <code>idx</code> 判断是超前还是落后。</p>
-<p><code>LOG_BUF_MASK</code> 是<strong>更早版本</strong>的写法：<code>#define LOG_BUF_MASK (log_buf_len-1)</code> 配 <code>log_buf[idx &amp; LOG_BUF_MASK]</code>，做单条记录内的字符拷贝。2.6.24 之后记录改成变长结构、按 <code>idx</code> 线性游走，5.2.8 的 <code>printk.c</code> 已经没有这个宏，5.10 的 <code>printk_ringbuffer.c</code> 里也没有。在旧内核里看到 <code>LOG_BUF_MASK</code>，那是 2.6 时代的代码。</p>
+<p><code>LOG_BUF_MASK</code> 是<strong>更早版本</strong>的写法：<code>#define LOG_BUF_MASK (log_buf_len-1)</code> 配 <code>log_buf[idx &amp; LOG_BUF_MASK]</code>，做单条记录内的字符拷贝。3.5 之后记录改成变长结构、按 <code>idx</code> 线性游走，5.2.8 的 <code>printk.c</code> 已经没有这个宏，5.10 的 <code>printk_ringbuffer.c</code> 里也没有。在旧内核里看到 <code>LOG_BUF_MASK</code>，那是 2.6 时代的代码。</p>
 <p>写满之后的行为：新记录继续往 <code>log_next_idx</code> 写，同时把 <code>log_first_idx</code> / <code>log_first_seq</code> 往前推，最老的记录被丢弃，并在记录里留下覆盖标记（宏名随版本变，未逐一核对）。早期启动日志被后面刷掉是常事，这就是 <code>log_buf_len=2M</code> 这类参数存在的原因。</p>
 <h2 id="六dmesg-与-prockmsgdevkmsg" tabindex="-1">六、dmesg 与 /proc/kmsg、/dev/kmsg <a class="header-anchor" href="#六dmesg-与-prockmsgdevkmsg"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>用户态读日志有三条路，最后都落到 <code>do_syslog</code>：</p>
@@ -900,7 +900,7 @@ CONFIG_CMDLINE_FORCE=y
 <td style="text-align:left">源码里有 <code>LOG_BUF_MASK</code></td>
 </tr>
 <tr>
-<td style="text-align:left">2.6.24 附近</td>
+<td style="text-align:left">3.5 附近</td>
 <td style="text-align:left">记录改成变长结构，<code>printk_log</code> 头 + 文本，<code>log_first_idx</code> / <code>log_next_idx</code> 游标</td>
 <td style="text-align:left">出现 <code>struct printk_log</code></td>
 </tr>
@@ -1170,8 +1170,8 @@ do {                                                  \
 </tr>
 <tr>
 <td style="text-align:left"><code>pr_devel</code> / <code>dev_vdbg</code></td>
-<td style="text-align:left">是（若开了 <code>CONFIG_DYNAMIC_DEBUG</code>）</td>
-<td style="text-align:left">老宏，仍能管</td>
+<td style="text-align:left">否</td>
+<td style="text-align:left">只认 <code>DEBUG</code> 宏；<code>dev_vdbg</code> 要 <code>VERBOSE_DEBUG</code> 才等同 <code>dev_dbg</code></td>
 </tr>
 <tr>
 <td style="text-align:left">裸 <code>printk(KERN_DEBUG ...)</code></td>
@@ -1179,7 +1179,7 @@ do {                                                  \
 <td style="text-align:left">不能动态开关</td>
 </tr>
 </tbody>
-</table></div><p>最后一行是重点：<strong>裸 <code>printk</code> 不参与动态调试</strong>。这给了「别直接写 <code>printk</code>」一个硬理由，不只是风格问题。你用 <code>pr_debug</code> / <code>dev_dbg</code>，日后能运行时打开；你写裸 <code>printk</code>，只能改代码重编。</p>
+</table></div><p>最后一行是重点：<strong>裸 <code>printk</code> 不参与动态调试</strong>。这给了「别直接写 <code>printk</code>」一个硬理由，不是风格问题。你用 <code>pr_debug</code> / <code>dev_dbg</code>，日后能运行时打开；你写裸 <code>printk</code>，只能改代码重编。</p>
 <p>想让模块也能被管，还要注意 <code>CONFIG_DYNAMIC_DEBUG_CORE</code>：它把核心机制编进内核，模块自己用 <code>DYNAMIC_DEBUG_MODULE</code> 决定是否生成描述符。<code>dev_dbg</code> 的 <code>#if</code> 里那行 <code>defined(CONFIG_DYNAMIC_DEBUG_CORE) &amp;&amp; defined(DYNAMIC_DEBUG_MODULE)</code> 就是为这个场景加的。</p>
 <h2 id="十五config_debug_-选项打开了什么" tabindex="-1">十五、CONFIG_DEBUG_* 选项打开了什么 <a class="header-anchor" href="#十五config_debug_-选项打开了什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>pr_debug</code> 那条线解决的是「我想让某处多打印」。<code>CONFIG_DEBUG_*</code> 那条线解决的是另一个问题：<strong>我不想在每个可疑位置都加打印，我想让内核自己去查。</strong> 这两件事经常被混成一个「开 DEBUG」，差别在谁产生判断逻辑：</p>
@@ -1371,7 +1371,7 @@ CONFIG_DEBUG_ATOMIC_SLEEP  depends on CONFIG_DEBUG_KERNEL &amp;&amp; CONFIG_DEBU
 in_atomic(): 1, irqs_disabled(): 0, non_block: 0, pid: 1234, name: myapp
 </code></pre></div></code></pre>
 <p>它挂在 <code>might_sleep()</code> 上——每个睡眠点在 debug 版本里都检查 <code>in_atomic()</code>，所以它在 <code>DEBUG_KERNEL</code> 下有依赖。<strong><code>slub_debug</code> 是启动参数，不是固定的编译选项</strong>：开了 <code>CONFIG_SLUB_DEBUG</code> 之后，用 <code>slub_debug=FZPU</code> 控制开哪几项，也可以只对某个 slab 开：<code>slub_debug=FZ,my_cache</code>。</p>
-<p><strong>代价的量化</strong>：KASAN 的性能影响在不同负载上差异极大，我不给具体倍数，写「未实测」。任何要拿来评估性能数字的场景，别开这些选项——那正是同批《性能分析：从 CPU 占用率到 IO 延迟》的活。</p>
+<p><strong>代价的量化</strong>：KASAN 的性能影响在不同负载上差异很大，我不给具体倍数，写「未实测」。任何要拿来评估性能数字的场景，别开这些选项——那正是同批《性能分析：从 CPU 占用率到 IO 延迟》的活。</p>
 <h2 id="十八怎么打开怎么确认打开" tabindex="-1">十八、怎么打开、怎么确认打开 <a class="header-anchor" href="#十八怎么打开怎么确认打开"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>打开有四种粒度，代价从大到小：</p>
 <div class="table-wrap"><table><thead>

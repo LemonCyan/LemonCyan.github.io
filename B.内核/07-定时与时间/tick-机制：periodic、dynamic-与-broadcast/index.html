@@ -222,8 +222,8 @@
 <tbody>
 <tr>
 <td>低精度 timer 精度</td>
-<td>精度变好，10ms 周期下 3ms 的 timer 没有意义</td>
-<td>精度变差，深睡的设备醒不过来</td>
+<td>精度变好：1ms tick 下 3ms 的超时能按 3ms 触发</td>
+<td>精度变差：10ms tick 下 3ms 的超时只能等下一个 tick</td>
 </tr>
 <tr>
 <td>中断开销</td>
@@ -255,7 +255,7 @@
               → update_process_times(user_mode(get_irq_regs()))
                   → account_process_tick()   进程/系统/空闲时间统计
                   → run_local_timers()       推进 timer wheel，触发 TIMER_SOFTIRQ
-                  → rcu_check_callbacks()    RCU 状态机推进
+                  → rcu_sched_clock_irq()   RCU 状态机推进（旧版名字是 rcu_check_callbacks）
                   → irq_work_tick()          irq_work 队列（含 NOHZ_FULL 的 kick）
                   → scheduler_tick()         调度器 tick，抢占点
                   → run_posix_cpu_timers()   POSIX CPU timer
@@ -299,7 +299,7 @@
 <tr>
 <td>RCU</td>
 <td>回调无法推进，grace period 卡住</td>
-<td><code>rcu_need_cpu</code> 一票否决</td>
+<td><code>rcu_needs_cpu</code> 一票否决</td>
 </tr>
 <tr>
 <td>POSIX CPU timer</td>
@@ -424,7 +424,7 @@
 <td>全局链表管理，不按 CPU 平摊</td>
 </tr>
 </tbody>
-</table></div><p>注意最后一行：clock_event_device 不是 per cpu 的。一个 CPU 可以有多个 local timer，一个全局 timer 也可以服务多个 CPU。每个 CPU 只是从这堆设备里<strong>挑一个</strong>最适合自己的做 local tick device。</p>
+</table></div><p>注意最后一行：clock_event_device 本身不绑定 CPU，只是挂在全局链表里。一个 CPU 可以有多个候选 local timer，一个全局 timer 也可以服务多个 CPU。每个 CPU 只是从这堆设备里<strong>挑一个</strong>最适合自己的做 local tick device。</p>
 <h2 id="四tick_device-与-clock_event_device-的关系" tabindex="-1">四、tick_device 与 clock_event_device 的关系 <a class="header-anchor" href="#四tick_device-与-clock_event_device-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>理解这一层，关键是分清「谁的字段被谁改」。<code>event_handler</code> 和 <code>broadcast</code> 这两个函数指针是焦点。</p>
 <h3 id="1clock_event_device-里与-tickbroadcast-相关的字段" tabindex="-1">1、clock_event_device 里与 tick/broadcast 相关的字段 <a class="header-anchor" href="#1clock_event_device-里与-tickbroadcast-相关的字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -546,7 +546,7 @@
 <p>单核时代只有一个 tick，多核以后每个 CPU 各有一个。想当某个 CPU 的 local tick device，要满足两条：</p>
 <ul>
 <li>硬件 timer 的中断能送到这个核。<code>clock_event_device-&gt;cpumask</code> 表示它能服务哪些核。ARM generic timer 的 timer 基本是 per cpu 的（PPI 中断），这类叫 per cpu timer。</li>
-<li>支持 oneshot，并且 rating 最高。前者是 dynamic tick 的门票，后者决定「多个候选时选谁」。</li>
+<li>多个候选时选更合适的：有 oneshot 能力的优先（dynamic tick 的前提），其次 rating 高、本地性好的优先。</li>
 </ul>
 <h3 id="2global-tick-的指针" tabindex="-1">2、global tick 的指针 <a class="header-anchor" href="#2global-tick-的指针"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> tick_do_timer_cpu __read_mostly = TICK_DO_TIMER_BOOT;
@@ -611,7 +611,7 @@
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 }
 </code></pre></div></code></pre>
-<p>含义：boot CPU 先临时接管 do_timer，如果有 housekeeping 核上线，就把职责要过去。<code>tick_nohz_init()</code> 里还会拦住 nohz_full 集合里的核下线（<code>tick_nohz_cpu_down</code> 返回 <code>-EBUSY</code>），因为 timekeeper 必须在位。</p>
+<p>含义：boot CPU 先临时接管 do_timer，如果有 housekeeping 核上线，就把职责要过去。<code>tick_nohz_init()</code> 里还会拦住 timekeeper 核下线（<code>tick_nohz_cpu_down</code> 在 <code>tick_do_timer_cpu == cpu</code> 时返回 <code>-EBUSY</code>），因为 timekeeper 必须在位。</p>
 <p>要点只有一条：nohz_full 集合里的核不能当 timekeeper。do_timer 的归属因此从「谁先注册谁拿」变成了「必须落在 housekeeping 核上」，交接发生在二级 CPU 上线的时刻，不在停 tick 的时刻。</p>
 <h2 id="六tick-device-的注册与选择" tabindex="-1">六、tick device 的注册与选择 <a class="header-anchor" href="#六tick-device-的注册与选择"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>故事的起点在 clockevent layer：驱动初始化时调 <code>clockevents_register_device()</code> 或 <code>clockevents_config_and_register()</code>，里面会回头调 <code>tick_check_new_device()</code>，问 tick layer「这个新设备你要不要」。</p>
@@ -817,7 +817,7 @@ out_bc:
 <p>底层驱动的活儿很单调：注册中断，中断里转头调 <code>clock_event_device-&gt;event_handler</code>。以 ARM generic timer 为例（这段来自原文引用的驱动）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>err = request_percpu_irq(ppi, arch_timer_handler_phys, <span class="hljs-string">&quot;arch_timer&quot;</span>, arch_timer_evt);
 </code></pre></div></code></pre>
-<p>原文给出的中断处理函数名是 <code>arch_timer_handler_phys_mem</code>，函数体是空壳。真实实现（<code>drivers/clocksource/arm_arch_timer.c</code>）会先读 <code>evt-&gt;event_handler</code> 判空再调它，失败时打印 <code>%s: event_handler called without a reason</code>，然后 <code>pr_warn_once(&quot;%s: spurious interrupt\n&quot;, evt-&gt;name)</code>。原文的空壳只能说明这个函数本体没内容，<strong>不要把它当真实代码抄</strong>。</p>
+<p>原文给出的中断处理函数名是 <code>arch_timer_handler_phys_mem</code>，函数体是空壳。真实实现（<code>drivers/clocksource/arm_arch_timer.c</code>）在 <code>timer_handler()</code> 里读 <code>evt-&gt;event_handler</code>，非空才调用，为空时打一条 spurious interrupt 警告。原文的空壳只能说明这个函数本体没内容，<strong>不要把它当真实代码抄</strong>。</p>
 <p>periodic 场景下，这个 <code>event_handler</code> 被设成 <code>tick_handle_periodic</code>。至此，硬件中断和内核逻辑接上了。所以「tick 是在哪里进入内核」的答案不是 <code>arch_timer</code> 驱动，而是 <code>clock_event_device-&gt;event_handler</code> 这条通用指针——换一个 SoC，驱动名和 IP 全变，这行调用不变。</p>
 <h3 id="2tick_setup_periodic" tabindex="-1">2、tick_setup_periodic <a class="header-anchor" href="#2tick_setup_periodic"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">tick_setup_periodic</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> clock_event_device *dev, <span class="hljs-type">int</span> broadcast)</span>
@@ -934,7 +934,7 @@ out_bc:
 }
 </code></pre></div></code></pre>
 <p>这个函数有两个坑点值得单独拎出来。</p>
-<p><strong>坑点一：中间可能被切走。</strong> <code>tick_periodic()</code> 里会调 <code>update_process_times()</code>，里面跑 <code>run_local_timers()</code>，再里面是 <code>hrtimer_run_queues()</code>，这条链上可能触发 <code>tick_switch_to_oneshot()</code> 把本核的 tick 切到 oneshot。切完之后 <code>dev-&gt;event_handler</code> 已经不是 <code>tick_handle_periodic</code> 了，所以必须早退，不能拿旧的 periodic 逻辑继续往下走。原始素材的 3.x 版本没有这个检查，4.20 才补上。</p>
+<p><strong>坑点一：中间可能被切走。</strong> <code>tick_periodic()</code> 里会调 <code>update_process_times()</code>，里面跑 <code>run_local_timers()</code>，再里面是 <code>hrtimer_run_queues()</code>，这条链上可能触发 <code>tick_switch_to_oneshot()</code> 把本核的 tick 切到 oneshot。切完之后 <code>dev-&gt;event_handler</code> 已经不是 <code>tick_handle_periodic</code> 了，所以必须早退，不能拿旧的 periodic 逻辑继续往下走。原始素材的 3.x 版本没有这个检查，后来的内核里补上了。</p>
 <p><strong>坑点二：oneshot 模拟 periodic 时的死循环防护。</strong> 循环里 <code>clockevents_program_event</code> 失败会一路把 <code>next</code> 往后推，同时条件性地调 <code>tick_periodic</code>。为什么调之前要判 <code>timekeeping_valid_for_hres()</code>？注释写得很清楚：<code>tick_periodic</code> 会推进 jiffies，jiffies 推进会让时间变大，时间变大又可能让下一个 program 失败，于是滚成死循环。要求 clocksource 是真正靠得住的硬件源，才敢在循环里继续推进时间。坑点一的版本差异这里同样适用：3.x 的 <code>tick_handle_periodic</code> 没有 handler 早退检查，也没有 <code>for (;;)</code> 那种带防护的补帧循环，是「失败就 return」的简化形态。</p>
 <h3 id="2tick_periodic干活的实体" tabindex="-1">2、tick_periodic：干活的实体 <a class="header-anchor" href="#2tick_periodic干活的实体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">tick_periodic</span><span class="hljs-params">(<span class="hljs-type">int</span> cpu)</span>
@@ -1051,7 +1051,7 @@ out_bc:
 <p>（4.20 源码形态。6.1 改成用 <code>jiffies_seq</code> 的 seqcount 加 <code>jiffies_64 += ticks</code> 直接推进，并加入了 64 位平台的 <code>smp_load_acquire</code> 快速路径——先不加锁看一眼 <code>tick_next_period</code>，没到期就直接返回。<code>ticks</code> 的初值也从 0 改成 1。）</p>
 <p>这段代码的核心是两级推进：</p>
 <ul>
-<li>进程了常规的一帧：<code>ticks = 0</code>，<code>do_timer(++ticks)</code> 即 <code>do_timer(1)</code></li>
+<li>推进了常规的一帧：<code>ticks = 0</code>，<code>do_timer(++ticks)</code> 即 <code>do_timer(1)</code></li>
 <li>一次醒得太晚，跨了好几帧：用 <code>ktime_divns</code> 算出跨了几帧，一次性补上</li>
 </ul>
 <p><code>last_jiffies_update</code> 的语义是「上一次 jiffies 更新对应的单调时间」。它不是 <code>now</code>，是累加出来的，这样多次零碎的补帧不会累积误差，jiffies 与真实时间不会漂。</p>
@@ -1365,7 +1365,7 @@ endchoice
 <td>必须有核在计时</td>
 </tr>
 </tbody>
-</table></div><p>第四条在新版本里的形态变了：6.1 用 <code>report_idle_softirq()</code> 做了更精细的处理——先剔掉 <code>SOFTIRQ_HOTPLUG_SAFE_MASK</code>，再排除 RT 上 <code>local_bh_blocked()</code> 的情况，剩下的才真正拒绝停 tick，并打一条 <code>pr_warn(&quot;NOHZ tick-stop error: local softirq work is pending, handler #%02x!!!\n&quot;)</code>。这个日志在调试 tickless 卡死时非常有用。</p>
+</table></div><p>第四条在新版本里的形态变了：较新内核（6.1 等）用 <code>report_idle_softirq()</code> 做了更精细的处理——先剔掉 <code>SOFTIRQ_HOTPLUG_SAFE_MASK</code>，再排除 RT 上 <code>local_bh_blocked()</code> 的情况，剩下的才真正拒绝停 tick，并打一条 <code>pr_warn(&quot;NOHZ tick-stop error: local softirq work is pending, handler #%02x!!!\n&quot;)</code>。这个日志在调试 tickless 卡死时非常有用。</p>
 <h3 id="5算出能睡多久tick_nohz_next_event" tabindex="-1">5、算出能睡多久：tick_nohz_next_event <a class="header-anchor" href="#5算出能睡多久tick_nohz_next_event"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">ktime_t</span> <span class="hljs-title function_">tick_nohz_next_event</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> tick_sched *ts, <span class="hljs-type">int</span> cpu)</span>
 {
@@ -1659,10 +1659,10 @@ out:
 <tr>
 <td>6.1</td>
 <td><code>if (IS_ENABLED(CONFIG_PM_SLEEP_SMP) &amp;&amp; !IS_ENABLED(CONFIG_PM_SLEEP_SMP_NONZERO_CPU))</code></td>
-<td>只有挂了修眠、且修眠要求 CPU0 在位时才踢</td>
+<td>只有挂了休眠、且休眠要求 CPU0 在位时才踢</td>
 </tr>
 </tbody>
-</table></div><p>这个变化的原因是对 <code>PM_SLEEP_SMP</code> 之后修眠可以只留某个非零 CPU 在线，不再强制要求 boot CPU。把 4.20 的行为套到 6.1 上会得出错误的结论。</p>
+</table></div><p>这个变化的原因是对 <code>PM_SLEEP_SMP</code> 之后休眠可以只留某个非零 CPU 在线，不再强制要求 boot CPU。把 4.20 的行为套到 6.1 上会得出错误的结论。</p>
 <p><code>arch_irq_work_has_interrupt()</code> 那个早退很关键：full dynticks 靠 irq_work 的「自发 IPI」来驱动 tick 的重新调度，如果架构不能从 irq_work 自己发中断，整个机制就不成立。这条线不通时不会崩，而是很干净地把 <code>tick_nohz_full_running</code> 置假、清空掩码，整个功能退化成 NO_HZ_IDLE。</p>
 <h3 id="3停机决策can_stop_full_tick" tabindex="-1">3、停机决策：can_stop_full_tick <a class="header-anchor" href="#3停机决策can_stop_full_tick"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>跟 idle 那条路完全不同的一套判断：</p>
@@ -1815,7 +1815,7 @@ out:
 </tr>
 </tbody>
 </table></div><h3 id="4tick_freeze--tick_unfreeze系统挂起时的极端情况" tabindex="-1">4、tick_freeze / tick_unfreeze：系统挂起时的极端情况 <a class="header-anchor" href="#4tick_freeze--tick_unfreeze系统挂起时的极端情况"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>系统进入 suspend 时不是「个别 CPU 停 tick」，而是全部停，包括 timekeeping 本身。这条路走的是另一套接口：<code>tick_freeze()</code> 把 <code>tick_freeze_depth</code> 加一，加满 <code>num_online_cpus()</code> 的那个 CPU 负责关 timekeeping（置 <code>system_state = SYSTEM_SUSPEND</code> 后调 <code>timekeeping_suspend()</code>），其余 CPU 各自 <code>tick_suspend_local()</code>（内部就是 <code>clockevents_shutdown(td-&gt;evtdev)</code>）。<code>tick_unfreeze()</code> 是镜像操作：第一个解冻的 CPU 先 <code>timekeeping_resume()</code>，其余 <code>tick_resume_local()</code>。</p>
+<p>系统进入 suspend 时不是「个别 CPU 停 tick」，而是全部停，包括 timekeeping 本身。这条路走的是另一套接口：<code>tick_freeze()</code> 把 <code>tick_freeze_depth</code> 加一，加满 <code>num_online_cpus()</code> 的那个 CPU 负责关 timekeeping（调 <code>timekeeping_suspend()</code>），其余 CPU 各自 <code>tick_suspend_local()</code>（内部就是 <code>clockevents_shutdown(td-&gt;evtdev)</code>）。<code>tick_unfreeze()</code> 是镜像操作：第一个解冻的 CPU 先 <code>timekeeping_resume()</code>，其余 <code>tick_resume_local()</code>。</p>
 <p>（6.1 在 <code>timekeeping_suspend()</code> 前面多了一句 <code>sched_clock_suspend()</code>，恢复侧对称加 <code>sched_clock_resume()</code>。）</p>
 <p><code>tick_freeze_depth</code> 是全局深度计数，用 <code>num_online_cpus()</code> 做门槛，所以「谁最后一个进来、谁第一个出去」完全靠计数，不靠 CPU 编号。</p>
 <h3 id="5postmortem为什么一开-nohz-就卡死" tabindex="-1">5、postmortem：为什么一开 NOHZ 就卡死 <a class="header-anchor" href="#5postmortem为什么一开-nohz-就卡死"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1846,7 +1846,7 @@ out:
 <tr>
 <td><code>NOHZ tick-stop error: local softirq work is pending</code></td>
 <td>softirq 没跑完就要停 tick</td>
-<td>6.1 才有这条日志，看 pending 的 softirq 位</td>
+<td>较新内核才有这条日志（具体版本未验证），看 pending 的 softirq 位</td>
 </tr>
 <tr>
 <td>NOHZ_FULL 下 perf 采样频率失控</td>
@@ -2736,7 +2736,7 @@ CPU 1 处理完中断，准备重新调度
 <tr>
 <td>对普通业务的收益</td>
 <td>—</td>
-<td>显著省电</td>
+<td>空闲时省电</td>
 <td>几乎无收益</td>
 </tr>
 </tbody>
@@ -2839,7 +2839,7 @@ active timers:
 </tr>
 <tr>
 <td><code>HRTIMER_MAX_CLOCK_BASES</code></td>
-<td>clock base 数量（CLOCK_REALTIME / MONOTONIC / BOOTTIME / TAI 各自 soft 与 hard 分开）</td>
+<td>clock base 数量（<code>CLOCK_REALTIME</code> / <code>MONOTONIC</code> / <code>BOOTTIME</code> / <code>TAI</code> 共 4 个）</td>
 <td>看 <code>clock N</code> 有几组</td>
 </tr>
 <tr>
@@ -2898,7 +2898,7 @@ Clock Event Device: arch_timer
  next_event: 1234567890 nsecs
  set_next_event: arch_timer_set_next_event_phys
  oneshot: arch_timer_set_oneshot_phys
- event_handler: tick_sched_timer
+ event_handler: hrtimer_interrupt
  retries: 0
 </code></pre></div></code></pre>
 <p>字段逐个解释：</p>
@@ -2999,7 +2999,7 @@ Clock Event Device: arch_timer
 <tr>
 <td>本地 tick 挂了什么 handler</td>
 <td><code>event_handler</code></td>
-<td><code>tick_sched_timer</code>（hres）/ <code>tick_nohz_handler</code>（lowres）/ <code>tick_handle_periodic</code>（periodic）</td>
+<td><code>hrtimer_interrupt</code>（hres）/ <code>tick_nohz_handler</code>（lowres）/ <code>tick_handle_periodic</code>（periodic）</td>
 </tr>
 <tr>
 <td>broadcast 有没有启用</td>
@@ -3053,7 +3053,7 @@ Clock Event Device: arch_timer
 </tr>
 <tr>
 <td><code>nohz=</code> 启动参数</td>
-<td>运行期直接把 <code>tick_nohz_enabled</code> 关掉做对照实验</td>
+<td>启动时直接把 <code>tick_nohz_enabled</code> 关掉做对照实验</td>
 </tr>
 </tbody>
 </table></div><p><code>nohz=</code> 这个启动参数在 <code>tick-sched.c</code> 里就一行：</p>

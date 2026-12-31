@@ -682,7 +682,10 @@ a = <span class="hljs-number">1</span>;             <span class="hljs-keyword">w
 <td>驱动必需</td>
 </tr>
 </tbody>
-</table></div><p>两件容易忽略的事：</p>
+</table></div><blockquote>
+<p><code>smp_read_barrier_depends()</code> 在新内核里已经移除，标记访问本身已隐含依赖序；本文仍按 2.6 时代原文的语境讲解。见 <a href="https://docs.kernel.org/core-api/wrappers/memory-barriers.html" target="_blank" rel="noopener noreferrer">Linux memory barriers 文档</a>。</p>
+</blockquote>
+<p>两件容易忽略的事：</p>
 <ul>
 <li><code>smp_mb/rmb/wmb</code> <strong>同时阻止编译器</strong>跨越屏障重排（隐含 <code>barrier()</code> 的作用）；</li>
 <li>所有内核锁原语（spinlock、rwlock、semaphore、RCU…）<strong>都已内含所需屏障</strong>，用它们时不必再想屏障。</li>
@@ -745,7 +748,7 @@ a = <span class="hljs-number">1</span>;             <span class="hljs-keyword">w
 <td>整条流水线重来</td>
 </tr>
 </tbody>
-</table></div><p>强度阶梯是 <strong>DMB &lt; DSB &lt; ISB</strong>，通俗比喻：DMB 只是「看起来」、DSB 像原子弹、ISB 像氢弹。</p>
+</table></div><p>DMB 和 DSB 有强弱之分（DMB &lt; DSB），ISB 管的是指令流，排序上不能直接和它俩比。通俗比喻：DMB 只是「看起来」、DSB 像原子弹、ISB 像氢弹。</p>
 <p>几个历史细节：</p>
 <ul>
 <li>DSB 早期叫 <strong>DWB</strong>（「drain write buffer」或「data write barrier」），但这个名字不够准确——它要同步的包括 cache、TLB、分支预测以及显式的 load/store，所以改名 DSB 更贴切。</li>
@@ -856,7 +859,7 @@ isb          无域参数，改 system register 或自修改代码后用
 <td>原子 RMW 的 acquire/release 版</td>
 </tr>
 </tbody>
-</table></div><p>用 <code>STLR</code> 发布、用 <code>LDAR</code> 获取，是 ARMv8 里唯一<strong>不需要额外 DMB</strong> 的配对方式。</p>
+</table></div><p>用 <code>STLR</code> 发布、用 <code>LDAR</code> 获取，是 ARMv8 里不需要额外 DMB 的配对方式。</p>
 <h3 id="8.6-arm-的控制依赖一条容易踩的不对称规则" tabindex="-1">8.6 ARM 的控制依赖：一条容易踩的不对称规则 <a class="header-anchor" href="#8.6-arm-的控制依赖一条容易踩的不对称规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>r1 = x;
 <span class="hljs-keyword">if</span> (r1 == <span class="hljs-number">0</span>) nop();
@@ -937,8 +940,8 @@ b = <span class="hljs-number">0</span>;
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> flag, data;
 <span class="hljs-type">void</span> <span class="hljs-title function_">write_data</span><span class="hljs-params">(<span class="hljs-type">int</span> value)</span> { data = value; flag = <span class="hljs-number">1</span>; }
 </code></pre></div></code></pre>
-<p>若编译器让 <code>flag = 1</code> 先落地，<strong>即使在单核上</strong>也会出事：flag 置 1 之后、data 写 45 之前发生抢占，另一个进程见 <code>flag == 1</code> 就认为 data 就绪，实际读到旧值。</p>
-<p>编译器不知道 data 与 flag 的依赖关系是<strong>人加强加的</strong>。</p>
+<p>若编译器让 <code>flag = 1</code> 先落地，<strong>即使在单核上</strong>也会出事：flag 置 1 之后、data 写入之前发生抢占，另一个进程见 <code>flag == 1</code> 就认为 data 就绪，实际读到旧值。</p>
+<p>编译器不知道 data 与 flag 的依赖关系是人为强加的。</p>
 <h3 id="9.4-barrier-的语义" tabindex="-1">9.4 barrier() 的语义 <a class="header-anchor" href="#9.4-barrier-的语义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> barrier() __asm__ __volatile__(<span class="hljs-string">&quot;&quot;</span>: : :<span class="hljs-string">&quot;memory&quot;</span>)</span>
 </code></pre></div></code></pre>
@@ -1150,7 +1153,7 @@ b = <span class="hljs-number">0</span>;
 <li><strong>写侧屏障 + 读侧屏障必须配对</strong>，只做一侧一定在某些时序下失效。</li>
 <li>屏障<strong>不提供跨 CPU 传递性</strong>；能传递是因为在共享变量两侧形成了 release / acquire 配对。</li>
 <li>ARM 三件套：<code>DMB</code> 看起来完成、<code>DSB</code> 真正完成、<code>ISB</code> 冲刷流水线；<code>rmb()</code> 在 ARM 上要退化成全 DMB。</li>
-<li>ARMv8 用 <code>STLR</code> 发布、<code>LDAR</code> 获取，是唯一不需要额外 DMB 的配对。</li>
+<li>ARMv8 用 <code>STLR</code> 发布、<code>LDAR</code> 获取，不需要额外 DMB。</li>
 <li>控制依赖在 ARM 上<strong>挡 store 不挡 load</strong>，这是最容易误判的一条。</li>
 <li>编译器屏障与 CPU 屏障互不替代；函数调用带来的隐式屏障在被 inline 后可能消失。</li>
 </ul>

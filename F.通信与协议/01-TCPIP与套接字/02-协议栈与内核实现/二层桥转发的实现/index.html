@@ -190,7 +190,7 @@
                   </header>
                   
                   <div class="article-body">
-                    <p>网桥转发落到内核代码里是一条很短的链。一个帧从端口进来，先记下源 MAC，再拿目的 MAC 去查表，查到就从对应端口发出去，查不到就往别的端口各送一份。这条链一句话说完：学源、查目的、查不到就泛洪。</p>
+                    <p>网桥转发落到内核代码里是一条很短的链。一个帧从端口进来，先记下源 MAC，再拿目的 MAC 去查表，查到就从对应端口发出去，查不到就往别的端口各送一份。这条链概括起来：学源、查目的、查不到就泛洪。</p>
 <p>本篇只讲这条链怎么跑起来：函数从哪进、表在哪查、帧往哪送、哪一步被丢掉。</p>
 <p><strong>讲什么</strong></p>
 <ul>
@@ -338,7 +338,7 @@
 </code></pre></div></code></pre>
 <p><code>hash</code> 是转发性能的关键。查表就是拿目的 MAC 算个哈希值，落到 256 个桶里的一个，桶内链表大多只有两三个元素，所以查表是常数级操作，不随端口数增长。</p>
 <p><code>ageing_time</code> 和 <code>gc_work</code> 决定表项能活多久、谁去清理。默认 300 秒，也就是 5 分钟。</p>
-<p><code>group_fwd_mask</code> 决定哪些该被本地吃掉的保留地址可以破例转发出去。默认只放行 802.1X 需要的位。</p>
+<p><code>group_fwd_mask</code> 决定哪些该被本地吃掉的保留地址可以破例转发出去。默认值是 <code>BR_GROUPFWD_DEFAULT</code>（0），一位都不开：STP 地址只有关掉 STP 时才转发，其余保留地址（802.1X、LLDP 等）默认都交本机，要放行得自己把对应位写进去。</p>
 <h3 id="2.3-net_bridge_port" tabindex="-1">2.3 net_bridge_port <a class="header-anchor" href="#2.3-net_bridge_port"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>一个端口一个 <code>net_bridge_port</code>，是桥和物理设备之间的粘合层。<code>br_add_if</code> 时分配，<code>br_del_if</code> 时释放。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_bridge_port</span> {</span>
@@ -447,7 +447,7 @@
 }
 </code></pre></div></code></pre>
 <p>顺序有讲究，四步是关键。</p>
-<p><code>dev_set_promiscuity(dev, 1)</code> 让端口进混杂模式。网桥必须这样：端口要收所有目的 MAC 的帧，否则目的 MAC 不是它自己的帧在网卡那一层就被丢了，桥根本没有机会学到东西。所以桥下所有设备都是混杂模式。桥设备 <code>br0</code> 自己不是——只有用户明确 <code>ip link set br0 promisc on</code> 才进。</p>
+<p><code>dev_set_promiscuity(dev, 1)</code> 让端口进混杂模式。网桥必须这样：端口要收所有目的 MAC 的帧，否则目的 MAC 不是它自己的帧在网卡那一层就被丢了，桥根本没有机会学到东西。默认（没开 VLAN filtering）桥下所有端口都在混杂模式；开了 VLAN filtering 后由 <code>br_manage_promisc()</code> 按 <code>auto_cnt</code> 决定——auto 端口为 0 或只剩 1 个时会清掉混杂，未必全是。桥设备 <code>br0</code> 自己不是——只有用户明确 <code>ip link set br0 promisc on</code> 才进。代码里 <code>dev_set_allmulti(dev, 1)</code> 加的是 allmulti，混杂与否统一交给 <code>br_manage_promisc()</code> 管。</p>
 <p><code>br_fdb_insert(br, p, dev-&gt;dev_addr, 0)</code> 把端口 MAC 登记成 <code>is_local</code> 表项。作用很直接：别人发帧给 <code>eth0</code> 的 MAC，桥知道这是本机地址，该上交而不是转发。</p>
 <p><code>netdev_rx_handler_register</code> 换掉收包入口。这是全篇的枢纽。</p>
 <p><code>list_add_rcu(&amp;p-&gt;list, &amp;br-&gt;port_list)</code> 之后，泛洪时才会遍历到这个端口。</p>
@@ -731,7 +731,7 @@ another_round:
 </tr>
 </tbody>
 </table></div><p>规矩很直白：IP 配在 <code>br0</code> 上，端口上不配。加桥之前先把端口 IP 删掉。</p>
-<p><code>eth0</code> 的 MAC 没有消失。它在 <code>br_add_if</code> 里被登记成 <code>is_local</code> 表项，同时 <code>br_stp_recalculate_bridge_id</code> 会把 <code>br0</code> 的 MAC 改成所有端口里最小的那个。默认配置下，<code>br0</code> 的 MAC 就是第一个加入的端口的 MAC。</p>
+<p><code>eth0</code> 的 MAC 没有消失。它在 <code>br_add_if</code> 里被登记成 <code>is_local</code> 表项，同时 <code>br_stp_recalculate_bridge_id</code> 会把 <code>br0</code> 的 MAC 改成所有端口里最小的那个，所以只加一个端口时，<code>br0</code> 的 MAC 就是那个端口的 MAC。</p>
 <p>收包路径上出问题，按这个顺序问自己：帧到网卡了吗（<code>ethtool -S eth0</code> 的 rx 计数）→ <code>tcpdump -i eth0</code> 有没有 → <code>/sys/class/net/eth0/brport</code> 在不在 → <code>bridge link show</code> 里 state 是不是 FORWARDING → <code>bridge fdb show</code> 里有没有这个源 MAC。五步里任何一步断了，后面的都看不到。</p>
 <p><code>tcpdump -i eth0</code> 有包但 <code>bridge fdb show</code> 没记录，说明帧进了 <code>br_handle_frame</code> 但在学源之前被丢了——回头查 <code>is_valid_ether_addr(h_source)</code> 和 <code>br_allowed_ingress</code>。</p>
 <h2 id="六fdb-的查找与更新" tabindex="-1">六、FDB 的查找与更新 <a class="header-anchor" href="#六fdb-的查找与更新"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -745,20 +745,23 @@ another_round:
 </code></pre></div></code></pre>
 <p><code>br_mac_hash</code> 把 6 字节 MAC 和 <code>vid</code> 混成一个 0 到 255 的索引。同一个 MAC 在 <code>vid=10</code> 和 <code>vid=20</code> 下算出不同的桶，所以是两条独立表项。桶用 <code>hlist_head</code>，桶内是 <code>hlist_node</code> 串的链表。表项带 <code>struct rcu_head</code> 延迟释放，读侧走 RCU 不加锁。</p>
 <h3 id="6.1-查表__br_fdb_get" tabindex="-1">6.1 查表：__br_fdb_get <a class="header-anchor" href="#6.1-查表__br_fdb_get"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>br_handle_frame_finish</code> 里那句 <code>__br_fdb_get(br, dest, vid)</code> 就是查表。它是 <code>br_fdb_find</code> 的内部版本，外面看到的名字是 <code>br_fdb_find_rcu</code>。</p>
+<p><code>br_handle_frame_finish</code> 里那句 <code>__br_fdb_get(br, dest, vid)</code> 就是查表（v4.4 基于 hlist 的实现；5.x 换成了 rhashtable，函数名改成 <code>br_fdb_find_rcu</code>，内部再调 <code>fdb_find_rcu</code>）。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_bridge_fdb_entry</span> *__<span class="hljs-title">br_fdb_get</span>(<span class="hljs-keyword">struct</span> <span class="hljs-title">net_bridge</span> *<span class="hljs-title">br</span>,
                                           <span class="hljs-title">const</span> <span class="hljs-title">unsigned</span> <span class="hljs-title">char</span> *<span class="hljs-title">addr</span>, __<span class="hljs-title">u16</span> <span class="hljs-title">vid</span>)
 {</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_bridge_fdb_entry</span> *<span class="hljs-title">fdb</span>;</span>
-    hlist_for_each_entry_rcu(fdb, br_hash(br, addr, vid), hlist) {
-        <span class="hljs-keyword">if</span> (fdb-&gt;vid == vid &amp;&amp; ether_addr_equal(fdb-&gt;addr.addr, addr))
+    hlist_for_each_entry_rcu(fdb, &amp;br-&gt;hash[br_mac_hash(addr, vid)], hlist) {
+        <span class="hljs-keyword">if</span> (fdb-&gt;vlan_id == vid &amp;&amp; ether_addr_equal(fdb-&gt;addr.addr, addr)) {
+            <span class="hljs-keyword">if</span> (unlikely(has_expired(br, fdb)))
+                <span class="hljs-keyword">break</span>;
             <span class="hljs-keyword">return</span> fdb;
+        }
     }
     <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
 }
 </code></pre></div></code></pre>
-<p><code>vid</code> 要一起比。桶是按 <code>(MAC, vid)</code> 算的，但哈希有碰撞，桶里会躺着别的 MAC，所以桶内还得逐个比 MAC 和 vid。</p>
-<p>对外的封装是 <code>br_fdb_find_rcu</code>。名字带 <code>_rcu</code> 的函数要求调用方已经处在 RCU 读临界区里——<code>br_handle_frame</code> 是在 <code>__netif_receive_skb_core</code> 的 <code>rcu_read_lock</code> 里被调的，整条链都安全。</p>
+<p><code>vid</code> 要一起比。桶是按 <code>(MAC, vid)</code> 算的，但哈希有碰撞，桶里会躺着别的 MAC，所以桶内还得逐个比 MAC 和 vid。命中但已过期的表项会被 <code>has_expired()</code> 判掉，当作查不到。</p>
+<p>v4.4 里 <code>__br_fdb_get</code> 本身就是对外查表入口；5.2 的 <code>br_fdb_find_rcu</code> 也只是 <code>fdb_find_rcu</code> 的薄封装。名字带 <code>_rcu</code> 的函数要求调用方已经处在 RCU 读临界区里——<code>br_handle_frame</code> 是在 <code>__netif_receive_skb_core</code> 的 <code>rcu_read_lock</code> 里被调的，整条链都安全。</p>
 <h3 id="6.2-表项的五种身份" tabindex="-1">6.2 表项的五种身份 <a class="header-anchor" href="#6.2-表项的五种身份"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -800,7 +803,7 @@ another_round:
 <td>会</td>
 </tr>
 </tbody>
-</table></div><p><code>is_local</code> 最容易忽略。桥自己的 MAC、每个端口的 MAC，都以 <code>is_local=1</code> 躺在表里。查表命中这类表项时 <code>dst</code> 是 NULL，代码走 <code>br_pass_frame_up</code> 而不是 <code>br_forward</code>。</p>
+</table></div><p><code>is_local</code> 最容易忽略。桥自己的 MAC、每个端口的 MAC，都以 <code>is_local=1</code> 躺在表里。查表命中这类表项时，表项的 <code>dst</code> 字段是 NULL（没有出口端口），但表项指针本身非空；代码判的是 <code>dst-&gt;is_local</code>，然后 <code>br_pass_frame_up</code> 而不是 <code>br_forward</code>。</p>
 <h3 id="6.3-查表之后的三条路" tabindex="-1">6.3 查表之后的三条路 <a class="header-anchor" href="#6.3-查表之后的三条路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1073,7 +1076,7 @@ drop:
 <td>三个出口</td>
 </tr>
 </tbody>
-</table></div><p>核心就一句话：学源、查目的、查到就 <code>br_forward</code> 单播、查不到就 <code>br_flood</code> 泛洪、目的就是本机就 <code>br_pass_frame_up</code> 上交。其余全是这句的边界条件。</p>
+</table></div><p>核心就这几步：学源、查目的、查到就 <code>br_forward</code> 单播、查不到就 <code>br_flood</code> 泛洪、目的就是本机就 <code>br_pass_frame_up</code> 上交。其余全是边界条件。</p>
 <p><code>skb</code> 和 <code>skb2</code> 是两个指针，别当副本理解。<code>skb</code> 是要转发出去的那份，<code>skb2</code> 是要上交本机的那份，两者可以为同一个 skb（这时 <code>br_forward</code> 内部会克隆）。</p>
 <h3 id="8.1-br_forward" tabindex="-1">8.1 br_forward <a class="header-anchor" href="#8.1-br_forward"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">br_forward</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> net_bridge_port *to, <span class="hljs-keyword">struct</span> sk_buff *skb,
@@ -1129,7 +1132,7 @@ drop:
                    br_dev_queue_push_xmit);
 }
 </code></pre></div></code></pre>
-<p><code>NF_BR_POST_ROUTING</code> 之后再走 <code>br_dev_queue_push_xmit</code>：检查 <code>is_skb_forwardable</code>（设备还开着、MTU 够用），<code>skb_push(skb, ETH_HLEN)</code> 把 <code>br_netfilter</code> 剥掉的以太头补回去，<code>br_drop_fake_rtable</code> 扔掉那个模块挂上的假 <code>dst_entry</code>，最后 <code>dev_queue_xmit</code> 交给队列规则出网卡。</p>
+<p><code>NF_BR_POST_ROUTING</code> 之后再走 <code>br_dev_queue_push_xmit</code>：<code>skb_push(skb, ETH_HLEN)</code> 把收包时 <code>eth_type_trans()</code> 拉掉的以太头补回去，然后检查 <code>is_skb_forwardable</code>（设备还开着、MTU 够用），<code>br_drop_fake_rtable</code> 扔掉 <code>br_netfilter</code> 挂上的假 <code>dst_entry</code>，最后 <code>dev_queue_xmit</code> 交给队列规则出网卡。</p>
 <p>到这里，帧从 <code>eth0</code> 进、<code>br0</code> 处理、<code>eth1</code> 出，整条路走完。</p>
 <h2 id="九本机投递与转发到其他口" tabindex="-1">九、本机投递与转发到其他口 <a class="header-anchor" href="#九本机投递与转发到其他口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>转发出去和上交本机是两条平行的路。前面那条走 <code>br_forward</code>，这条走 <code>br_pass_frame_up</code>。两条都在 <code>br_handle_frame_finish</code> 尾部按 <code>skb</code> 和 <code>skb2</code> 分派。</p>
@@ -1327,7 +1330,7 @@ dst = <span class="hljs-literal">NULL</span>;
 <tr>
 <th>层</th>
 <th>函数</th>
-<th>一句话</th>
+<th>要点</th>
 </tr>
 </thead>
 <tbody>

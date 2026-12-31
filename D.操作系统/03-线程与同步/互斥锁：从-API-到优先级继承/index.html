@@ -733,7 +733,7 @@ pthread_mutex_unlock(&amp;m);   <span class="hljs-comment">/* 计数 0，真正�
 <span class="hljs-type">int</span> <span class="hljs-title function_">pthread_mutex_timedlock</span><span class="hljs-params">(<span class="hljs-type">pthread_mutex_t</span> *<span class="hljs-keyword">restrict</span> mutex,
                             <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> timespec *<span class="hljs-keyword">restrict</span> abstime)</span>;
 </code></pre></div></code></pre>
-<p>前三个是 POSIX.1-1996，<code>pthread_mutex_timedlock</code> 是 POSIX.1-2001 新增（同批进标准的是 <code>pthread_cond_timedwait</code> 的补充和 <code>clock_nanosleep</code>）。</p>
+<p>前三个是 POSIX.1-1996，<code>pthread_mutex_timedlock</code> 是 POSIX.1-2001 新增（同批进标准的还有 <code>clock_nanosleep</code>）。</p>
 <h3 id="pthread_mutex_lock" tabindex="-1"><code>pthread_mutex_lock</code> <a class="header-anchor" href="#pthread_mutex_lock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ul>
 <li>锁空闲：原子地拿到，返回 <code>0</code>。</li>
@@ -939,7 +939,7 @@ ts.tv_nsec += <span class="hljs-number">500</span> * <span class="hljs-number">1
 <p>三个必须处理的细节：</p>
 <ul>
 <li><code>tv_nsec</code> 必须在 <code>[0, 999999999]</code> 区间内。直接写 <code>ts.tv_nsec += 800000000</code> 两次就溢出，<code>EINVAL</code>。</li>
-<li>有人会写 <code>ts.tv_nsec += 500000000</code> 然后手动 <code>ts.tv_sec += ts.tv_nsec / 1000000000</code>，这是对的；写成 <code>ts.tv_sec += 1</code> 硬编码进位，只在恰好溢出时对。</li>
+<li>只加 <code>tv_nsec</code> 忘了进位归一是常见错误。正确做法就是上面代码里两条一起做：先 <code>tv_sec += tv_nsec / 1000000000</code>，再 <code>tv_nsec %= 1000000000</code>。只做前一半，<code>tv_nsec</code> 还停在 10 亿以上，下一次调用直接 <code>EINVAL</code>；写成 <code>ts.tv_sec += 1</code> 硬编码进位，只在恰好溢出不到 1 秒时对。</li>
 <li><code>CLOCK_REALTIME</code> 会被 <code>settimeofday</code>、NTP 调整改掉。系统时间往后跳一小时，你那个「等 500ms」就变成了等一小时。安全关键代码里要评估这一点。</li>
 </ul>
 <h3 id="返回值" tabindex="-1">返回值 <a class="header-anchor" href="#返回值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -994,7 +994,7 @@ deadline.tv_sec += <span class="hljs-number">2</span>;
         <span class="hljs-keyword">return</span> -ECANCELED;          <span class="hljs-comment">/* 外部要求退出，主动放弃 */</span>
 }
 </code></pre></div></code></pre>
-<p>循环里每一轮都传同一个 <code>deadline</code>，绝对时间不随循环次数漂移——这正是用绝对时间的理由。如果每轮都 <code>now += 100ms</code>，总时长会随重试次数膨胀。</p>
+<p>循环里每一轮都传同一个 <code>deadline</code>，绝对时间不随循环次数漂移，这正是用绝对时间的理由。如果每轮都 <code>now += 100ms</code>，总时长会随重试次数膨胀。</p>
 <h3 id="三个函数的取舍" tabindex="-1">三个函数的取舍 <a class="header-anchor" href="#三个函数的取舍"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1075,7 +1075,7 @@ log_write(msg);              <span class="hljs-comment">/* 内部又去拿 log_l
 callback(user_data);         <span class="hljs-comment">/* 天知道它拿什么锁 */</span>
 pthread_mutex_unlock(&amp;lock);
 </code></pre></div></code></pre>
-<p>库函数、回调、<code>malloc</code> 的调试钩子、信号处理里的 <code>printf</code>，都会在你持锁时去拿别的锁。规矩是：<strong>持锁期间只碰自己明确知道不碰锁的东西</strong>。日志、回调、内存分配，全部挪到锁外——锁内先拷出快照，放锁之后再回调。</p>
+<p>库函数、回调、<code>malloc</code> 的调试钩子、信号处理里的 <code>printf</code>，都会在你持锁时去拿别的锁。规矩是：<strong>持锁期间只碰自己明确知道不碰锁的东西</strong>。日志、回调、内存分配，全部挪到锁外，锁内先拷出快照，放锁之后再回调。</p>
 <h3 id="形态四锁没被释放逻辑泄漏" tabindex="-1">形态四：锁没被释放（逻辑泄漏） <a class="header-anchor" href="#形态四锁没被释放逻辑泄漏"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>不是真死锁，效果一样。两个来源：<code>return</code> 绕过了解锁（见前一章的单出口写法），或者线程在临界区里被取消（见 <code>pthread_cleanup_push</code>）。</p>
 <p>用工具抓。<code>valgrind --tool=helgrind</code> 能报锁序反转和丢锁，<code>gdb</code> 挂上去 <code>thread apply all bt</code> 看谁在等谁。</p>
@@ -1185,7 +1185,7 @@ pthread_mutex_unlock(&amp;lock);
                                             释放锁后回落至 10
 </code></pre></div></code></pre>
 <p>传播是链式的：一把 PI 锁的持锁者本身在等另一把锁，提升会沿着等待链继续传下去。glibc 的 PI 实现走 futex 的 <code>FUTEX_LOCK_PI</code>，比普通 <code>FUTEX_WAIT</code> 重不少。属主崩溃时处理也和 PI 挂钩：带 <code>_POSIX_THREAD_PRIO_INHERIT</code> 的锁在属主死后，内核里的 PI 状态要重置，否则等待者的优先级提升会永远挂在那儿。</p>
-<p><code>PTHREAD_PRIO_PROTECT</code>：不看谁在等，进临界区就抬到锁的优先级上限。上限必须设成「所有会锁这把锁的线程中最高的那个优先级」。哪怕没有更高优先级线程来抢，持锁者也是高优先级状态。好处是实现简单、不用维护等待链；坏处是设错了就出问题——上限过低，保护失效；上限过高，一个不相干的关键线程会被长时间压住。</p>
+<p><code>PTHREAD_PRIO_PROTECT</code>：不看谁在等，进临界区就抬到锁的优先级上限。上限必须设成「所有会锁这把锁的线程中最高的那个优先级」。哪怕没有更高优先级线程来抢，持锁者也是高优先级状态。好处是实现简单、不用维护等待链；坏处是设错了就出问题，上限过低保护失效，上限过高一个不相干的关键线程会被长时间压住。</p>
 <p>两者不能同时用。一把锁只能设一个协议。</p>
 <h3 id="返回值-1" tabindex="-1">返回值 <a class="header-anchor" href="#返回值-1"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>setprotocol</code> 成功返回 <code>0</code>，失败返回错误号：</p>
@@ -1463,7 +1463,7 @@ pthread_mutex_unlock(&amp;log_lock);
 </tr>
 <tr>
 <td>要控制并发数量</td>
-<td><code>pthread_sem</code> 或 <code>pthread_cond</code></td>
+<td><code>sem_init</code>（POSIX 信号量）或 <code>pthread_cond</code></td>
 <td>锁只允许 1 个</td>
 </tr>
 <tr>
@@ -1639,7 +1639,7 @@ pthread_mutex_unlock(&amp;m);
     pthread_mutexattr_destroy(&amp;a);
 }
 </code></pre></div></code></pre>
-<p>自锁在开发机上变成 <code>EDEADLK</code> 返回值，在线上是无开销的 <code>NORMAL</code> 路径。前提是代码里真的检查了 <code>lock</code> 的返回值——很多人不查，那就白开。</p>
+<p>自锁在开发机上变成 <code>EDEADLK</code> 返回值，在线上是无开销的 <code>NORMAL</code> 路径。前提是代码里真的检查了 <code>lock</code> 的返回值，很多人不查，那就白开。</p>
 <h3 id="上线前逐条过一遍" tabindex="-1">上线前逐条过一遍 <a class="header-anchor" href="#上线前逐条过一遍"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ol>
 <li>每一处 <code>lock</code> 和 <code>unlock</code> 在同一函数内配对，或者有成对的清理函数。</li>

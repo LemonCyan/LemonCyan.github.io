@@ -276,17 +276,17 @@
 </tr>
 <tr>
 <td>内核对它的处理</td>
-<td><code>drivers/irqchip/irq-gic.c</code> 不实现 <code>irq_set_wake</code></td>
-<td><code>drivers/irqchip/irq-gic-v3.c</code> 同样不实现</td>
+<td><code>irq-gic.c</code> 不实现 <code>irq_set_wake</code>，但 <code>gic_chip.flags</code> 带 <code>IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MASK_ON_SUSPEND</code></td>
+<td><code>irq-gic-v3.c</code> 同样不实现，4.15 的 <code>gic_chip.flags</code> 只有 <code>IRQCHIP_SET_TYPE_MASKED</code>（SKIP_SET_WAKE 后来才加）</td>
 </tr>
 </tbody>
-</table></div><p>最后一行是关键：<strong>两个 GIC 驱动都不实现 <code>irq_set_wake</code></strong>。原因在第四章解释。</p>
+</table></div><p>最后一行是关键：<strong>两个 GIC 驱动都不实现 <code>irq_set_wake</code></strong>；差别在 SKIP_SET_WAKE 这个 flag，GICv2 有、GICv3 在 4.15 还没有。原因在第四章解释。</p>
 <p>GIC 按「能不能断电」分两种形态，这个划分决定整条唤醒路径能不能成立：</p>
 <ul>
 <li>GIC 在 always-on 电源域。断电时 GIC 还在工作，任何中断都能变成 <code>wake_request</code>，系统总能醒。省事，代价是功耗。</li>
 <li>GIC 在可断电电源域。休眠时 GIC 一起断电，必须靠 SoC 另外一套唤醒逻辑，跟 GIC 没关系。各家实现千奇百怪，没有通用路径。</li>
 </ul>
-<p>第三种情况是「GIC 断电且没有任何东西能唤醒」——这不是配置问题，是设计错误。Marc Zyngier 原话是 doing S2R is equivalent to committing suicide。</p>
+<p>第三种情况是「GIC 断电且没有任何东西能唤醒」：这不是配置问题，是设计错误。Marc Zyngier 原话是 doing S2R is equivalent to committing suicide。</p>
 <h2 id="四gic-power-down-时中断控制器本身怎么办" tabindex="-1">四、GIC power down 时中断控制器本身怎么办 <a class="header-anchor" href="#四gic-power-down-时中断控制器本身怎么办"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>GIC 被断电，寄存器上下文就没了。保存恢复分三处：驱动自己的 <code>irq_chip</code> 回调（GIC 驱动挂在 <code>syscore_ops</code> 上，suspend 时存 distributor 配置寄存器、resume 时写回；GICv3 在 <code>drivers/irqchip/irq-gic-v3.c</code> 里是 <code>gic_suspend()</code>/<code>gic_resume()</code>，函数名在 4.x 各版本有出入，具体点未验证；GICv2 在 <code>irq-gic.c</code> 里是 <code>gic_suspend</code>/<code>gic_resume</code>，3.x 就有）、内核的 genirq 状态（<code>istate</code>、<code>irq_data.state_use_accessors</code> 是纯软件状态，内存不断电就还在，这是 suspend 里能用标志位记账的物理基础）、SoC 平台自己（GIC 断电但唤醒靠别的硬件时，那套东西的保存恢复完全在平台代码里，内核不参与）。</p>
 <p>再看 chip flag。定义和注释一起读：</p>
@@ -318,7 +318,7 @@
 	<span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>GIC 只要带上 <code>IRQCHIP_SKIP_SET_WAKE</code>，<code>enable_irq_wake()</code> 走到这儿就返回 0，什么硬件都不用碰。但现实是 arm-gic 连这个 flag 都没加——内核的立场是 GIC 不管休眠唤醒，这事儿归平台。Marc Zyngier 在邮件里把三种情况说过一遍：</p>
+<p>GIC 只要带上 <code>IRQCHIP_SKIP_SET_WAKE</code>，<code>enable_irq_wake()</code> 走到这儿就返回 0，什么硬件都不用碰。在 4.15 源码里，GICv2 的 <code>gic_chip</code> 就带这个 flag（<code>IRQCHIP_SET_TYPE_MASKED | IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MASK_ON_SUSPEND</code>）；GICv3 的 <code>gic_chip</code> 此时只有 <code>IRQCHIP_SET_TYPE_MASKED</code>，没有它（5.10 才补上 <code>SKIP_SET_WAKE | MASK_ON_SUSPEND</code>）。两者都没有 <code>irq_set_wake</code> 回调：GICv2 靠 SKIP_SET_WAKE 直接返回 0；GICv3 在 4.15 上 <code>set_irq_wake_real()</code> 找不到回调，返回 <code>-ENXIO</code>，要唤醒就得由平台在顶层 chip 上实现 <code>irq_set_wake</code>。内核的立场是 GIC 不管休眠唤醒，这事儿归平台。Marc Zyngier 在邮件里把三种情况说过一遍：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>There is (AFAIU) 3 cases when suspending:
 - The GIC is in an always-on domain: SKIP_SET_WAKE is set, because
   there is nothing to do (we can always wake up). Problem solved.
@@ -407,7 +407,7 @@
 	...
 }
 </code></pre></div></code></pre>
-<p>三个要点。<code>GICD_INT_ACTLOW_LVLTRIG</code> 把全部 SPI 默认设成低电平触发——之后每个设备的 dts 再覆盖成自己需要的类型。<code>GICD_INT_DEF_PRI_X4</code> 一次性写 4 个中断的优先级。最后那段「Deactivate and disable all the interrupts」是关键：所有中断先关掉、先清 active 位，这样无论是 normal boot 还是 secondary boot，起点都是确定的。</p>
+<p>三个要点。<code>GICD_INT_ACTLOW_LVLTRIG</code> 把全部 SPI 默认设成低电平触发，之后每个设备的 dts 再覆盖成自己需要的类型。<code>GICD_INT_DEF_PRI_X4</code> 一次性写 4 个中断的优先级。最后那段「Deactivate and disable all the interrupts」是关键：所有中断先关掉、先清 active 位，这样无论是 normal boot 还是 secondary boot，起点都是确定的。</p>
 <p>这一条和唤醒的关系在于：suspend 之前 wakeup source 打开的那些位，resume 时是靠 <code>gic_resume()</code> 从保存的寄存器值里写回去的，而不是靠 <code>gic_dist_init()</code> 重跑一遍。<code>gic_dist_init()</code> 只在 boot 阶段跑。你要是把 GIC 的 restore 搞丢了，症状就是「唤醒之后一堆外设中断不见了」。</p>
 <p>启动时这条链的调用栈，出问题照这个顺序查：<code>start_kernel</code> → <code>init_IRQ</code>（<code>arch/arm64/kernel/irq.c</code>）→ <code>irqchip_init</code> → <code>of_irq_init</code>（<code>drivers/of/irq.c</code>）→ 平台的 <code>XX_irq_of_init</code>。<code>of_irq_init</code> 先初始化父节点再初始化子节点，所以平台 sysirq 的 <code>of_init</code> 被调用时 GIC 的 domain 一定建好了。</p>
 <h2 id="五cpu-power-down-与-power-up-的时序" tabindex="-1">五、CPU Power Down 与 Power Up 的时序 <a class="header-anchor" href="#五cpu-power-down-与-power-up-的时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -573,7 +573,7 @@ controller, the hardware performs the following:
 	<span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>四件事。拿 desc 要带 <code>IRQ_GET_DESC_CHECK_GLOBAL</code>，这是校验参数，要求目标 IRQ 全局可见（不是 per-CPU 内部中断），唤醒源必须是全局的东西。<code>wake_depth</code> 是引用计数，只有从 0 涨到 1 那一次才真正动硬件；<code>desc-&gt;wake_depth++ == 0</code> 是后置自增，比较自增前的值——第一次进来判真，后面进来判假直接返回，这是「谁先请求谁配硬件，后来的只管计数」。<code>set_irq_wake_real()</code> 才碰 SoC 寄存器，它调 <code>irq_chip</code> 的 <code>irq_set_wake()</code> 回调；chip 带 <code>IRQCHIP_SKIP_SET_WAKE</code> 就直接返回 0。这里就是「不使能的话，设备在那疯狂产中断信号，SoC 也不会理你」的地方——寄存器没配，PMU 那条线是断的。成功了才置 <code>IRQD_WAKEUP_STATE</code>，这一步是给 suspend 流程看的，<code>suspend_device_irq()</code> 判的就是 <code>irqd_is_wakeup_set()</code>。失败路径把 <code>wake_depth</code> 回滚到 0，不让计数器漂着；计数器一漂，后面 disable 就不平衡，<code>WARN(1, &quot;Unbalanced IRQ %d wake disable\n&quot;)</code> 就炸出来。</p>
+<p>四件事。拿 desc 要带 <code>IRQ_GET_DESC_CHECK_GLOBAL</code>，这是校验参数，要求目标 IRQ 全局可见（不是 per-CPU 内部中断），唤醒源必须是全局的东西。<code>wake_depth</code> 是引用计数，只有从 0 涨到 1 那一次才真正动硬件；<code>desc-&gt;wake_depth++ == 0</code> 是后置自增，比较自增前的值：第一次进来判真，后面进来判假直接返回，这是「谁先请求谁配硬件，后来的只管计数」。<code>set_irq_wake_real()</code> 才碰 SoC 寄存器，它调 <code>irq_chip</code> 的 <code>irq_set_wake()</code> 回调；chip 带 <code>IRQCHIP_SKIP_SET_WAKE</code> 就直接返回 0。这里就是「不使能的话，设备在那疯狂产中断信号，SoC 也不会理你」的地方：寄存器没配，PMU 那条线是断的。成功了才置 <code>IRQD_WAKEUP_STATE</code>，这一步是给 suspend 流程看的，<code>suspend_device_irq()</code> 判的就是 <code>irqd_is_wakeup_set()</code>。失败路径把 <code>wake_depth</code> 回滚到 0，不让计数器漂着；计数器一漂，后面 disable 就不平衡，<code>WARN(1, &quot;Unbalanced IRQ %d wake disable\n&quot;)</code> 就炸出来。</p>
 <p><code>struct irq_desc</code> 里跟唤醒直接相关的字段：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irq_desc</span> {</span>
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irq_common_data</span>	<span class="hljs-title">irq_common_data</span>;</span>
@@ -630,7 +630,7 @@ controller, the hardware performs the following:
 <li><code>wake_depth</code> 减完还大于 0 → 什么都不做。还有别的使用者没放手，硬件保持使能。</li>
 <li><code>wake_depth</code> 减到 0 → 真正关硬件，清 <code>IRQD_WAKEUP_STATE</code>。</li>
 </ol>
-<p>第三种情况硬件关失败就把 <code>wake_depth</code> 回滚成 1，保持「还有人用」的假象，<code>IRQD_WAKEUP_STATE</code> 不清。硬件还开着，软件就不能说它关了。引用计数的意义在那句注释里：<code>wakeup-capable irqs can be shared between drivers that don't need to have the same sleep mode behaviors</code>。一个 IRQ 可以被多个驱动同时当唤醒源用，A 调一次，B 调一次，<code>wake_depth</code> 变 2。A 先 suspend 完调 disable，计数降到 1，硬件不能关——B 还要靠它唤醒。等 B 也调了才真正关。现实问题：这俩函数必须严格成对，且在对称位置调。常见错误是在 <code>suspend()</code> 里开、<code>resume()</code> 里关，但 <code>suspend()</code> 中途失败返回错误码——PM core 会不会调 <code>resume()</code>？会，所以这条路安全。真正危险的是在 <code>suspend()</code> 里开了却在错误分支提前 return，这次 <code>resume()</code> 的 disable 就多了一次。返回值常被忽略，这习惯不好：平台 chip 的 <code>irq_set_wake(desc, 0)</code> 依赖某个时钟或寄存器组时，设备已 resume 完成就会返回 <code>-EIO</code>，至少打个 log。</p>
+<p>第三种情况硬件关失败就把 <code>wake_depth</code> 回滚成 1，保持「还有人用」的假象，<code>IRQD_WAKEUP_STATE</code> 不清。硬件还开着，软件就不能说它关了。引用计数的意义在那句注释里：<code>wakeup-capable irqs can be shared between drivers that don't need to have the same sleep mode behaviors</code>。一个 IRQ 可以被多个驱动同时当唤醒源用，A 调一次，B 调一次，<code>wake_depth</code> 变 2。A 先 suspend 完调 disable，计数降到 1，硬件不能关——B 还要靠它唤醒。等 B 也调了才真正关。现实问题：这俩函数必须严格成对，且在对称位置调。常见错误是在 <code>suspend()</code> 里开、<code>resume()</code> 里关，但 <code>suspend()</code> 中途失败返回错误码：PM core 会不会调 <code>resume()</code>？会，所以这条路安全。真正危险的是在 <code>suspend()</code> 里开了却在错误分支提前 return，这次 <code>resume()</code> 的 disable 就多了一次。返回值常被忽略，这习惯不好：平台 chip 的 <code>irq_set_wake(desc, 0)</code> 依赖某个时钟或寄存器组时，设备已 resume 完成就会返回 <code>-EIO</code>，至少打个 log。</p>
 <h2 id="十唤醒源与中断号的绑定" tabindex="-1">十、唤醒源与中断号的绑定 <a class="header-anchor" href="#十唤醒源与中断号的绑定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>「这个 IRQ 能唤醒系统」在代码里有三条表达路径，从旧到新。</p>
 <p>路径一，驱动自己在 <code>suspend()</code> 里调：</p>
@@ -689,7 +689,7 @@ dev_pm_set_wake_irq(dev, irq);
 <td>i2c/spi 等总线设备</td>
 </tr>
 </tbody>
-</table></div><p>选路径二或三。路径一唯一合理的场景是设备在 suspend 过程中要动态决定开不开唤醒，比如按某个状态位切唤醒源。一个致命细节：路径二/三生效后，你在驱动 <code>suspend()</code> 里再手调一次 <code>enable_irq_wake()</code>，<code>wake_depth</code> 就变 2 了，而 PM core 只 disable 一次，计数永远回不到 0，硬件唤醒路径一直开着。这是最典型的功耗异常——休眠电流比预期高几百微安，查半天查不出来。</p>
+</table></div><p>选路径二或三。路径一唯一合理的场景是设备在 suspend 过程中要动态决定开不开唤醒，比如按某个状态位切唤醒源。一个致命细节：路径二/三生效后，你在驱动 <code>suspend()</code> 里再手调一次 <code>enable_irq_wake()</code>，<code>wake_depth</code> 就变 2 了，而 PM core 只 disable 一次，计数永远回不到 0，硬件唤醒路径一直开着。这是最典型的功耗异常：休眠电流比预期高几百微安，查半天查不出来。</p>
 <h2 id="十一suspend-to-ram-的完整流程" tabindex="-1">十一、Suspend to RAM 的完整流程 <a class="header-anchor" href="#十一suspend-to-ram-的完整流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>以 <code>echo mem &gt; /sys/power/state</code> 为例，中断这一侧的时间线：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>user: echo mem &gt; /sys/power/state
@@ -829,7 +829,7 @@ dev_pm_set_wake_irq(dev, irq);
 </code></pre></div></code></pre>
 <p><code>irq_may_run()</code> 发现 <code>IRQD_WAKEUP_ARMED</code> 还在，调 <code>irq_pm_check_wakeup()</code>：清掉 <code>IRQD_WAKEUP_ARMED</code>，置 <code>IRQS_SUSPENDED</code> 和 <code>IRQS_PENDING</code>，<code>disable_irq_nosync()</code> 关中断。然后返回 false，直接 goto 出去。结果：<strong>这次中断的全部作用就是「记录了系统是被这个 IRQ 叫醒的」，然后什么都没干。</strong> 你的 handler 在这个上下文里一次都没被调用。</p>
 <p><strong><code>enable_nonboot_cpus()</code>。</strong> 为什么不先开 nonboot CPU 再开中断？因为 <code>dpm_resume_noirq()</code> 要调设备回调，某些设备的 <code>resume_noirq()</code> 需要所有 CPU 在线做 per-CPU 状态恢复。</p>
-<p><strong><code>dpm_resume_noirq()</code>。</strong> 先跑所有设备的 <code>resume_noirq()</code>，再 <code>resume_device_irqs()</code>。为什么先回调后开 IRQ？因为唤醒中断的 handler 还没跑，而它多半要通过 i2c/spi 读设备寄存器，控制器必须在 <code>resume_noirq()</code> 里恢复好。gpio 又要比 i2c 更早，所以 gpio 挂 <code>syscore</code>。<code>resume_device_irqs()</code> 只做一件事——把 <code>IRQS_SUSPENDED</code> 的 IRQ 重新打开：</p>
+<p><strong><code>dpm_resume_noirq()</code>。</strong> 先跑所有设备的 <code>resume_noirq()</code>，再 <code>resume_device_irqs()</code>。为什么先回调后开 IRQ？因为唤醒中断的 handler 还没跑，而它多半要通过 i2c/spi 读设备寄存器，控制器必须在 <code>resume_noirq()</code> 里恢复好。gpio 又要比 i2c 更早，所以 gpio 挂 <code>syscore</code>。<code>resume_device_irqs()</code> 只做一件事：把 <code>IRQS_SUSPENDED</code> 的 IRQ 重新打开：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">resume_device_irqs</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irq_desc</span> *<span class="hljs-title">desc</span>;</span>
@@ -917,7 +917,7 @@ Disabling IRQ #42
 </tbody>
 </table></div><p>一个要 handler 跑，一个不要 handler 跑（至少在唤醒那一刻不要）。语义直接冲突。IRQ 不共享时矛盾更直接：标了 <code>IRQF_NO_SUSPEND</code>，<code>suspend_device_irqs()</code> 不 disable 它，<code>irq_may_run()</code> 也就没有 <code>IRQD_WAKEUP_ARMED</code> 可清，handler 直接被执行，<code>irq_pm_check_wakeup()</code> 那条路走不到，<code>IRQS_PENDING</code> 不会置位，<code>check_irq_resend()</code> 没东西可重发。于是「唤醒」这个语义压根没有发生。</p>
 <p>IRQ 共享时更糟。两个东西都是挂在 IRQ 上的，不是挂在 handler 上的。内核没法区分「必须能跑的 handler」和「只当唤醒源用的 handler」，只能选一种处理方式，另一种语义废掉。素材那句总结很准：「在一个 IRQ 上共享唤醒源以及 no suspend 中断源是比较荒谬的。」</p>
-<p>代码不拦。<code>__setup_irq()</code> 不会因为这两个凑一起就返回 <code>-EINVAL</code>。<code>IRQF_COND_SUSPEND</code> 是目前最接近拦截的机制，但也是运行时的。非要在特殊场合这么干，需要满足：handler 能判断「现在是正常中断还是唤醒事件」，对后者返回 <code>IRQ_HANDLED</code>；handler 里不能访问已 suspend 的硬件；唤醒记账自己做，<code>pm_stay_awake()</code> / <code>pm_relax()</code> 成对；别指望 <code>check_irq_resend()</code> 帮你补一次——不会有了。这套约束基本只有 PMIC 驱动和 SoC 最底层的中断控制器驱动值得做。</p>
+<p>代码不拦。<code>__setup_irq()</code> 不会因为这两个凑一起就返回 <code>-EINVAL</code>。<code>IRQF_COND_SUSPEND</code> 是目前最接近拦截的机制，但也是运行时的。非要在特殊场合这么干，需要满足：handler 能判断「现在是正常中断还是唤醒事件」，对后者返回 <code>IRQ_HANDLED</code>；handler 里不能访问已 suspend 的硬件；唤醒记账自己做，<code>pm_stay_awake()</code> / <code>pm_relax()</code> 成对；别指望 <code>check_irq_resend()</code> 帮你补一次——不会有了。这套约束基本只有 PMIC 驱动和 SoC 最底层的中断控制器驱动才会采用。</p>
 <h2 id="十六interrupts-and-suspend-to-idle" tabindex="-1">十六、Interrupts and Suspend-to-Idle <a class="header-anchor" href="#十六interrupts-and-suspend-to-idle"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>suspend-to-idle</code> 也叫 freeze 状态（注意跟 freezer 的「冻结进程」名字撞了但机制完全不同）。它走的还是 <code>suspend_enter()</code>，只是在一个岔路口拐出去：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">suspend_enter</span><span class="hljs-params">(<span class="hljs-type">suspend_state_t</span> state, <span class="hljs-type">bool</span> *wakeup)</span>
@@ -932,7 +932,7 @@ Disabling IRQ #42
 	...
 }
 </code></pre></div></code></pre>
-<p><code>goto Platform_wake</code> 跳过了后面全部：<code>disable_nonboot_cpus()</code>、<code>syscore_suspend()</code>、<code>suspend_ops-&gt;enter()</code> 都不执行。取而代之的是 <code>freeze_enter()</code>——把 CPU 推进 idle，等中断。CPU 没断电，DRAM 没停，GIC 还在工作。</p>
+<p><code>goto Platform_wake</code> 跳过了后面全部：<code>disable_nonboot_cpus()</code>、<code>syscore_suspend()</code>、<code>suspend_ops-&gt;enter()</code> 都不执行。取而代之的是 <code>freeze_enter()</code>（4.15 里是 <code>s2idle_loop()</code>）：把 CPU 推进 idle，等中断。CPU 没断电，DRAM 没停，GIC 还在工作。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>状态</th>
@@ -964,12 +964,12 @@ Disabling IRQ #42
 <td>普通中断路径</td>
 </tr>
 </tbody>
-</table></div><p>关键差别在最后一行。suspend-to-idle 从 idle 醒过来走的是<strong>普通中断处理路径</strong>——中断进来走完 <code>handle_edge_irq()</code>，<code>irq_may_run()</code> 里清 <code>IRQD_WAKEUP_ARMED</code>，置 <code>IRQS_PENDING</code>，然后还是走 <code>check_irq_resend()</code> 那条老路。suspend-to-RAM 走的是 <strong>PMU 专用路径</strong>——PMU 收到 <code>wake_request</code>，上电，复位，CPU 从 <code>cpu_resume</code> 起来，中断处理逻辑根本没参与。<code>IRQF_NO_SUSPEND</code> 的 IRQ 在 suspend-to-idle 下有个特别行为：它在 <code>suspend_device_irqs()</code> 里没被 mask，所以能<strong>把 CPU 从 idle 拉出来</strong>，但它不是唤醒源，不会触发系统级唤醒（不会让 <code>pm_wakeup_pending()</code> 判 abort，只是让 CPU 跑一段）。素材原话：「这种信号并不会触发一个系统唤醒信号」。实际场景是标了 <code>IRQF_NO_SUSPEND</code> 的 timer 每秒报一次，CPU 每秒醒一下跑 tick 又睡。</p>
-<p>版本说明：<code>PM_SUSPEND_FREEZE</code> 和 <code>freeze_enter()</code> 在 4.x 中期被重写，这条路径后来改成独立的 <code>s2idle</code> 状态机，<code>suspend.c</code> 里这段 <code>goto</code> 不再存在。具体版本点未验证。</p>
+</table></div><p>关键差别在最后一行。suspend-to-idle 从 idle 醒过来走的是<strong>普通中断处理路径</strong>：中断进来走完 <code>handle_edge_irq()</code>，<code>irq_may_run()</code> 里清 <code>IRQD_WAKEUP_ARMED</code>，置 <code>IRQS_PENDING</code>，然后还是走 <code>check_irq_resend()</code> 那条老路。suspend-to-RAM 走的是 <strong>PMU 专用路径</strong>：PMU 收到 <code>wake_request</code>，上电，复位，CPU 从 <code>cpu_resume</code> 起来，中断处理逻辑根本没参与。<code>IRQF_NO_SUSPEND</code> 的 IRQ 在 suspend-to-idle 下有个特别行为：它在 <code>suspend_device_irqs()</code> 里没被 mask，所以能<strong>把 CPU 从 idle 拉出来</strong>，但它不是唤醒源，不会触发系统级唤醒（不会让 <code>pm_wakeup_pending()</code> 判 abort，只是让 CPU 跑一段）。素材原话：「这种信号并不会触发一个系统唤醒信号」。实际场景是标了 <code>IRQF_NO_SUSPEND</code> 的 timer 每秒报一次，CPU 每秒醒一下跑 tick 又睡。</p>
+<p>版本说明：上面的代码块是旧形态。4.15 的 <code>kernel/power/suspend.c</code> 里已经是 <code>if (state == PM_SUSPEND_TO_IDLE &amp;&amp; pm_test_level != TEST_PLATFORM) { s2idle_loop(); goto Platform_wake; }</code>：<code>PM_SUSPEND_FREEZE</code> 已改名 <code>PM_SUSPEND_TO_IDLE</code>，<code>freeze_enter()</code> 换成 <code>s2idle_loop()</code>/<code>s2idle_enter()</code>（走 cpuidle 的 freeze governor），5.x 沿用。语义没变：仍是冻结进程 + 设备 suspend + CPU 进 idle；<code>goto Platform_wake</code> 也还在。</p>
 <h2 id="十七进程冻结要解决什么" tabindex="-1">十七、进程冻结要解决什么 <a class="header-anchor" href="#十七进程冻结要解决什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>进程冻结（freezing of tasks）：在 suspend 或 hibernate 之前，把用户进程和一部分内核线程推进一个「可控的暂停状态」。可控是关键——不是随机在某条指令上停住，而是在内核明确认可的位置停下，并且内核知道它停下了。</p>
+<p>进程冻结（freezing of tasks）：在 suspend 或 hibernate 之前，把用户进程和一部分内核线程推进一个「可控的暂停状态」。可控是关键：不是随机在某条指令上停住，而是在内核明确认可的位置停下，并且内核知道它停下了。</p>
 <p>不冻结也能睡，但会出四个问题。文件系统会被写坏：从创建 hibernate image 到 CPU down 有一段时间，这期间还有进程写文件系统，镜像记录的不是一致状态，恢复之后对不上，fsck 都救不回来。hibernate image 会创建失败：做镜像要足够内存，这期间还有进程申请内存，可用页减少，镜像做不出来。干扰设备的 suspend 和 resume：<code>cpu_down</code> 之前是设备 suspend 阶段，这期间进程还在访问设备、抢竞争资源（同一个 i2c 总线、同一个 regulator），设备回调就会拿到不该拿的返回值，或者卡死。</p>
-<p>第四个问题最容易忽略：进程会「感知」到休眠。理想状态是休眠对所有任务透明，但有些进程依赖系统状态——一个要所有 CPU online 才肯干活的进程，在 nonboot CPU 被 offline 的窗口里会跑出异常结果；一个依赖 monotonic clock 单调递增的进程，在 suspend 期间时钟停走会看到时间倒流。很多「睡一觉之后应用行为异常」的 bug 根因就在这儿。冻结把它变成「根本没运行」，比「运行了但结果不对」好处理。</p>
+<p>第四个问题最容易忽略：进程会「感知」到休眠。理想状态是休眠对所有任务透明，但有些进程依赖系统状态：一个要所有 CPU online 才肯干活的进程，在 nonboot CPU 被 offline 的窗口里会跑出异常结果；一个依赖 monotonic clock 单调递增的进程，在 suspend 期间时钟停走会看到时间倒流。很多「睡一觉之后应用行为异常」的 bug 根因就在这儿。冻结把它变成「根本没运行」，比「运行了但结果不对」好处理。</p>
 <h2 id="十八冻结的逻辑fake-signal-与-pf_frozen" tabindex="-1">十八、冻结的逻辑：fake signal 与 PF_FROZEN <a class="header-anchor" href="#十八冻结的逻辑fake-signal-与-pf_frozen"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>用户进程默认可以冻结，靠的是借信号机制的力。入口是 <code>fake_signal_wake_up()</code>，名字里的 fake 是字面意思：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">fake_signal_wake_up</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> task_struct *p)</span>
@@ -1013,8 +1013,8 @@ Disabling IRQ #42
 	...
 }
 </code></pre></div></code></pre>
-<p>关键点：<code>PF_FROZEN</code> 在<strong>释放 <code>freezer_lock</code> 之前</strong>置位。这是防一个经典竞态——如果先置位再放锁，thaw 逻辑会在你真正睡下去之前把标志清掉，于是 <code>schedule()</code> 之后你以为被冻住，实际条件已经变了。所以循环里每次 <code>schedule()</code> 醒来都要重新查一遍。<code>set_current_state(TASK_UNINTERRUPTIBLE)</code> 决定了冻结的任务不响应信号——冻结期间不该被 <code>kill -9</code> 打断，否则 thaw 时状态对不上。<code>WARN_ON_ONCE(!current-&gt;mm &amp;&amp; current-&gt;pid != 0)</code> 抓的是「内核线程走了用户进程冻结路径」这个错误，pid 0 是 swapper，本来就没 <code>mm</code>，豁免。</p>
-<p>判断要不要冻结，两头看。快路径 <code>freezing()</code> 只判一句 <code>if (likely(!atomic_read(&amp;system_freezing_cnt))) return false;</code>——<code>system_freezing_cnt</code> 是全局计数，系统没进冻结时是 0，这一句就把所有检查挡掉了，调度器热路径上不留额外开销。否则进慢路径：</p>
+<p>关键点：<code>PF_FROZEN</code> 在<strong>释放 <code>freezer_lock</code> 之前</strong>置位。这是防一个经典竞态：如果先置位再放锁，thaw 逻辑会在你真正睡下去之前把标志清掉，于是 <code>schedule()</code> 之后你以为被冻住，实际条件已经变了。所以循环里每次 <code>schedule()</code> 醒来都要重新查一遍。<code>set_current_state(TASK_UNINTERRUPTIBLE)</code> 决定了冻结的任务不响应信号——冻结期间不该被 <code>kill -9</code> 打断，否则 thaw 时状态对不上。<code>WARN_ON_ONCE(!current-&gt;mm &amp;&amp; current-&gt;pid != 0)</code> 抓的是「内核线程走了用户进程冻结路径」这个错误，pid 0 是 swapper，本来就没 <code>mm</code>，豁免。</p>
+<p>判断要不要冻结，两头看。快路径 <code>freezing()</code> 只判一句 <code>if (likely(!atomic_read(&amp;system_freezing_cnt))) return false;</code>：<code>system_freezing_cnt</code> 是全局计数，系统没进冻结时是 0，这一句就把所有检查挡掉了，调度器热路径上不留额外开销。否则进慢路径：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">bool</span> <span class="hljs-title function_">freezing_slow_path</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> task_struct *p)</span>
 {
 	<span class="hljs-keyword">if</span> (p-&gt;flags &amp; PF_NOFREEZE)
@@ -1062,7 +1062,7 @@ Disabling IRQ #42
 </tbody>
 </table></div><p><code>system_freezing_cnt</code> 是快路径唯一判据，必须在 <code>pm_freezing</code>/<code>pm_nosig_freezing</code> 置位之前涨上去，在它们清零之后才降下来。顺序错了会有一个窗口：<code>pm_freezing</code> 已置位但计数还是 0，此时 <code>freezing()</code> 返回 false，任务跑掉了。</p>
 <h2 id="十九freezer-的代码框架" tabindex="-1">十九、freezer 的代码框架 <a class="header-anchor" href="#十九freezer-的代码框架"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>冻结入口在 <code>kernel/power/process.c</code>，<code>suspend_prepare()</code> 里调 <code>freeze_processes()</code>，成功后再 <code>suspend_freeze_processes()</code>（<code>freeze_kernel_threads()</code> 的包装）。两步走：先冻用户进程，再冻内核线程。顺序有讲究——用户进程还在给内核线程派活，得先把生产者停了。<code>freeze_processes()</code> 的骨架：</p>
+<p>冻结入口在 <code>kernel/power/process.c</code>。<code>suspend_prepare()</code> 只调一个 <code>suspend_freeze_processes()</code>，它是 <code>kernel/power/power.h</code> 里的内联函数，依次调 <code>freeze_processes()</code> 和 <code>freeze_kernel_threads()</code>。两步走：先冻用户进程，再冻内核线程。顺序有讲究：用户进程还在给内核线程派活，得先把生产者停了。<code>freeze_processes()</code> 的骨架：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">freeze_processes</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
 	<span class="hljs-type">int</span> error, oom_kills_saved;
@@ -1086,7 +1086,7 @@ Disabling IRQ #42
 	<span class="hljs-keyword">return</span> error;
 }
 </code></pre></div></code></pre>
-<p><code>current-&gt;flags |= PF_SUSPEND_TASK</code>：发起 suspend 的任务（一般是 <code>systemd-sleep</code>）不能被自己冻住，否则彻底卡死。<code>__usermodehelper_disable(UMH_FREEZING)</code>：usermode helper 是内核派出去跑用户态程序（<code>/sbin/hotplug</code>、<code>/sbin/modprobe</code>）的机制，冻进程时这些也得停，不然刚冻完又冒出来一个。<code>pm_wakeup_clear(true)</code> 清 <code>wakeup_count</code> 的记账，属于框架层。<code>pm_set_oom_killer_disabled(true)</code>：冻结期间关掉 OOM killer——冻结本身占内存，万一触发 OOM，内核会去杀一个已经冻住的任务，那任务没法响应，直接死锁；这个行为在 4.x 中期才加进来，3.x 没有，具体版本未验证。<code>BUG_ON(in_atomic())</code> 抓「在原子上下文里调 suspend」的错误，调 <code>freeze_processes()</code> 时不能持锁、不能关中断。真正干活的是 <code>try_to_freeze_tasks()</code>：</p>
+<p><code>current-&gt;flags |= PF_SUSPEND_TASK</code>：发起 suspend 的任务（一般是 <code>systemd-sleep</code>）不能被自己冻住，否则彻底卡死。<code>__usermodehelper_disable(UMH_FREEZING)</code>：usermode helper 是内核派出去跑用户态程序（<code>/sbin/hotplug</code>、<code>/sbin/modprobe</code>）的机制，冻进程时这些也得停，不然刚冻完又冒出来一个。<code>pm_wakeup_clear(true)</code> 清 <code>wakeup_count</code> 的记账，属于框架层。冻结期间要关掉 OOM killer（旧代码里的 <code>pm_set_oom_killer_disabled(true)</code>，新版本用 <code>oom_killer_disable()</code>）：冻结本身占内存，万一触发 OOM，内核会去杀一个已经冻住的任务，那任务没法响应，直接死锁。上面代码块里 <code>oom_kills_saved</code>/<code>sigs_found</code>/<code>pm_set_oom_killer_disabled</code> 不是上游代码：4.15 的 <code>freeze_processes()</code> 是 <code>try_to_freeze_tasks(true)</code> 成功后再调 <code>oom_killer_disable(msecs_to_jiffies(freeze_timeout_msecs))</code>，失败（或 OOM killer 关不掉）就 <code>thaw_processes()</code> 回滚；5.10 同样如此（参数略有整理）。<code>BUG_ON(in_atomic())</code> 抓「在原子上下文里调 suspend」的错误，调 <code>freeze_processes()</code> 时不能持锁、不能关中断。真正干活的是 <code>try_to_freeze_tasks()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">try_to_freeze_tasks</span><span class="hljs-params">(<span class="hljs-type">bool</span> user_only)</span>
 {
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">task_struct</span> *<span class="hljs-title">g</span>, *<span class="hljs-title">p</span>;</span>
@@ -1125,7 +1125,7 @@ Disabling IRQ #42
 	<span class="hljs-keyword">return</span> todo ? -EBUSY : <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>流程是「扫描—试冻—等—重扫」的循环：遍历所有任务，对可冻的调 <code>freeze_task()</code>（发 fake signal，任务在下次返回用户态时自己走进 <code>__refrigerator()</code>）；统计还欠多少个（<code>todo</code>）；非 0 就 <code>usleep_range()</code> 等一下再扫，等待时间从 1ms 起指数翻倍；超时或 <code>pm_wakeup_pending()</code> 判真就跳出。<code>cancel_freezing()</code> 在重试路径上把还在 pending 的任务撤回，避免已经决定放弃之后它才冻住。<code>freezer_should_skip()</code> 过滤掉「已经冻住且 <code>TASK_UNINTERRUPTIBLE</code>」的任务，不记欠账。那个「20 秒超时」来自 <code>freeze_timeout_msecs</code>，可以调（<code>cat /sys/power/pm_freeze_timeout</code> 看，<code>echo 5000 &gt; /sys/power/pm_freeze_timeout</code> 调短）。卡住时内核打印 <code>Freezing of tasks failed after 20.000 seconds (1 tasks refusing to freeze)</code>，同时把那个任务的名字和栈打出来。这就是你要查的进程。</p>
+<p>流程是「扫描—试冻—等—重扫」的循环：遍历所有任务，对可冻的调 <code>freeze_task()</code>（发 fake signal，任务在下次返回用户态时自己走进 <code>__refrigerator()</code>）；统计还欠多少个（<code>todo</code>）；非 0 就 <code>usleep_range()</code> 等一下再扫，等待时间从 1ms 起指数翻倍、上限 8ms（<code>if (sleep_usecs &lt; 8 * USEC_PER_MSEC) sleep_usecs *= 2</code>）；超时或 <code>pm_wakeup_pending()</code> 判真就跳出。<code>freezer_should_skip()</code> 跳过带 <code>PF_FREEZER_SKIP</code> 的任务（用 <code>freezer_do_not_count()</code> 标出来的），不记欠账。上面代码块里那行 <code>if (todo) cancel_freezing(p);</code> 不是上游代码：4.15/5.10 的 <code>try_to_freeze_tasks()</code> 里没有这个调用（<code>cancel_freezing()</code> 是解冻侧的清理）。那个「20 秒超时」来自 <code>freeze_timeout_msecs</code>，可以调（<code>cat /sys/power/pm_freeze_timeout</code> 看，<code>echo 5000 &gt; /sys/power/pm_freeze_timeout</code> 调短）。卡住时内核打印 <code>Freezing of tasks failed after 20.000 seconds (1 tasks refusing to freeze)</code>，同时把那个任务的名字和栈打出来。这就是你要查的进程。</p>
 <p>内核线程和 workqueue 那一半走另一条路。内核线程不经过 <code>do_signal()</code>，fake signal 对它无效，只能指望它自己配合：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">bool</span> <span class="hljs-title function_">kthread_freezable_should_stop</span><span class="hljs-params">(<span class="hljs-type">bool</span> *was_frozen)</span>
 {
@@ -1138,20 +1138,21 @@ Disabling IRQ #42
 	<span class="hljs-keyword">return</span> kthread_should_stop();
 }
 </code></pre></div></code></pre>
-<p>内核线程主循环里调这个函数，发现系统在冻结就自己进冰箱。<code>__refrigerator(true)</code> 那个 <code>true</code> 是 <code>check_kthr_stop</code>，顺便检查 kthread 有没有被要求停止——这是它唯一能响应 <code>kthread_stop()</code> 的机会，因为它冻在 <code>TASK_UNINTERRUPTIBLE</code> 里不接受信号。只有创建时标了 freezable 的内核线程才会调这个，绝大多数内核线程靠 <code>PF_NOFREEZE</code> 保护自己。</p>
+<p>内核线程主循环里调这个函数，发现系统在冻结就自己进冰箱。<code>__refrigerator(true)</code> 那个 <code>true</code> 是 <code>check_kthr_stop</code>，顺便检查 kthread 有没有被要求停止，这是它唯一能响应 <code>kthread_stop()</code> 的机会，因为它冻在 <code>TASK_UNINTERRUPTIBLE</code> 里不接受信号。只有创建时标了 freezable 的内核线程才会调这个，绝大多数内核线程靠 <code>PF_NOFREEZE</code> 保护自己。</p>
 <p>workqueue 靠 <code>max_active</code>：<code>freeze_workqueues_begin()</code> 把所有 wq 的 <code>max_active</code> 设成 0，新 work 不能入队，待处理的延后；<code>freeze_workqueues_busy()</code> 检查有没有正在执行的 work，有就欠账继续等。这块在 4.x 也重构过，具体差异未验证。</p>
 <h2 id="二十冻结的顺序与不可冻结的进程" tabindex="-1">二十、冻结的顺序与不可冻结的进程 <a class="header-anchor" href="#二十冻结的顺序与不可冻结的进程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>suspend_prepare()
-  +- freeze_processes()
-  |    +- usermodehelper 停止接受新任务
-  |    +- system_freezing_cnt++, pm_freezing = true
-  |    +- try_to_freeze_tasks(user_only=true)
-  |    +- OOM killer 关闭
-  +- suspend_freeze_processes() -&gt; freeze_kernel_threads()
-  |    +- pm_nosig_freezing = true
-  |    +- try_to_freeze_tasks(user_only=false)
-  |    +- freeze_workqueues_begin()
-  +- suspend_thaw_processes()  -&gt; thaw_kernel_threads()
+  +- suspend_freeze_processes()                   /* kernel/power/power.h 内联 */
+  |    +- freeze_processes()
+  |    |    +- usermodehelper 停止接受新任务
+  |    |    +- system_freezing_cnt++, pm_freezing = true
+  |    |    +- try_to_freeze_tasks(user_only=true)
+  |    |    +- OOM killer 关闭
+  |    +- freeze_kernel_threads()
+  |         +- pm_nosig_freezing = true
+  |         +- try_to_freeze_tasks(user_only=false)   /* 开头会调 freeze_workqueues_begin() */
+suspend_finish()
+  +- suspend_thaw_processes() -&gt; thaw_processes()
 </code></pre></div></code></pre>
 <p>第一步和第二步之间不能有空档。用户进程冻住了内核线程还在跑是安全的；反过来内核线程冻住了用户进程还在跑，就会出现「用户态发起系统调用但没人处理」的僵局。顺序是死的。</p>
 <p>不可冻结的进程分几类：</p>
@@ -1210,10 +1211,10 @@ Disabling IRQ #42
 	} while (0)</span>
 </code></pre></div></code></pre>
 <p><code>PF_FREEZER_SKIP</code> 的语义不是「我不冻」，而是「暂时别把我算进冻结欠账」。<code>try_to_freeze_tasks()</code> 在统计 <code>todo</code> 时会把带这个位的任务跳过，于是它卡在一个不可中断睡眠里也不会拖慢冻结流程。</p>
-<p>典型用法是 <code>wait_for_completion()</code> 一类的等待：进程要睡在一个不可中断的等待队列上，这段时间它本来就没法响应 fake signal。如果被计入欠账，冻结时间会被这个正常的等待拖长，甚至超时报 <code>refusing to freeze</code>。所以进等待前 <code>freezer_do_not_count()</code>，出来后 <code>freezer_count()</code>——后者在清位之后<strong>立刻补一次 <code>try_to_freeze()</code></strong>，保证这段时间欠下的冻结请求不会漏掉。</p>
+<p>典型用法是 <code>wait_for_completion()</code> 一类的等待：进程要睡在一个不可中断的等待队列上，这段时间它本来就没法响应 fake signal。如果被计入欠账，冻结时间会被这个正常的等待拖长，甚至超时报 <code>refusing to freeze</code>。所以进等待前 <code>freezer_do_not_count()</code>，出来后 <code>freezer_count()</code>：后者在清位之后<strong>立刻补一次 <code>try_to_freeze()</code></strong>，保证这段时间欠下的冻结请求不会漏掉。</p>
 <p>注意这与 <code>PF_NOFREEZE</code> 的区别：<code>PF_FREEZER_SKIP</code> 是临时的、有进有出的，<code>PF_NOFREEZE</code> 是永久的。<code>freezer_count()</code> 里那句 <code>if (unlikely(freezing(current))) try_to_freeze();</code> 就是补账，漏了它这个任务会一直跑到 thaw。</p>
 <h2 id="二十一thaw-的逆过程" tabindex="-1">二十一、thaw 的逆过程 <a class="header-anchor" href="#二十一thaw-的逆过程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>thaw 是冻结的镜像，方向反了：先解内核线程，再解用户进程。</p>
+<p>thaw 不是「先解内核线程、再解用户进程」：<code>thaw_processes()</code> 遍历所有任务统一 <code>__thaw_task()</code>；<code>thaw_kernel_threads()</code> 是另一个只解 <code>PF_KTHREAD | PF_WQ_WORKER</code> 的函数，只在 <code>freeze_kernel_threads()</code> 失败回滚等错误路径上单独用。4.15 的 <code>thaw_processes()</code> 开头还有 <code>__usermodehelper_set_disable_depth(UMH_FREEZING)</code> 和 <code>cpuset_wait_for_hotplug()</code>，末尾 <code>schedule()</code>；上面节选省掉了这些，日志串也是 <code>Restarting tasks ... </code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">thaw_processes</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
 	<span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">task_struct</span> *<span class="hljs-title">g</span>, *<span class="hljs-title">p</span>;</span>
@@ -1322,7 +1323,7 @@ unlock:
 	wake_up_process(action-&gt;thread);
 }
 </code></pre></div></code></pre>
-<p><code>threads_active</code> 加一，唤醒 <code>irq_thread</code>；<code>irq_thread()</code> 跑完 <code>thread_fn</code> 后减一；<code>wait_event()</code> 等到归零说明全跑完。irq 线程在 <code>setup_irq_thread()</code> 里创建，<code>SCHED_FIFO</code>，优先级 <code>MAX_USER_RT_PRIO/2</code>（secondary 的低一档），线程名 <code>irq/&lt;号&gt;-&lt;name&gt;</code>，<code>ps</code> 里直接能看到。所以 <code>msleep(1000)</code> 在 threaded handler 里不会导致没跑完就睡——<code>synchronize_irq()</code> 等 <code>threads_active</code> 归零，<code>msleep()</code> 期间它还是 1。</p>
+<p><code>threads_active</code> 加一，唤醒 <code>irq_thread</code>；<code>irq_thread()</code> 跑完 <code>thread_fn</code> 后减一；<code>wait_event()</code> 等到归零说明全跑完。irq 线程在 <code>setup_irq_thread()</code> 里创建，<code>SCHED_FIFO</code>，优先级 <code>MAX_USER_RT_PRIO/2</code>（secondary 的低一档），线程名 <code>irq/&lt;号&gt;-&lt;name&gt;</code>，<code>ps</code> 里直接能看到。所以 <code>msleep(1000)</code> 在 threaded handler 里不会导致没跑完就睡：<code>synchronize_irq()</code> 等 <code>threads_active</code> 归零，<code>msleep()</code> 期间它还是 1。</p>
 <p>delayed work 就会。内核不管 workqueue，这是 <code>mod_delayed_work()</code> 型防抖驱动的经典坑。原始写法：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">gpio_keys_gpio_work_func</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> work_struct *work)</span>
 {

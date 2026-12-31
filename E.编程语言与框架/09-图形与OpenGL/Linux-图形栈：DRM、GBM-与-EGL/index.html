@@ -291,7 +291,7 @@
 </tbody>
 </table></div><p>三类事的边界感很强：<strong>前两类是所有驱动共有的公共接口，第三类是驱动私有的</strong>。这也解释了一个现象——写跨平台的显示代码很容易，写跨平台的渲染提交代码几乎做不到，因为提交路径每家 GPU 都不一样，只有 Mesa 这种体量的项目才会去逐个适配。</p>
 <h3 id="2.2-两代-ioctllegacy-与-atomic" tabindex="-1">2.2 两代 ioctl：legacy 与 atomic <a class="header-anchor" href="#2.2-两代-ioctllegacy-与-atomic"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>DRM 的显示接口有两代。老接口一次改一个东西：<code>drmModeSetCrtc</code> 设模式，<code>drmModeCursor</code> 移光标，<code>drmModePageFlip</code> 翻页。改三个东西要发三次 ioctl，中间那一瞬间屏幕上的状态是拼出来的，撕裂和闪烁就从这儿来。</p>
+<p>DRM 的显示接口有两代。老接口一次改一个东西：<code>drmModeSetCrtc</code> 设模式，<code>drmModeSetCursor</code> 设光标，<code>drmModePageFlip</code> 翻页。改三个东西要发三次 ioctl，中间那一瞬间屏幕上的状态是拼出来的，撕裂和闪烁就从这儿来。</p>
 <p>新接口叫 atomic，一次 ioctl 把整帧要变的属性全带上，内核先检查可行性，全部通过才一起生效：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>drmModeAtomicReq *req = drmModeAtomicAlloc();
 
@@ -365,7 +365,7 @@ drmModeAtomicFree(req);
 <td style="text-align:left">plane、connector、CRTC 属性</td>
 </tr>
 </tbody>
-</table></div><p>这张表里每一行都对应一个 DRM property。KMS 的配置面本质上是「一堆带名字和类型的属性」，atomic commit 就是「一组属性赋值」。</p>
+</table></div><p>这张表里每一行都对应一个 DRM property。KMS 的配置面就是「一堆带名字和类型的属性」，atomic commit 就是「一组属性赋值」。</p>
 <h3 id="3.2-属性与-blob" tabindex="-1">3.2 属性与 blob <a class="header-anchor" href="#3.2-属性与-blob"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>属性分两类。定长的是整数、布尔、枚举，直接塞进 64 位字段；变长的是 blob，比如 EDID 原始数据、模式时序表、伽马表，这类属性存的是一个 ID，数据本身在另一个地方：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ modetest -M rockchip -c     <span class="hljs-comment"># 列出 connector 及其属性</span>
@@ -569,7 +569,7 @@ $ <span class="hljs-built_in">cat</span> /sys/class/drm/card0-HDMI-A-1/edid | ed
 <li><strong>选 plane</strong>——哪层画面？主画面用 primary，叠一层视频用 overlay，鼠标用 cursor。</li>
 </ol>
 <p>链路是 <code>connector → encoder → CRTC → plane</code>，单向下行，不能反着配。四个问题答完，一次 atomic commit 把所有绑定关系定下来。</p>
-<p>有一条硬约束：<strong>每个 CRTC 同一时刻只能驱动一个 connector</strong>。想要双屏镜像，得用两个 CRTC 输出同样的内容；想要双屏扩展，两个 CRTC 各带一个 connector。硬件上 CRTC 数量决定了能同时点亮的屏数，跟接口数量无关。</p>
+<p>有一条约束：<strong>每个 connector 同一时刻只能挂一个 CRTC</strong>；一个 CRTC 可以经多个 encoder 带多个 connector，但那几块屏显示的是同一画面（clone）。想要双屏镜像，共用一个 CRTC 做 clone 即可；想要双屏扩展（两块屏内容不同），两个 CRTC 各带一个 connector。能同时显示几路独立内容取决于 CRTC 数量，跟接口数量无关。</p>
 <h3 id="5.3-plane-的三种类型" tabindex="-1">5.3 plane 的三种类型 <a class="header-anchor" href="#5.3-plane-的三种类型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>primary 是主画面，每个 CRTC 一个，必须有；overlay 是视频层、字幕层、第二画面，数量从 0 到多个；cursor 是硬件光标，固定尺寸，不能缩放。</p>
 <p>plane 靠 <code>zpos</code> 属性决定叠放顺序，靠 <code>SRC_X/Y/W/H</code> 指定从 buffer 里裁哪块，靠 <code>CRTC_X/Y/W/H</code> 指定贴到屏幕的哪儿。两个矩形尺寸不一样就是硬件缩放，缩放器不支持时会返回 <code>-EINVAL</code>。</p>
@@ -652,7 +652,7 @@ $ <span class="hljs-built_in">cat</span> /sys/class/drm/card0-HDMI-A-1/edid | ed
     <span class="hljs-keyword">return</span> -ENOENT;
 }
 </code></pre></div></code></pre>
-<p>两个判断缺一不可。<code>possible_crtcs</code> 管硬件可行性，<code>crtc_used_elsewhere</code> 管软件占用。漏掉第一个，commit 被内核拒绝；漏掉第二个，第二块屏会把第一块顶掉——现象是「插上第二个显示器，第一个黑了」。<code>crtc_used_elsewhere</code> 的实现就是遍历 <code>modeset_list</code> 看这个 CRTC 有没有被前面的设备记下来，这印证了那条硬约束：一个 CRTC 只能带一个 connector。</p>
+<p>两个判断缺一不可。<code>possible_crtcs</code> 管硬件可行性，<code>crtc_used_elsewhere</code> 管软件占用。漏掉第一个，commit 被内核拒绝；漏掉第二个，第二块屏会把第一块顶掉——现象是「插上第二个显示器，第一个黑了」。<code>crtc_used_elsewhere</code> 的实现就是遍历 <code>modeset_list</code> 看这个 CRTC 有没有被前面的设备记下来；这份示例代码约定一个 connector 只配一个 CRTC（CRTC 的 clone 场景不在练习范围内）。</p>
 <h2 id="六devdricard0-与-renderd128" tabindex="-1">六、/dev/dri/card0 与 renderD128 <a class="header-anchor" href="#六devdricard0-与-renderd128"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>Linux 内核检测到机器上的显卡时，会加载对应的设备驱动程序（源码在 <code>drivers/gpu/drm/&lt;厂商目录&gt;</code> 下），并提供两个字符设备来控制显卡。udev（或任何热插拔管理程序）会把它们创建成：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>/dev/dri/card0
@@ -1392,9 +1392,9 @@ $ xrandr --output DP-1 --mode 1920x1080 --output HDMI-1 --mode 1920x1080 --same-
 <td style="text-align:left">顺序反过来</td>
 </tr>
 <tr>
-<td style="text-align:left">一个 CRTC 挂两个 connector</td>
-<td style="text-align:left">硬件约束，一个 CRTC 只能带一个口</td>
-<td style="text-align:left">双屏用两个 CRTC</td>
+<td style="text-align:left">以为一个 CRTC 只能带一个 connector</td>
+<td style="text-align:left">不是；一个 CRTC 可以 clone 多个 connector 显示同一画面</td>
+<td style="text-align:left">不同内容才用多个 CRTC</td>
 </tr>
 <tr>
 <td style="text-align:left">不查 <code>possible_crtcs</code> 就配</td>

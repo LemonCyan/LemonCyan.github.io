@@ -264,7 +264,7 @@
 <td style="text-align:left">收敛慢，显存占用高</td>
 </tr>
 </tbody>
-</table></div><p>五十五和九十五之间的差距，不是网络结构的差距，是「有没有一亿三千万个参数带着 ImageNet 的经验过来」的差距。第一个网络从随机数开始，第二个网络从「已经会看纹理和部件」开始，起点就不在一条线上。</p>
+</table></div><p>五十五和九十之间的差距，不是网络结构的差距，是「有没有一亿三千八百万个参数带着 ImageNet 的经验过来」的差距。第一个网络从随机数开始，第二个网络从「已经会看纹理和部件」开始，起点就不在一条线上。</p>
 <p>三层 CNN 那一栏也别急着骂它没用。它证明的是另一件事：数据量三千张的时候，网络容量再大也学不到东西，反而更容易过拟合。同样的数据量给 VGG16 从头训，结果只会更差。</p>
 <h3 id="什么情况下才考虑从头训" tabindex="-1">什么情况下才考虑从头训 <a class="header-anchor" href="#什么情况下才考虑从头训"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>不是所有场景都该迁移。判断维度只有两个：数据量，以及你的任务和预训练域的距离。</p>
@@ -333,7 +333,7 @@ init_fn = slim.assign_from_checkpoint_fn(checkpoint_file, variables_to_restore)
     <span class="hljs-keyword">with</span> slim.arg_scope([slim.conv2d], trainable=<span class="hljs-literal">False</span>):
         logits, end_points = vgg.vgg_16(images, num_classes=NUM_CLASSES)
 </code></pre></div></code></pre>
-<p><code>num_classes</code> 从一千改成五，最后一层 <code>fc8</code> 是全新建的、随机初始化的，其它层从检查点恢复。梯度只会流进 <code>fc8</code>。</p>
+<p><code>num_classes</code> 从一千改成五，最后一层 <code>fc8</code> 是全新建的、随机初始化的，其它层从检查点恢复。但这套写法对 <code>nets.vgg.vgg_16</code> 不成立：它的 <code>fc6</code>、<code>fc7</code>、<code>fc8</code> 也是用 <code>slim.conv2d</code> 建的，<code>arg_scope([slim.conv2d], trainable=False)</code> 会把它们一起冻上，最后没有可训练变量。只训 <code>fc8</code> 用下面「写法二」的 <code>--trainable_scopes</code>，或「写法三」的显式变量列表。</p>
 <p>特征提取还有一个加速版本，思路来自「冻结的层等价于一个固定函数」：既然卷积部分不更新，它的输出对每张图是常数，那就预先算一遍，把特征向量存到硬盘，之后训练的就是一个很浅的 softmax，读盘比跑前向快得多。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 第一遍：只跑前向，把倒数第二层的特征存盘</span>
 <span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
@@ -465,7 +465,7 @@ slim.learning.train(train_op, log_dir, number_of_steps=<span class="hljs-number"
 <p>「不会把好权重训坏」这条值得展开。微调有一种很难查的故障：学习率给大了，前几百步就把卷积层的权重冲进一个坏区域，之后损失再也回不来。特征提取没有这个风险，卷积层是常量，最坏情况只是分类头没训好，删掉重训就行。这就是「先跑通再上强度」这个顺序的实际理由。</p>
 <p>代价三条：上限被预训练特征封住、吃不到扩充的全部收益、分类头在高维特征上容易过拟合。</p>
 <p>「吃不到扩充的收益」这条要展开讲。扩充的目的是让模型见到「同一语义、不同像素」的样本，逼它学不变性。分类头只有一个全连接时，它对像素级变化的敏感度由前面的卷积决定，而卷积一点不动，扩充能教会它的东西很有限。数据量很小的时候，扩充往往是你唯一的多样本来源，这个损失不算小。</p>
-<p>分类头过拟合的机制很直接：VGG16 的 <code>fc7</code> 输出是 4096 维，三千个样本，一个 4096×5 的全连接只有二十五个参数，倒是不怕过拟合。怕的是你把分类头写成两层感知机，4096→1024→5，参数量四十多万，三千样本压不住。特征提取时代，分类头尽量薄。</p>
+<p>分类头过拟合的机制很直接：VGG16 的 <code>fc7</code> 输出是 4096 维，三千个样本，一个 4096×5 的全连接只有 20480 个权重，倒是不怕过拟合。怕的是你把分类头写成两层感知机，4096→1024→5，参数量约四百二十万，三千样本压不住。特征提取时代，分类头尽量薄。</p>
 <h3 id="微调的账" tabindex="-1">微调的账 <a class="header-anchor" href="#微调的账"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>微调把「怎么适配」这件事交给网络自己决定。域差异越大，微调相对特征提取的领先幅度越大。</p>
 <p>代价三条：慢、显存高、对学习率敏感。</p>
@@ -492,7 +492,7 @@ slim.learning.train(train_op, log_dir, number_of_steps=<span class="hljs-number"
 <td style="text-align:left">从头训，或先在自己的大数据上预训练一轮</td>
 </tr>
 </tbody>
-</table></div><p>左下角是最常见的场景——自己的小数据集、自然图像。特征提取就够拿到一个能看的基线，一小时内出结果。</p>
+</table></div><p>左上角是最常见的场景——自己的小数据集、自然图像。特征提取就够拿到一个能看的基线，一小时内出结果。</p>
 <p>右上角是最容易白忙的场景。域差得远、数据又少，投入产出比最差，先想办法补数据比调模型划算。</p>
 <p>左上角是最容易被高估的场景。数据少、域又近，很多人直接上全解冻，结果三轮下来还不如只训分类头。三千张图喂一亿参数，结果就是过拟合。</p>
 <h3 id="什么情况别迁移" tabindex="-1">什么情况别迁移 <a class="header-anchor" href="#什么情况别迁移"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -573,7 +573,7 @@ slim.learning.train(train_op, log_dir, number_of_steps=<span class="hljs-number"
     <span class="hljs-keyword">with</span> slim.arg_scope([slim.conv2d], trainable=<span class="hljs-literal">False</span>):
         logits, end_points = vgg.vgg_16(images, num_classes=NUM_CLASSES)
 </code></pre></div></code></pre>
-<p>这个写法作用在 <code>slim.conv2d</code> 上，全连接层不受影响，<code>fc6</code>、<code>fc7</code>、<code>fc8</code> 都可训练。</p>
+<p>这个写法作用在 <code>slim.conv2d</code> 上，对 <code>slim.fully_connected</code> 建的层不起作用。但 <code>nets.vgg.vgg_16</code> 的 <code>fc6</code>、<code>fc7</code>、<code>fc8</code> 都是 <code>slim.conv2d</code> 建的，会被一起冻上，最后没有可训练变量。只训 <code>fc8</code> 用写法二或写法三。</p>
 <p>写法二，用 slim 训练脚本的命令行参数：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>--trainable_scopes=vgg_16/fc8
 </code></pre></div></code></pre>
@@ -626,24 +626,25 @@ train_op = optimizer.apply_gradients(grads)
 </table></div><p>规律只有一句：<strong>数据越多，能解冻的层越多</strong>。</p>
 <h3 id="冻结时-batchnorm-的处理" tabindex="-1">冻结时 BatchNorm 的处理 <a class="header-anchor" href="#冻结时-batchnorm-的处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这一段是全篇最该记住的，也是迁移学习里最容易踩的一个坑。</p>
-<p><code>slim.batch_norm</code> 在一层里建四样东西：</p>
+<p>先纠正一个前提：slim 自带的 <code>vgg_16</code> 没有 BatchNorm。<code>vgg_arg_scope()</code> 只设了 ReLU、L2 正则、零偏置和 padding，没有设 <code>normalizer_fn</code>，检查点里的变量只有每层的 <code>weights</code>、<code>biases</code>（再加一个 <code>global_step</code>），没有 <code>moving_mean</code> 这类 BN 变量。所以下面这一节对 <code>vgg_16</code> 用不上；它讲的是自己加了 <code>slim.batch_norm</code> 的网络，比如 Inception 或你手写的卷积层。</p>
+<p><code>slim.batch_norm</code> 默认 <code>center=True</code>、<code>scale=False</code>，建出来的变量是这些：</p>
 <ul>
-<li><code>gamma</code>，可训练，缩放</li>
+<li><code>gamma</code>，<code>scale=True</code> 时才建，可训练，缩放</li>
 <li><code>beta</code>，可训练，偏移</li>
 <li><code>moving_mean</code>，不可训练，滑动均值</li>
 <li><code>moving_variance</code>，不可训练，滑动方差</li>
 </ul>
 <p>后两个的更新不在反向传播里，在 <code>tf.GraphKeys.UPDATE_OPS</code> 这个集合里。训练时 BN 用当前 batch 的均值方差做归一化，同时把 batch 统计量按 <code>decay</code> 混进 <code>moving_mean</code> / <code>moving_variance</code>。</p>
-<p><code>trainable=False</code> 只关掉前两个。</p>
+<p><code>trainable=False</code> 只关掉可训练的那部分（默认就是 <code>beta</code>，开了 <code>scale</code> 再加上 <code>gamma</code>），moving 统计量的更新不看这个开关。</p>
 <p>而 <code>slim.learning.create_train_op</code> 默认会把 <code>UPDATE_OPS</code> 里所有 op 都跑一遍。</p>
 <p>结果：你以为冻住的卷积层其实在变。<code>weights</code> 确实没动，但 BN 的归一化参数在跟着你的数据漂。漂几个 epoch，这一层的输出分布就和预训练时完全不一样了。「固定函数」不再固定，冻结只剩个名义。</p>
-<p>更隐蔽的一层：BN 处在训练模式时（<code>is_training=True</code>），前向用的是当前 batch 的统计量。batch 里的样本互相影响，batch size 给小了，输出抖动明显，验证集指标上不去。batch 设成 1 直接报错。</p>
+<p>更隐蔽的一层：BN 处在训练模式时（<code>is_training=True</code>），前向用的是当前 batch 的统计量。batch 里的样本互相影响，batch size 给小了，输出抖动明显，验证集指标上不去。batch 设成 1 时方差恒为 0，统计量退化，输出全变成 <code>beta</code>。</p>
 <p>三种解法。</p>
 <p>解法一，冻结区整体切推理模式：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">with</span> slim.arg_scope(vgg.vgg_arg_scope()):
     logits, end_points = vgg.vgg_16(images, num_classes=NUM_CLASSES, is_training=<span class="hljs-literal">False</span>)
 </code></pre></div></code></pre>
-<p><code>slim</code> 的 <code>vgg_16</code> 内部会把这个 <code>is_training</code> 传给 <code>slim.batch_norm</code> 和 <code>slim.dropout</code>。BN 走推理模式，用 <code>moving_mean</code> 归一化，不更新统计量，问题解决。</p>
+<p><code>vgg_16</code> 内部会把这个 <code>is_training</code> 传给 <code>slim.dropout</code>，它没有 BN，这一行对 <code>vgg_16</code> 来说只是关掉 <code>fc6</code>、<code>fc7</code> 后面的 dropout。对带 BN 的网络，同样的 <code>is_training</code> 也会传给 <code>slim.batch_norm</code>，BN 走推理模式，用 <code>moving_mean</code> 归一化，不更新统计量。</p>
 <p>代价是 dropout 也一起关了，<code>fc6</code>、<code>fc7</code> 的正则化没了。数据少的时候这个代价要认——要么接受，要么手动把 dropout 重新打开。</p>
 <p>解法二，只保留该更新的 update op：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>update_ops = tf.get_collection(tf.GraphKeys.UPDATE_OPS)
@@ -652,7 +653,7 @@ keep_ops = [op <span class="hljs-keyword">for</span> op <span class="hljs-keywor
             <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> op.name.startswith(frozen_prefix)]
 train_op = slim.learning.create_train_op(total_loss, optimizer, update_ops=keep_ops)
 </code></pre></div></code></pre>
-<p>解冻区的 BN 继续更新，冻结区不动。这个方案最精确，但要自己维护前缀列表，网结构一改就漏。</p>
+<p>解冻区的 BN 继续更新，冻结区不动。这个方案最精确，但要自己维护前缀列表，网络结构一改就漏。</p>
 <p>解法三，清掉全部 update op：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>train_op = slim.learning.create_train_op(total_loss, optimizer, update_ops=[])
 </code></pre></div></code></pre>
@@ -681,6 +682,7 @@ mm = g.get_tensor_by_name(<span class="hljs-string">&#x27;vgg_16/conv1/conv1_1/B
     coord.request_stop()
     coord.join(threads)
 </code></pre></div></code></pre>
+<p>上面读的 <code>BatchNorm/moving_mean</code> 只有带 BN 的网络才有。<code>vgg_16</code> 里没有这个 tensor，验证它的卷积层冻没冻住，要换成读 <code>vgg_16/conv1/conv1_1/weights:0</code>。</p>
 <p>输出 <code>0.0</code> 说明冻住了，非 0 说明在漂。这个检查花两分钟，能省掉后面两天的排查。</p>
 <p>再核对可训练变量清单：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tv = tf.trainable_variables()
@@ -692,7 +694,7 @@ mm = g.get_tensor_by_name(<span class="hljs-string">&#x27;vgg_16/conv1/conv1_1/B
 <h3 id="解冻区的-bn-要留在训练模式" tabindex="-1">解冻区的 BN 要留在训练模式 <a class="header-anchor" href="#解冻区的-bn-要留在训练模式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>反方向的坑同样存在。你把 <code>conv5</code> 解冻了，权重在更新，但 BN 还停在推理模式，<code>moving_mean</code> / <code>moving_variance</code> 卡在预训练值上，和更新后的权重对不上。症状是训练损失降得下来，验证集不涨。</p>
 <p>规则一句话：<strong>解冻区的 BN 跟权重一起切换模式</strong>。冻结区推理，解冻区训练。</p>
-<p>用 <code>vgg_16</code> 这一个函数建网络时做不到分块控制模式，因为它内部一个 <code>arg_scope</code> 把所有 BN 绑在同一个 <code>is_training</code> 上。要分块，就得自己把网络写出来——这正是「用 slim 构建网络」那一章要做的事。</p>
+<p>用自带的 <code>vgg_16</code> 做不到分块控制模式：它把同一个 <code>is_training</code> 传给了所有 dropout，而且没有 BN。要分块，就得自己把网络写出来，用两个 <code>arg_scope</code> 分别设置 <code>slim.batch_norm</code> 的 <code>is_training</code>——这正是「用 slim 构建网络」那一章要做的事。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">def</span> <span class="hljs-title function_">vgg16_finetune</span>(<span class="hljs-params">inputs, num_classes=<span class="hljs-number">5</span></span>):
     <span class="hljs-comment"># 冻结区：推理模式</span>
     <span class="hljs-keyword">with</span> slim.arg_scope([slim.conv2d], trainable=<span class="hljs-literal">False</span>):
@@ -740,7 +742,7 @@ mm = g.get_tensor_by_name(<span class="hljs-string">&#x27;vgg_16/conv1/conv1_1/B
 <tr>
 <td style="text-align:left">缩放</td>
 <td style="text-align:left"><code>tf.image.resize_images</code></td>
-<td style="text-align:left">float32</td>
+<td style="text-align:left">float32 或 uint8，输出 float32</td>
 </tr>
 <tr>
 <td style="text-align:left">中心裁剪或填充</td>
@@ -822,7 +824,7 @@ ResizeMethod.AREA              面积插值
 <p>缩小图片用 <code>AREA</code> 效果稳，放大的时候 <code>BILINEAR</code> 或 <code>BICUBIC</code>。默认是 <code>BILINEAR</code>。</p>
 <h3 id="dtype-陷阱" tabindex="-1">dtype 陷阱 <a class="header-anchor" href="#dtype-陷阱"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这一条必须先讲，因为它决定了后面所有代码能不能跑对。</p>
-<p>有些图像处理函数要求输入是 <code>float32</code>，传 <code>uint8</code> 进去不会报错，但结果不对。<code>resize_images</code> 就是典型。</p>
+<p>有些图像处理函数对输入 dtype 有要求。<code>resize_images</code> 吃 <code>uint8</code> 不会报错，但输出是 0 到 255 的 <code>float32</code>，不是 0 到 1；拿它直接喂期望 [0,1] 输入的模型，结果就是错的。</p>
 <p>两种类型转换，效果完全不同：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 写法 A：直接强转，数值仍是 0 到 255</span>
 image32 = tf.cast(image, tf.float32)
@@ -830,7 +832,7 @@ image32 = tf.cast(image, tf.float32)
 <span class="hljs-comment"># 写法 B：按 dtype 范围换算，数值落到 0 到 1</span>
 image32 = tf.image.convert_image_dtype(image, dtype=tf.float32)
 </code></pre></div></code></pre>
-<p><code>resize_images</code> 之前要用写法 B，因为插值是按数值算的，<code>uint8</code> 的 0 到 255 和 <code>float32</code> 的 0 到 1 在做加权平均时行为不一样。</p>
+<p><code>resize_images</code> 的输出值域跟着输入走：输入 <code>uint8</code>，返回 0 到 255 的 <code>float32</code>；输入 [0,1] 的 <code>float32</code>，输出才在 [0,1]。后面要减 ImageNet 均值、要接预训练模型，值域必须一致，所以惯例是先用写法 B 转到 [0,1] 再 resize。</p>
 <p>显示的时候反过来也有坑。<code>uint8</code> 数据直接转 <code>float32</code> 交给 <code>plt.imshow</code>，会被当成 0 到 1 的浮点图解释，出来一片白。正确做法是先转 <code>float32</code> 再归一化到 <code>[0, 1]</code>，或者转回来用 <code>uint8</code> 显示。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">def</span> <span class="hljs-title function_">norm</span>(<span class="hljs-params">image</span>):
     <span class="hljs-string">&#x27;&#x27;&#x27;
@@ -1254,7 +1256,7 @@ regular_variables_and_model_variables = slim.get_variables()
 <p>自己建的变量想加入模型变量集合：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>slim.add_model_variable(my_var)
 </code></pre></div></code></pre>
-<p>这一套分类在迁移学习里直接决定成败。<code>slim.get_variables_to_restore(exclude=[...])</code> 只在模型变量里筛，你在外面随手建的变量不会混进去，也就不会在恢复检查点时引发「图里有、检查点里没有」的报错。</p>
+<p>这一套分类在迁移学习里直接决定成败。注意 <code>slim.get_variables_to_restore(exclude=[...])</code> 筛的是 <code>GLOBAL_VARIABLES</code>，模型变量和普通变量都在里面。你在外面随手 <code>tf.Variable</code> 建的变量也会进来，恢复时可能报「图里有、检查点里没有」。只想筛模型变量，用 <code>slim.get_model_variables()</code>。</p>
 <h3 id="十几行写一个-vgg16" tabindex="-1">十几行写一个 VGG16 <a class="header-anchor" href="#十几行写一个-vgg16"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">def</span> <span class="hljs-title function_">vgg16</span>(<span class="hljs-params">inputs</span>):
     <span class="hljs-keyword">with</span> slim.arg_scope([slim.conv2d, slim.fully_connected],
@@ -1278,7 +1280,7 @@ regular_variables_and_model_variables = slim.get_variables()
         net = slim.fully_connected(net, <span class="hljs-number">1000</span>, activation_fn=<span class="hljs-literal">None</span>, scope=<span class="hljs-string">&#x27;fc8&#x27;</span>)
         <span class="hljs-keyword">return</span> net
 </code></pre></div></code></pre>
-<p>这一段的变量名和官方 <code>vgg_16</code> 完全对齐：<code>conv1/conv1_1</code>、<code>conv1/conv1_2</code>、<code>fc6</code>、<code>fc7</code>、<code>fc8</code>。所以它的权重能从官方检查点直接恢复。</p>
+<p>这一段的变量名和官方 <code>vgg_16</code> 对齐：<code>conv1/conv1_1</code>、<code>conv1/conv1_2</code>、<code>fc6</code>、<code>fc7</code>、<code>fc8</code>，但形状对不上。官方的 <code>vgg_16</code> 里 <code>fc6</code>、<code>fc7</code> 也是 <code>slim.conv2d</code> 建的，权重形状是 <code>[7, 7, 512, 4096]</code> 和 <code>[1, 1, 4096, 4096]</code>；这里用 <code>slim.fully_connected</code>，权重是 <code>[25088, 4096]</code> 和 <code>[4096, 4096]</code>。从官方检查点恢复会报 <code>Assign requires shapes of both tensors to match</code>。要能恢复，把 <code>fc6</code>、<code>fc7</code> 也换成 <code>slim.conv2d</code>；不然这个函数只能拿来做从零训练。</p>
 <h3 id="现成的-nets-包" tabindex="-1">现成的 nets 包 <a class="header-anchor" href="#现成的-nets-包"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>真实项目里不用自己写这一段，<code>nets/vgg.py</code> 已经提供了：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">from</span> nets <span class="hljs-keyword">import</span> vgg
@@ -1294,7 +1296,7 @@ arg_scope = vgg.vgg_arg_scope()
 <span class="hljs-comment"># 默认输入尺寸</span>
 IMAGE_SIZE = vgg.vgg_16.default_image_size
 </code></pre></div></code></pre>
-<p><code>vgg_16.default_image_size</code> 是 224，输入图片必须按这个尺寸预处理，否则 <code>fc6</code> 的输入维度对不上——<code>fc6</code> 是 <code>7×7×512</code> 的卷积核展平，输入 256 的话空间维度变成 8×8，矩阵形状直接不匹配。</p>
+<p><code>vgg_16.default_image_size</code> 是 224，输入图片要按这个尺寸预处理。现成的 <code>vgg_16</code> 里 <code>fc6</code>、<code>fc7</code> 是用 <code>slim.conv2d</code> 实现的，<code>fc6</code> 是 <code>[7, 7]</code> 的 VALID 卷积，权重形状 <code>[7, 7, 512, 4096]</code>；喂 256 的图不会在 <code>fc6</code> 报形状错，但空间维度不再是 1×1，最后 <code>fc8</code> 的 <code>spatial_squeeze</code>（<code>tf.squeeze(net, [1, 2])</code>）会出错。自己用 <code>slim.fully_connected</code> 写 <code>fc6</code> 的版本，则在矩阵形状这一关就直接报错。</p>
 <p><code>end_points</code> 是个字典，键是第一层到最后一层的名字，值是那一层的输出张量。取中间层做特征提取，或者给外部做可视化，都从这里拿。</p>
 <p>自己写的版本和现成的版本功能上等价，差别在于能不能分块挂 <code>arg_scope</code>。要按「冻结区推理模式、解冻区训练模式」那样分块，就得拿出自己写的那一版。</p>
 <h2 id="八加载预训练权重" tabindex="-1">八、加载预训练权重 <a class="header-anchor" href="#八加载预训练权重"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1319,7 +1321,7 @@ restorer = tf.train.Saver([v1, v2])
 </code></pre></div></code></pre>
 <p><code>Saver</code> 拿到变量列表之后，怎么在检查点文件里找它们？靠每个变量的 <code>var.op.name</code>。所以图里的变量名和检查点里的变量名一致时，直接给列表就行；不一致时必须给字典。</p>
 <h3 id="按名字后缀命名空间筛" tabindex="-1">按名字、后缀、命名空间筛 <a class="header-anchor" href="#按名字后缀命名空间筛"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>slim 提供了四个筛法：</p>
+<p>slim 提供了几种筛法：</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>v1 = slim.variable(name=<span class="hljs-string">&quot;v1&quot;</span>, ...)
 v2 = slim.variable(name=<span class="hljs-string">&quot;nested/v2&quot;</span>, ...)
 
@@ -1340,8 +1342,8 @@ variables_to_restore = slim.get_variables_to_restore(exclude=[<span class="hljs-
 
 restorer = tf.train.Saver(variables_to_restore)
 </code></pre></div></code></pre>
-<p><code>get_variables_to_restore</code> 是迁移学习里用得最多的一个：写 <code>exclude=['fc6', 'fc7', 'fc8']</code> 就是「除了这三层，其它都恢复」。</p>
-<p>它筛的是模型变量集合。你在核算外面随手 <code>tf.Variable</code> 建的东西不在里面，所以不会被误拉进来。</p>
+<p><code>get_variables_to_restore</code> 是迁移学习里用得最多的一个：写 <code>exclude=['vgg_16/fc6', 'vgg_16/fc7', 'vgg_16/fc8']</code> 就是「除了这三层，其它都恢复」。scope 按变量名开头做正则匹配，<code>vgg_16</code> 网络里的名字都以 <code>vgg_16/</code> 开头，只写 <code>fc6</code> 一条也排不掉。</p>
+<p>它筛的是 <code>GLOBAL_VARIABLES</code> 集合，不是模型变量集合。你在网络外面随手 <code>tf.Variable</code> 建的东西也在里面，会被一起拉进来。</p>
 <h3 id="变量名不一致时的映射" tabindex="-1">变量名不一致时的映射 <a class="header-anchor" href="#变量名不一致时的映射"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>假设你定义的网络变量叫 <code>conv1/weights</code>，而 VGG 检查点里的名字是 <code>vgg16/conv1/weights</code>。直接恢复会报找不到。</p>
 <p>加一层前缀：</p>
@@ -1394,6 +1396,7 @@ init_fn = slim.assign_from_checkpoint_fn(model_path, variables_to_restore)
 
 slim.learning.train(train_op, log_dir, init_fn=init_fn)
 </code></pre></div></code></pre>
+<p>上面 <code>exclude=['fc6', 'fc7', 'fc8']</code> 这个写法对 <code>vgg_16</code> 不生效：它的变量全名是 <code>vgg_16/fc6/weights</code> 这种，scope 要从名字开头匹配，得加 <code>vgg_16/</code> 前缀。不带外层 scope 的自定义网络才写成 <code>fc6</code>。</p>
 <p>一千类的 ImageNet 权重迁到二十类的 Pascal VOC，就是这五行的事。</p>
 <p><code>assign_from_checkpoint_fn</code> 还支持 <code>ignore_missing_vars=True</code>。加上它之后，检查点里找不到的变量会被跳过而不报错，适合那种「我知道有些层形状变了」的场景。不加这个参数就是严格模式，缺一个都报错。</p>
 <h3 id="先看清检查点里有什么" tabindex="-1">先看清检查点里有什么 <a class="header-anchor" href="#先看清检查点里有什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1416,6 +1419,7 @@ vgg_16/fc7/weights [4096, 4096]
 vgg_16/fc8/weights [4096, 1000]
 vgg_16/global_step []
 </code></pre></div></code></pre>
+<p>上面这份清单里 <code>fc7</code>、<code>fc8</code> 的形状写得不对：官方 slim 的 <code>vgg_16</code> 把三层 fc 都用 <code>conv2d</code> 实现，权重形状分别是 <code>[7, 7, 512, 4096]</code>、<code>[1, 1, 4096, 4096]</code>、<code>[1, 1, 4096, 1000]</code>。</p>
 <p>这份清单是排查报错的第一步。报「找不到变量」的时候，先看检查点里到底有没有那个名字，再看拼写差在哪。实测下来，九成的报错是这几种：名字多了一个前缀、少了一个前缀、<code>bias</code> 写成了 <code>biases</code>、<code>repeat</code> 自动加的序号猜错了。</p>
 <h3 id="预训练和微调在检查点上的区别" tabindex="-1">预训练和微调在检查点上的区别 <a class="header-anchor" href="#预训练和微调在检查点上的区别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>同样是加载权重，两种目的的参数配置不一样：</p>
@@ -1454,7 +1458,7 @@ vgg_16/global_step []
 </tr>
 </tbody>
 </table></div><p>预训练的意思是在同一个任务上继续训。比如你手上有一份 ImageNet 一千类的检查点，自己又攒了一批一千类的数据，接着训下去即可。</p>
-<p>微调的意思是换任务。最后一层的形状从 <code>4096×1000</code> 变成 <code>4096×5</code>，权重没法恢复，必须排除掉让它重新初始化。</p>
+<p>微调的意思是换任务。最后一层（官方 <code>vgg_16</code> 里 <code>fc8</code> 是 1×1 卷积）的形状从 <code>[1, 1, 4096, 1000]</code> 变成 <code>[1, 1, 4096, 5]</code>，权重没法恢复，必须排除掉让它重新初始化。</p>
 <p>「先建网络再恢复」这个顺序在微调里也是硬约束。有些人习惯先 <code>restorer.restore()</code> 再建网络，这样恢复时图里还没有那些变量，<code>Saver</code> 根本没注册它们。顺序错了的症状是：训练照跑，但权重全是随机的，准确率从零开始。</p>
 <h3 id="几类典型报错" tabindex="-1">几类典型报错 <a class="header-anchor" href="#几类典型报错"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -1472,7 +1476,7 @@ vgg_16/global_step []
 </tr>
 <tr>
 <td style="text-align:left"><code>Assign requires shapes of both tensors to match</code></td>
-<td style="text-align:left"><code>fc8</code> 想恢复，但形状是 <code>4096×5</code> 对 <code>4096×1000</code></td>
+<td style="text-align:left"><code>fc8</code> 想恢复，但形状是 <code>[1, 1, 4096, 5]</code> 对 <code>[1, 1, 4096, 1000]</code></td>
 <td style="text-align:left">同上</td>
 </tr>
 <tr>
@@ -1611,6 +1615,7 @@ slim = tf.contrib.slim
 
     <span class="hljs-keyword">return</span> images, labels
 </code></pre></div></code></pre>
+<p>代码里那条「预处理，要求输入是 float32」的注释是错的：<code>vgg_preprocessing.preprocess_image</code> 按 0 到 255 的值域处理（先 <code>resize_bilinear</code>，再 <code>tf.to_float</code>，最后减 <code>[123.68, 116.78, 103.94]</code> 的均值），provider 送来的 <code>uint8</code> 直接用就行。把 [0,1] 的 <code>float32</code> 喂进去会被再减一次均值，输入完全错位。<code>inception_preprocessing</code> 两种 dtype 都收，<code>uint8</code> 走 <code>convert_image_dtype</code> 换算，<code>float32</code> 则必须是 [0,1]。</p>
 <p>两个细节。</p>
 <p>第一，<code>download_and_convert_flowers.run()</code> 每次调用都会检查数据集在不在。第一次真下载、真转换，之后直接返回。放在这里是为了让脚本第一次跑就能自举。</p>
 <p>第二，<code>preprocess_image</code> 必须和权重配套。这里用 <code>vgg_preprocessing</code>，因为加载的是 VGG 权重。IS_TRAINING 传 <code>True</code> 走随机裁剪，传 <code>False</code> 走确定裁剪，所以训练和验证要各调一次 <code>get_batch</code>，参数不同。</p>
@@ -1787,7 +1792,8 @@ restorer = tf.train.Saver(params)
                                         is_training=<span class="hljs-literal">False</span>,
                                         num_classes=NUM_CLASSES)
 </code></pre></div></code></pre>
-<p>注意 <code>is_training=False</code>。这是冻结策略里的 BN 处理：卷积冻结了，BN 也得进推理模式，否则 <code>moving_mean</code> 还在漂。代价是 <code>fc6</code>、<code>fc7</code> 的 dropout 一起关了，但只训 <code>fc8</code> 的时候影响不大——<code>fc8</code> 前面那两个 dropout 本来就该在推理模式下工作。</p>
+<p>这个写法会把 <code>fc8</code> 也冻上：<code>vgg.vgg_16</code> 的 <code>fc6</code>、<code>fc7</code>、<code>fc8</code> 全是 <code>slim.conv2d</code> 建的。全部冻结后没有可训练变量，优化器那一步就会报错。只训 <code>fc8</code> 得换写法：用自定义网络把 <code>fc8</code> 写在自己的 <code>arg_scope([slim.conv2d], trainable=True)</code> 里，或者走命令行 <code>--trainable_scopes=vgg_16/fc8</code>。</p>
+<p>注意 <code>is_training=False</code>。<code>vgg_16</code> 没有 BN，这里关掉的是 <code>fc6</code>、<code>fc7</code> 后面的 dropout。只训 <code>fc8</code> 的时候影响不大，分类头本来就该在推理模式下工作。</p>
 <h3 id="用微调后的模型测试" tabindex="-1">用微调后的模型测试 <a class="header-anchor" href="#用微调后的模型测试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">def</span> <span class="hljs-title function_">flowers_test</span>():
     <span class="hljs-string">&#x27;&#x27;&#x27;
@@ -1899,16 +1905,16 @@ restorer = tf.train.Saver(params)
 </code></pre></div></code></pre>
 <p><code>number_of_steps=100</code>，一次迭代吃一个 batch，<code>batch_size=128</code>，三千三百二十张图算下来约二十六步一轮，一百步约四轮。</p>
 <p><code>create_train_op</code> 替你做的三件事：算梯度、跑 <code>UPDATE_OPS</code>（BN 的更新就在里面）、把 <code>global_step</code> 加一。手工循环版里这三件都要自己写，少一件结果就不一样。</p>
-<p>优化器的选择有一个坑。官方 VGG 检查点是用 <code>GradientDescentOptimizer</code> 训出来的，你换 <code>AdamOptimizer</code> 本身没问题，但恢复权重的时机有讲究：必须在建完网络、执行完恢复之后，再去建优化器。反过来写会报「检查点文件里找不到优化器相关变量」。</p>
-<pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 对的顺序</span>
+<p>优化器的选择还有一个坑。<code>Adam</code> 会给每个可训练变量建一对槽变量（<code>m</code> 和 <code>v</code>），它们不在 <code>variables_to_restore</code> 这个显式列表里，换用 <code>AdamOptimizer</code> 本身不影响恢复。但如果你用 <code>tf.train.Saver()</code> 全量恢复，槽变量也会被拿去检查点里找，官方检查点没有这些键，直接报 <code>NotFoundError</code>。顺序上的要求是：网络和优化器都建完、所有变量（槽变量一起）初始化完，最后再恢复预训练权重。</p>
+<pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 对的顺序：网络、优化器、变量初始化都做完，最后恢复预训练权重</span>
 <span class="hljs-keyword">with</span> slim.arg_scope(vgg.vgg_arg_scope()):
     logits, _ = vgg.vgg_16(images, num_classes=<span class="hljs-number">5</span>)
+optimizer = tf.train.AdamOptimizer(<span class="hljs-number">1e-4</span>).minimize(cost)
+sess.run(tf.global_variables_initializer())   <span class="hljs-comment"># 槽变量在这一步一起初始化</span>
 init_fn = slim.assign_from_checkpoint_fn(ckpt, variables_to_restore)
-init_fn(sess)              <span class="hljs-comment"># 先恢复</span>
-optimizer = tf.train.AdamOptimizer(<span class="hljs-number">1e-4</span>).minimize(cost)   <span class="hljs-comment"># 再建优化器</span>
+init_fn(sess)                                 <span class="hljs-comment"># 只恢复显式列出的变量，不碰 m/v</span>
 
-<span class="hljs-comment"># 错的顺序：优化器先建，它的滑动统计量变量也被注册了，</span>
-<span class="hljs-comment"># 恢复时在检查点里找不到，直接报错</span>
+<span class="hljs-comment"># 会报错的写法：用 tf.train.Saver() 全量恢复，它会把 Adam 的槽变量也拿去检查点里找</span>
 </code></pre></div></code></pre>
 <h3 id="从头训一个三层-cnn-做对照" tabindex="-1">从头训一个三层 CNN 做对照 <a class="header-anchor" href="#从头训一个三层-cnn-做对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># -*- coding: utf-8 -*-</span>
@@ -2024,6 +2030,7 @@ IMAGE_SIZE = <span class="hljs-number">224</span>
     tf.reset_default_graph()
     flower_cnn()
 </code></pre></div></code></pre>
+<p>代码里有一处要改：<code>flower_cnn</code> 取 <code>test_images</code> 时第 4 个参数也传了 <code>True</code>，<code>get_batch_images_and_label</code> 会按训练分片读数据、走训练时的随机扩充。验证集要传 <code>False</code>，否则验证指标是在训练分片上算的。</p>
 <p>这个网络的结构值得看一眼：<code>conv1</code> 五乘五、步长四，把 224 直接压到 56；<code>conv2</code> 压到 14；<code>conv3</code> 是一乘一卷积，把通道数变成类别数，然后全局平均池化加 <code>squeeze</code>，输出一个长度为 5 的向量。整个网络约四万个参数。</p>
 <p>四万参数、三千样本，配二十轮训练，结果是验证准确率约 55%。</p>
 <h3 id="结果摆在一起" tabindex="-1">结果摆在一起 <a class="header-anchor" href="#结果摆在一起"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2056,7 +2063,7 @@ IMAGE_SIZE = <span class="hljs-number">224</span>
 </tr>
 </tbody>
 </table></div><p>三个数字读法不同。</p>
-<p>三层 CNN 的 55% 是「数据量不够」的实证。它训练了二十轮，比另外两个多七倍轮次，准确率还更低。</p>
+<p>三层 CNN 的 55% 是「数据量不够」的实证。它训练了二十轮，轮次是另外两个的六倍多，准确率还更低。</p>
 <p>冻结版的 60% 是「特征提取的上限」。卷积特征本身没问题，但 ImageNet 训出来的特征是为了一千类自然物体服务的，五类花的区分点——花瓣形状、花心纹理——在高层特征里被压得比较扁。只训一个线性分类头，榨不出更多。</p>
 <p>全解冻的 90% 说明「适配」这件事值三十个点。卷积层在这三千张图上做了小幅调整，把高层特征重新对齐到花的语义上。三轮就够，因为起点已经很好。</p>
 <p>还有一个成本对比不能省：全解冻那一栏的训练时间是冻结版的好几倍。要不要这三十个点，取决于你的时间和显存。</p>
@@ -2157,9 +2164,9 @@ target_lr = <span class="hljs-number">1e-4</span>
 <p>加了 warmup 之后，损失曲线开头那段抖动会小很多。BN 的滑动统计量在开头几步最容易被坏梯度带偏，warmup 顺带把这个问题压住了。</p>
 <p>不是所有场景都需要 warmup。特征提取（卷积冻结）压根用不上——没有反向传到卷积，也就没有「冲乱预训练权重」这回事。</p>
 <h3 id="优化器" tabindex="-1">优化器 <a class="header-anchor" href="#优化器"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>官方 VGG 检查点是用 <code>GradientDescentOptimizer</code> 训的。这不代表你不能用 <code>Adam</code>，但意味着两件事。</p>
-<p>第一，恢复权重的顺序要对。<code>Adam</code> 会建两个和变量同形的滑动统计量（<code>m</code> 和 <code>v</code>），这些变量注册进图之后，如果你在恢复检查点时用 <code>Saver()</code> 全量恢复，就会去找这两个变量。官方检查点里没有它们，报错。</p>
-<p>正确顺序：建网络 → 建 <code>init_fn</code> → 执行恢复 → 建优化器。或者用 <code>exclude</code> 把新变量排除掉。</p>
+<p>官方 VGG 检查点是从 Caffe 原版转换来的（slim 的 README 写明 VGG 与 ResNet V1 权重由原 Caffe 格式转换），不是用 tf 的 <code>GradientDescentOptimizer</code> 训出来的，上面代码注释里那句话不准确。选什么优化器和权重能不能恢复也没关系。换 <code>Adam</code> 有两件事要知道。</p>
+<p>第一，恢复权重只能用显式的变量列表。<code>Adam</code> 会给每个可训练变量建一对同形的槽变量（<code>m</code> 和 <code>v</code>），用 <code>tf.train.Saver()</code> 全量恢复时它们也在检查范围里，官方检查点没有这些键，直接报 <code>NotFoundError</code>。用 <code>get_model_variables()</code>，或在建优化器之前就调 <code>get_variables_to_restore(exclude=[...])</code> 拿到预训练变量的列表，就不会带上它们。</p>
+<p>顺序上：网络和优化器都建完，<code>global_variables_initializer()</code> 初始化完（槽变量这时一起初始化），最后再执行恢复。</p>
 <p>第二，<code>Adam</code> 的实际步长和 <code>SGD</code> 不一样。它做了梯度归一化，同样标称学习率下，早期实际更新幅度更大。用 <code>Adam</code> 就把学习率再降一档，1e-4 改成 5e-5 起步。</p>
 <pre><code class="language-python"><div class="code-block" data-lang="python"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">python</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 保守起点</span>
 optimizer = tf.train.GradientDescentOptimizer(<span class="hljs-number">1e-4</span>)
@@ -2370,7 +2377,7 @@ IMAGE_SIZE = <span class="hljs-number">224</span>
 <h3 id="导出" tabindex="-1">导出 <a class="header-anchor" href="#导出"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>训练完的模型要能脱离训练框架跑。<code>slim</code> 提供了 <code>export_inference_graph.py</code>，把图结构和权重打成单个 <code>.pb</code> 文件。要上 iOS、Android 或 Linux 端，用 bazel 编译对应平台的产物，具体流程看 <code>models</code> 仓库里 <code>slim</code> 的 Export 说明。</p>
 <p>导出有三个坑。</p>
-<p>第一，输入尺寸必须和训练时一致。<code>vgg_16.default_image_size</code> 是 224，导出后喂 256 的图，<code>fc6</code> 的形状直接对不上。</p>
+<p>第一，输入尺寸必须和训练时一致。<code>vgg_16.default_image_size</code> 是 224，导出后喂 256 的图，卷积层还能跑，但 <code>fc8</code> 输出不再是 1×1，<code>squeeze</code> 之后的形状对不上。</p>
 <p>第二，BN 必须导出成推理模式。冻结图的时候要确保所有 BN 用的是 <code>moving_mean</code> / <code>moving_variance</code>，不是 batch 统计量。导出前跑一遍 <code>is_training=False</code> 的前向，确认输出稳定。</p>
 <p>第三，预处理要跟着搬。训练时用 <code>vgg_preprocessing</code>，推理端也得做同样的减均值、缩放、通道顺序。这一步漏了，模型在服务端的准确率会莫名其妙掉十几个点，而本地测试一切正常——因为本地测试你用的是训练时的预处理代码。</p>
 <h3 id="上线前检查清单" tabindex="-1">上线前检查清单 <a class="header-anchor" href="#上线前检查清单"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2481,9 +2488,9 @@ IMAGE_SIZE = <span class="hljs-number">224</span>
 <td style="text-align:left">用 <code>tf.image.convert_image_dtype</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><code>resize_images</code> 结果有错位块</td>
-<td style="text-align:left">输入是 <code>uint8</code>，插值按整数算</td>
-<td style="text-align:left">先转 <code>float32</code></td>
+<td style="text-align:left"><code>resize_images</code> 输出值域不对（0 到 255 被当成 0 到 1）</td>
+<td style="text-align:left">输入 <code>uint8</code> 时输出是 0 到 255 的 <code>float32</code></td>
+<td style="text-align:left">先用 <code>convert_image_dtype</code> 转成 [0,1] 再 resize，或按 0 到 255 归一化</td>
 </tr>
 <tr>
 <td style="text-align:left">迁移后准确率掉了十几个点，代码没错</td>
@@ -2497,8 +2504,8 @@ IMAGE_SIZE = <span class="hljs-number">224</span>
 </tr>
 <tr>
 <td style="text-align:left">换 Adam 后恢复权重报错</td>
-<td style="text-align:left">优化器建在恢复之前，多出的统计量变量找不到</td>
-<td style="text-align:left">先恢复，再建优化器</td>
+<td style="text-align:left">用 <code>Saver()</code> 全量恢复，把 Adam 的 <code>m</code>/<code>v</code> 槽变量也拿去检查点里找</td>
+<td style="text-align:left">恢复时传显式变量列表（<code>get_variables_to_restore</code>）；先建优化器、初始化变量，最后恢复</td>
 </tr>
 <tr>
 <td style="text-align:left">训练跑了很久才发现轮数算错</td>

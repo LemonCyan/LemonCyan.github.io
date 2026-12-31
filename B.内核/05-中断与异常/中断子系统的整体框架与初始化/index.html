@@ -423,7 +423,7 @@ irq: clearing pending status 00000002
 <p>分岔点就是上一节那个 <code>if</code>。</p>
 <p><strong>DT 路径</strong>：<code>init_IRQ</code> → <code>irqchip_init()</code> → <code>of_irq_init(__irqchip_begin)</code>，本体只有一行 <code>of_irq_init(__irqchip_begin);</code>。</p>
 <p><code>__irqchip_begin</code> 是链接器拼出的 <code>of_device_id</code> 表，表项由驱动源码里的宏塞进去：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>IRQCHIP_DECLARE(s3c2410_irq, <span class="hljs-string">&quot;samsung,s3c2410-irq&quot;</span>, s3c2410_irq_init);
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>IRQCHIP_DECLARE(s3c2410_irq, <span class="hljs-string">&quot;samsung,s3c2410-irq&quot;</span>, s3c2410_init_intc_of);
 </code></pre></div></code></pre>
 <p>宏展开做三件事：定义 <code>of_device_id</code> 项，<code>compatible</code> 填字符串、<code>data</code> 填初始化函数指针，塞进 <code>.init.irqchip</code> 段。链接时这些段被收集成数组，<code>__irqchip_begin</code> 指到头部。</p>
 <p><code>of_irq_init</code> 拿表后做三件事：</p>
@@ -446,7 +446,7 @@ irq: clearing pending status 00000002
     <span class="hljs-attr">interrupts</span> <span class="hljs-operator">=</span> <span class="hljs-params">&lt;<span class="hljs-number">0</span> <span class="hljs-number">0</span> <span class="hljs-number">0</span> <span class="hljs-number">0</span>&gt;</span>, <span class="hljs-params">&lt;<span class="hljs-number">0</span> <span class="hljs-number">1</span> <span class="hljs-number">0</span> <span class="hljs-number">0</span>&gt;</span><span class="hljs-punctuation">;</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>这段 dts 是结构示意，具体 <code>compatible</code> 与 reg 区间以你手上内核的 dts 为准，本篇未逐行核对。<code>interrupts</code> 的四元组交给 xlate 函数翻成 <code>hwirq + 触发类型</code>，S3C24xx 用 <code>irq_domain_xlate_twocell</code>。</p>
+<p>这段 dts 是结构示意，具体 <code>compatible</code> 与 reg 区间以你手上内核的 dts 为准。<code>interrupts</code> 的四元组是 DT 域专有格式（控制器号、中断号、父中断号、触发类型），交给 <code>s3c24xx_irq_xlate_of</code> 翻成 hwirq + 触发类型；<code>irq_domain_xlate_twocell</code> 只挂在非 DT 的 legacy 域 ops 上，<code>np</code> 为 NULL 时根本不会被调。</p>
 <p><strong>老式板级路径</strong>：<code>init_IRQ</code> → <code>machine_desc-&gt;init_irq()</code>。没有 device_node，寄存器基地址硬编码，<code>hwirq</code> 与 IRQ 编号的对应是头文件宏写死的。S3C2440 走这条，三次 <code>s3c24xx_init_intc</code> 的第一个参数 <code>np</code> 全是 <code>NULL</code> —— 意思是「我没有设备树节点」。</p>
 <p>两条路最后都落成同一件事：<strong>建 irq_domain，把每个 hwirq 映射到 IRQ 编号，给每个 IRQ 的 <code>irq_desc</code> 装 <code>handle_irq</code> 和 <code>irq_chip</code></strong>。区别只在编号是查表还是从 dts 解析。</p>
 <h2 id="五s3c24xx_init_intc-代码走读" tabindex="-1">五、s3c24xx_init_intc 代码走读 <a class="header-anchor" href="#五s3c24xx_init_intc-代码走读"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -931,7 +931,7 @@ err:
 <td>编号跳跃大、数量多</td>
 </tr>
 </tbody>
-</table></div><p>建完之后数组里每项仍是「未认领」：<code>handle_irq</code> 指向 <code>handle_bad_irq</code>、<code>action</code> 空、<code>chip</code> 空。等第五节那串 <code>irq_domain_add_legacy</code> 跑完，111 项里的 71 项才被装上真正的流控函数和 <code>irq_chip</code>。</p>
+</table></div><p>建完之后数组里每项仍是「未认领」：<code>handle_irq</code> 指向 <code>handle_bad_irq</code>、<code>action</code> 空、<code>chip</code> 空。等第五节那串 <code>irq_domain_add_legacy</code> 跑完，111 项里 85 项被 map 过（32+24+29），其中 67 项装上了真正的流控函数和 <code>irq_chip</code>，外部中断域前 4 个保留槽是空的。</p>
 <p>启动这条线的全貌就齐了：<strong>先备档案柜（<code>irq_desc</code>），再登记每个抽屉归谁管（<code>irq_domain</code> + <code>irq_chip</code> + <code>handle_irq</code>），最后把大门钥匙交给 <code>handle_arch_irq</code>。</strong></p>
 <h2 id="八一次中断的执行流程总览" tabindex="-1">八、一次中断的执行流程总览 <a class="header-anchor" href="#八一次中断的执行流程总览"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>键盘按下，到你的 handler 跑完，中间这条链长这样：</p>
@@ -1159,7 +1159,7 @@ out_unlock:
 <p>逐行看这八步：</p>
 <ol>
 <li><code>raw_spin_lock(&amp;desc-&gt;lock)</code> 拿这个中断号的自旋锁，争用双方是同一 IRQ 在多 CPU 上的两个入口，或者线程化后 handler 线程与硬中断。</li>
-<li><code>mask_ack_irq(desc)</code>：先 ack 再 mask。ack 清中断控制器里的挂起位，mask 关掉这根线，合起来保证「从现在到 unmask 之间这根线不再产生新中断」。电平触发的语义要求这个顺序 —— 不先 ack，电平还在，mask 之后挂起位依旧挂着。</li>
+<li><code>mask_ack_irq(desc)</code>：先 mask 再 ack，控制器提供 <code>irq_mask_ack</code> 回调时一步做完。mask 关掉这根线，ack 清掉控制器里的挂起位，两个都做完才能保证「从现在到 unmask 之间这根线不再产生新中断」——只 mask 不 ack，电平还在，挂起位依旧挂着。</li>
 <li><code>irq_may_run(desc)</code>：查 <code>IRQD_IRQ_INPROGRESS | IRQD_WAKEUP_ARMED</code>，置了说明别的 CPU 正在跑，直接退出。这是 SMP 下「同源中断只处理一次」的落点；S3C2440 单核永远返回 true。</li>
 <li>清 <code>IRQS_REPLAY | IRQS_WAITING</code>：重放标记和等待确认标记，进正常处理就都作废。</li>
 <li><code>!desc-&gt;action || irqd_irq_disabled()</code>：没人注册 handler（<code>request_irq</code> 还没调），或者被 <code>disable_irq</code> 关着。两种情况都置 <code>IRQS_PENDING</code> 后退出 —— <strong>挂起标记留给下次补，不丢</strong>。</li>
@@ -1263,7 +1263,7 @@ raw_spin_unlock(desc-&gt;lock)
 <tbody>
 <tr>
 <td><code>IRQ_NONE</code></td>
-<td><code>1 &lt;&lt; 0</code> = 0 号位不置</td>
+<td><code>0</code></td>
 <td>不是我的设备产生的</td>
 <td>记一次 unhandled，累积到阈值就判伪中断并禁用该 IRQ</td>
 </tr>
@@ -1474,7 +1474,7 @@ raw_spin_unlock(desc-&gt;lock)
 <tr>
 <td>T6 第三次 <code>s3c24xx_init_intc</code></td>
 <td>内部子中断：29 项 domain</td>
-<td>IRQ 74~102 被 map，同时给 IRQ 22/23/31/37/38 换 <code>s3c_irq_demux</code></td>
+<td>IRQ 74~102 被 map，同时给 IRQ 22/25/31/39/44/47 换 <code>s3c_irq_demux</code>（子中断的 6 根父线：CAM、WDT/AC97、UART0/1/2、TC/ADC）</td>
 <td>同上，更多 <code>sub_bits</code> 置位</td>
 </tr>
 <tr>

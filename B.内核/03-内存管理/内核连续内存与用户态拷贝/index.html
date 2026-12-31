@@ -247,7 +247,7 @@
 </table></div><p>取舍一句话：<strong>能不能容忍「平时借给别人，用时被搬走」</strong>。能容忍就 CMA，不能就启动预留，要固定大页语义就 huge page。本篇只讲 CMA。</p>
 <h2 id="三cma-是什么解决的是谁的困境" tabindex="-1">三、CMA 是什么，解决的是谁的困境 <a class="header-anchor" href="#三cma-是什么解决的是谁的困境"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>CMA，Contiguous Memory Allocator，内存管理子系统里负责物理地址连续内存分配的模块。职责边界很清楚，四件事：解析 device tree 或命令行参数确定 area 位置和大小；提供 <code>cma_alloc</code> 和 <code>cma_release</code>；用 bitmap 跟踪 area 内各页状态；需要真内存时调伙伴系统的 <code>alloc_contig_range</code>。</p>
-<p>它是「需要连续内存的模块」和「内存管理模块」之间的中间层。最典型的调用方是 DMA mapping framework——驱动不直接调 <code>cma_alloc</code>，而是走 <code>dma_alloc_coherent</code> 之类，由 DMA 层决定要不要落到 CMA。困境长这样：摄像头 1300 万像素、一像素 3 字节，拍一张要 13M × 3B ≈ 39MB。（旧稿写 26MB，算错了，见文末勘误。）</p>
+<p>它是「需要连续内存的模块」和「内存管理模块」之间的中间层。最典型的调用方是 DMA mapping framework——驱动不直接调 <code>cma_alloc</code>，而是走 <code>dma_alloc_coherent</code> 之类，由 DMA 层决定要不要落到 CMA。困境长这样：摄像头 1300 万像素、一像素 3 字节，拍一张要 13M × 3B ≈ 39MB。（旧稿写 26MB，算错了。）</p>
 <ul>
 <li>启动时把 39MB 扣下来：可靠，但 camera 大部分时间空闲，39MB 白躺，小内存板子上是硬伤。</li>
 <li>用时再分配：省内存，但跑久了碎片化，大块连续分配越来越难，一旦失败 camera 就没了。</li>
@@ -473,7 +473,7 @@ err:
 <p>CMA 的核心场景：area 的页被人借走了，驱动现在要一大块连续的。<code>alloc_contig_range</code> 干的就是「把一段 pfn 范围清空、拼成连续块」，四步。</p>
 <p><strong>隔离。</strong> <code>start_isolate_page_range</code> 把范围内的 pageblock 从伙伴系统 free list 上摘下来，标成 <code>MIGRATE_ISOLATE</code>。之后没人能从这段里分到新页，范围冻结。隔离按 pageblock 走，<code>MIGRATE_ISOLATE</code> 这个类型存在的意义就是「临时封存」。</p>
 <p><strong>扫描待迁移页。</strong> <code>isolate_migratepages_range</code> 遍历范围内已分配的页，把可迁移的挑出来，从 LRU 摘下来，攒成待迁移链表。可迁移的判定关键是：属于 LRU（匿名页或 page cache）、没被 pin 住、不在写回中、不是内核自己的数据结构。slab 对象、页表页、<code>vmalloc</code> 的页、被 <code>get_user_pages</code> 长期钉住的页，全部不可迁移。</p>
-<p><strong>真正搬。</strong> <code>migrate_pages</code> 给每个待迁移页分配新页、拷内容、改页表指向新页、释放旧页。硬约束：新页不能落在被隔离的范围里，得从别处的 <code>MIGRATE_MOVABLE</code> 页找。所以 CMA 迁移本质上是「拿自己的页换别人别处的页」，系统得有余量。</p>
+<p><strong>真正搬。</strong> <code>migrate_pages</code> 给每个待迁移页分配新页、拷内容、改页表指向新页、释放旧页。硬约束：新页不能落在被隔离的范围里，得从别处的 <code>MIGRATE_MOVABLE</code> 页找。所以 CMA 迁移其实是「拿自己的页换别人别处的页」，系统得有余量。</p>
 <p><strong>收尾。</strong> 全部搬走 → 范围内全空闲，返回 <code>0</code>。有页搬不走 → <code>undo_isolate_page_range</code> 撤隔离、<code>putback_movable_pages</code> 放回 LRU，返回 <code>-EBUSY</code>，<code>cma_alloc</code> 清标记换位置再试。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cma_alloc
   -&gt; alloc_contig_range(pfn, pfn + count, MIGRATE_CMA)
@@ -826,7 +826,7 @@ sg_free_table(&amp;sgt);
     ret
     .previous
 </code></pre></div></code></pre>
-<p>四段逐段看。<code>uaccess_enable_not_uao</code> / <code>uaccess_disable_not_uao</code> 是内核态访问用户空间的开关；<code>copy_template.S</code> 就是 memcpy 的实现主体，同一份文件被 <code>arch/arm64/lib/memcpy.S</code> 包含，所以拷贝本体和 <code>memcpy()</code> 是同一段汇编；<code>mov x0, #0</code> + <code>ret</code> 表示正常路径返回 0，一个字节都没剩下；<code>.section .fixup,&quot;ax&quot;</code> 是单独的 section，权限 <code>ax</code>（可重定位、可执行），<code>9998</code> 这个标号就是「出事之后从哪继续跑」的地方，它算的是还剩多少字节没拷。</p>
+<p>四段逐段看。<code>uaccess_enable_not_uao</code> / <code>uaccess_disable_not_uao</code> 是内核态访问用户空间的开关；<code>copy_template.S</code> 就是 memcpy 的实现主体，同一份文件被 <code>arch/arm64/lib/memcpy.S</code> 包含，所以拷贝本体和 <code>memcpy()</code> 是同一段汇编；<code>mov x0, #0</code> + <code>ret</code> 表示正常路径返回 0，一个字节都没剩下；<code>.section .fixup,&quot;ax&quot;</code> 是单独的 section，权限 <code>ax</code>（可分配、可执行），<code>9998</code> 这个标号就是「出事之后从哪继续跑」的地方，它算的是还剩多少字节没拷。</p>
 <p><code>.fixup</code> 段是全部答案。访问非法用户地址必然触发 page fault。内核态 page fault 的默认处理是 <code>__do_kernel_fault()</code>，结局是 oops 加给当前进程发 <code>SIGSEGV</code>。但 <code>copy_*_user</code> 走另一条路：查异常表，查到就把 <code>do_page_fault()</code> 的返回地址改到 <code>9998</code>，从修复路径继续跑，算出剩余字节数返回。</p>
 <p>所以 <code>__arch_copy_to_user()</code> 可以近似等价成：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>uaccess_enable_not_uao();
@@ -978,7 +978,7 @@ uaccess_disable_not_uao();
     __access_ok((unsigned long)(addr), (size), get_fs())</span>
 </code></pre></div></code></pre>
 <p>它要确认三件事：<code>addr</code> 不在 0 附近（防止 NULL 解引用被当成合法用户地址）；<code>addr + size</code> 不溢出；<code>addr + size</code> 不超过用户地址空间上界。</p>
-<p>上界来自 <code>TASK_SIZE</code> / <code>user_addr_max()</code>。ARM64 上由 <code>CONFIG_ARM64_VA_BITS</code> 和页大小决定（39 位 VA 是 <code>0x0000008000000000</code>，48 位是 <code>0x0000800000000000</code>）。实现思路是拿「地址 + 长度」和上界比，同时查没有回绕：</p>
+<p>上界来自 <code>TASK_SIZE</code> / <code>user_addr_max()</code>。ARM64 上由 <code>CONFIG_ARM64_VA_BITS</code> 和页大小决定（39 位 VA 是 <code>0x0000008000000000</code>，48 位是 <code>0x0001000000000000</code>）。实现思路是拿「地址 + 长度」和上界比，同时查没有回绕：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>addr + size &lt;= user_addr_max()   且   addr + size &gt;= addr（无回绕）
 </code></pre></div></code></pre>
 <p>朴素但够用。溢出检查那条最容易被忽略：<code>addr = 0xfffffffffffffff0</code>、<code>size = 0x20</code> 加起来回绕成一个小值，只判上界就漏了。</p>

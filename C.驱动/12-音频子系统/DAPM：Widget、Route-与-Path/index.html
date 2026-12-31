@@ -250,7 +250,7 @@
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>起始端 widget  --&gt;  path（输入端）  --&gt;  path（输出端）  --&gt;  目标端 widget
     source              edges[0]                             sink
 </code></pre></div></code></pre>
-<p>这张图的规模在真实驱动里不小。RK3399 上 rk3399-gru 一类板子的 rt5651 codec，widget 数量在几十个量级，route 表动辄上百条；WM8960 的 route 表在 <code>sound/soc/codecs/wm8960.c</code> 里有几十条（第 3714 行起的 <code>audio_paths[]</code> 就是摘出来的播放部分）。</p>
+<p>这张图的规模在真实驱动里不小。RK3399 上 rk3399-gru 一类板子的 rt5651 codec，widget 数量在几十个量级，route 表动辄上百条；WM8960 的 route 表在 <code>sound/soc/codecs/wm8960.c</code> 里有几十条（第 411 行起的 <code>audio_paths[]</code> 是其中一段，播放、录音和 bypass 都在里面）。</p>
 <p>图有个重要性质：<strong>连线是声明的，通断是运行时的</strong>。<code>audio_paths[]</code> 里写了 <code>{ &quot;Left Output Mixer&quot;, &quot;PCM Playback Switch&quot;, &quot;Left DAC&quot; }</code>，这不代表这条路永远是通的；通不通取决于 <code>PCM Playback Switch</code> 这个 kcontrol 背后的寄存器位此刻是 1 还是 0，这个值存在 <code>path-&gt;connect</code> 里。</p>
 <h2 id="三widget图上的一个节点" tabindex="-1">三、Widget：图上的一个节点 <a class="header-anchor" href="#三widget图上的一个节点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>Widget 的定义原话是：具备路径和电源管理能力的 kcontrol。可以理解为 kcontrol 的升级封装，指向的仍然是音频系统里某个部件——Mixer、Mux、DAC、ADC、Input 之类。</p>
@@ -385,7 +385,7 @@
 <td>引脚/外部器件</td>
 <td><code>input</code></td>
 <td>codec 输入引脚</td>
-<td><code>EP_SOURCE</code>（<code>fully_routed</code> 时退化为动态判定）</td>
+<td><code>EP_SOURCE</code>（<code>fully_routed</code> 时为 0，不再当端点）</td>
 <td><code>dapm_generic_check_power</code></td>
 </tr>
 <tr>
@@ -526,7 +526,7 @@
 <td><code>pre</code> / <code>post</code></td>
 <td>最先/最后执行</td>
 <td>—</td>
-<td>特殊：常电 0 / 1</td>
+<td><code>dapm_always_on_check_power</code>（实际由 <code>dapm_power_one_widget()</code> 固定成 0/1）</td>
 </tr>
 <tr>
 <td>特殊</td>
@@ -550,7 +550,7 @@
 <td><code>dapm_generic_check_power</code></td>
 </tr>
 </tbody>
-</table></div><p>上半张表的端点身份和 <code>power_check</code> 来自 <code>snd_soc_dapm_new_control_unlocked()</code> 里那两个 <code>switch (w-&gt;id)</code>（第 976 行起），不是猜的。</p>
+</table></div><p>上半张表的端点身份和 <code>power_check</code> 来自 <code>snd_soc_dapm_new_control_unlocked()</code> 里那两个 <code>switch (w-&gt;id)</code>（6.3 里在 3619 行和 3656 行），不是猜的。</p>
 <p>枚举注释里直接给了各类型的英文定义，摘几条容易看混的：</p>
 <ul>
 <li>Mixer：几路模拟信号合成一路；</li>
@@ -628,13 +628,13 @@
 <td><code>power</code></td>
 <td>位域</td>
 <td>当前实际电源状态</td>
-<td>只由 <code>dapm_seq_run_coalesced()</code> 写</td>
+<td>初始化时按寄存器读一次，之后由 <code>dapm_seq_run_coalesced()</code> 写</td>
 </tr>
 <tr>
 <td><code>new_power</code></td>
 <td>位域</td>
 <td>本轮扫描得出的目标状态</td>
-<td>只由 <code>dapm_widget_power_check()</code> 写</td>
+<td><code>dapm_reset()</code> 先对齐到 <code>power</code>，再由 <code>dapm_widget_power_check()</code> 更新</td>
 </tr>
 <tr>
 <td><code>power_checked</code></td>
@@ -645,7 +645,7 @@
 <tr>
 <td><code>active</code></td>
 <td>位域</td>
-<td>流是否激活，只有 <code>dac</code>/<code>adc</code>/<code>aif</code>/<code>dai</code> 有意义</td>
+<td>流是否激活，只有 <code>dai_in</code>/<code>dai_out</code> 会被赋值</td>
 <td>停止后 <code>stream inactive</code> 却仍占着电源</td>
 </tr>
 <tr>
@@ -719,7 +719,7 @@
 <p><code>connected</code> 和 path 的连接状态没有关系。它是 widget <strong>内部</strong>的一个虚拟开关，决定这个节点本身可不可用。判断 widget 是否在 complete path 上时，要求路径上的 widget 必须是连接状态。默认新创建的 widget 都是 <code>connected = 1</code>。</p>
 <p><code>new_power</code> 和 <code>power</code> 是两个时刻的值。<code>dapm_reset()</code> 里执行 <code>w-&gt;new_power = w-&gt;power;</code>，先对齐；然后 <code>dapm_power_one_widget()</code> 算出新的 <code>new_power</code>，如果跟 <code>power</code> 一样就直接返回；不一样才进队列，最后在 <code>dapm_seq_run_coalesced()</code> 里执行 <code>w-&gt;power = w-&gt;new_power;</code>。</p>
 <p><code>endpoints[]</code> 是缓存不是事实源。元素 0 存「向前遍历到 <code>EP_SOURCE</code> 端点的路径条数」，元素 1 存「向后遍历到 <code>EP_SINK</code> 端点的路径条数」，<code>-1</code> 表示还没算过。任何会改变连通性的操作都必须让它失效，失效函数是 <code>dapm_widget_invalidate_paths()</code>。</p>
-<p><code>mask</code> 是未移位掩码，这个坑踩的人最多。看 debugfs 输出里打印的是 <code>w-&gt;mask &lt;&lt; w-&gt;shift</code>（<code>&quot; - R%d(0x%x) mask 0x%x&quot;</code>，第 1849 行），移位在打印时才做；驱动里填 <code>mask</code> 的时候不要自己先左移。</p>
+<p><code>mask</code> 是未移位掩码，这个坑踩的人最多。看 debugfs 输出里打印的是 <code>w-&gt;mask &lt;&lt; w-&gt;shift</code>（<code>&quot; - R%d(0x%x) mask 0x%x&quot;</code>，6.3 里在 2121 行），移位在打印时才做；驱动里填 <code>mask</code> 的时候不要自己先左移。</p>
 <p><code>is_ep</code> 是 2 位宽，因为它要能同时表达两个方向。<code>line</code> 类型的 widget 可以两个位同时置上：有输入方向的边就是源端点，有输出方向的边就是目的端点。</p>
 <h2 id="六route节点之间的连线" tabindex="-1">六、Route：节点之间的连线 <a class="header-anchor" href="#六route节点之间的连线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>Route 就是把「完整路径」描述成一个静态表项。定义在 <code>include/sound/soc-dapm.h</code>：</p>
@@ -750,8 +750,8 @@
 </ul>
 <p>注意结构体里的<strong>声明顺序是 sink、control、source</strong>，但用位置初始化写 route 表的时候，三元组的书写顺序是 <code>{ &quot;sink 名&quot;, &quot;control 名&quot;, &quot;source 名&quot; }</code>。写表的时候建议直接对照结构体顺序，别按「源在前」的直觉来，反了会得到一个方向相反的 path，日志里还会只剩一条 <code>Failed to add route</code>。</p>
 <p>这就是那位素材作者说的「route 你就当 path 理解」的由来：route 是声明，path 是实例。所有定义好的 route 最终都要注册进 DAPM，框架按名字找出两端 widget，动态生成 <code>snd_soc_dapm_path</code>，把链表和指针接对。</p>
-<p><strong>版本演进</strong>。6.3 里 <code>sink</code>/<code>control</code>/<code>source</code> 三个都是 <code>const char *</code>，route 表靠位置初始化。7.x 上游对 route 做过一轮调整，出现过 <code>snd_soc_dapm_route_parse</code> 一类的解析辅助路径，具体形态和首发版本号我没有逐版本对照，标未验证。老驱动代码迁移到新内核时，先 diff 一下 <code>include/sound/soc-dapm.h</code> 里这两个结构体的当前定义再动手。</p>
-<p>图丢失说明：素材这里原本配了一张「widget A 分三条路径到 B/C/D」的示意图，抓取时丢了。用下面的 ASCII 图替代，后面第七章统计路径条数时直接对着它看：</p>
+<p><strong>版本说明</strong>。6.3 和当前的 upstream master 里，<code>struct snd_soc_dapm_route</code> 都是 <code>sink</code>/<code>control</code>/<code>source</code> 三个 <code>const char *</code> 加 <code>connected</code> 回调和 <code>dobj</code>，字段顺序没变，route 表靠位置初始化。没查到 <code>snd_soc_dapm_route_parse</code> 这个函数，原稿这条已标未验证。老驱动代码迁移到新内核时，先 diff 一下 <code>include/sound/soc-dapm.h</code> 里这个结构体的当前定义再动手。</p>
+<p>图丢失说明：素材这里原本配了一张「widget A 分三条路径到 B/C/D」的示意图，抓取时丢了。用下面的 ASCII 图替代，后面第八章统计路径条数时直接对着它看：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        +--&gt; [B] --&gt; [C(EP_SINK)]       路径 1，走通，con + 1
 [A] ----+--&gt; [D]                        路径 2，到 D 就断了，con 不变
         +--&gt; [E] --&gt; [F(EP_SINK)]       路径 3，走通，con + 1
@@ -805,7 +805,7 @@
 {       .id = snd_soc_dapm_vmid, .name = wname, .kcontrol_news = NULL, \
         .num_kcontrols = 0}</span>
 </code></pre></div></code></pre>
-<p>这类 widget 一般在 codec 的 probe/remove 里控制；没有音频流跑着的时候，也可以顺手关掉省电。注意它没有 <code>reg</code>，框架写不了寄存器，要动硬件只能靠 <code>event</code> 回调。</p>
+<p>这类 widget 一般在 codec 的 probe/remove 里控制；没有音频流跑着的时候，也可以顺手关掉省电。注意这个宏没填 <code>reg</code>/<code>mask</code>（两者默认 0，mask 为 0 相当于不碰寄存器），要动硬件只能靠 <code>event</code> 回调。</p>
 <p>platform/machine 域管的是板子上需要物理连接的接口——耳机、喇叭、麦克风、线路。它们<strong>没有寄存器位</strong>能控电源，所以 <code>reg</code> 一律 <code>SND_SOC_NOPM</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* platform domain */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> SND_SOC_DAPM_SIGGEN(wname) \
@@ -837,7 +837,7 @@
         .num_kcontrols = 0, .reg = SND_SOC_NOPM, .event = wevent, \
         .event_flags = SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD}</span>
 </code></pre></div></code></pre>
-<p>这八个宏里，前四个（<code>SIGGEN</code>/<code>SINK</code>/<code>INPUT</code>/<code>OUTPUT</code>）接收一个名字参数，后四个（<code>MIC</code>/<code>HP</code>/<code>SPK</code>/<code>LINE</code>）多接收一个 <code>wevent</code> 事件回调。<code>MIC</code> 关心的是 <code>PRE_PMU | POST_PMD</code>，<code>HP</code>/<code>SPK</code>/<code>LINE</code> 关心的是 <code>POST_PMU | PRE_PMD</code>。这个差异不是随手写的——麦克风偏置要在通路上电之前就给上，耳机喇叭要在通路上电之后才打开输出级，防 pop 靠的就是这个时间差。</p>
+<p>这八个宏里，前四个（<code>SIGGEN</code>/<code>SINK</code>/<code>INPUT</code>/<code>OUTPUT</code>）接收一个名字参数，后四个（<code>MIC</code>/<code>HP</code>/<code>SPK</code>/<code>LINE</code>）多接收一个 <code>wevent</code> 事件回调。<code>MIC</code> 关心的是 <code>PRE_PMU | POST_PMD</code>，<code>HP</code>/<code>SPK</code>/<code>LINE</code> 关心的是 <code>POST_PMU | PRE_PMD</code>。这个差异有原因：麦克风偏置要在通路上电之前就给上，耳机喇叭要在通路上电之后才打开输出级，防 pop 靠的就是这个时间差。</p>
 <p>几个宏落到具体 codec 上的样子（以 ALC5651 为例，这是同目录《ALC5651 Codec 驱动》那篇的主角）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>SND_SOC_DAPM_INPUT(&quot;MIC1&quot;),
 SND_SOC_DAPM_INPUT(&quot;MIC2&quot;),
@@ -913,7 +913,7 @@ SND_SOC_DAPM_MIC(<span class="hljs-string">&quot;Mic Jack&quot;</span>, spitz_mi
         SND_SOC_DAPM_INIT_REG_VAL(wreg, wshift, winvert), \
         .kcontrol_news = wcontrols, .num_kcontrols = 1}</span>
 </code></pre></div></code></pre>
-<p>这一组宏的 <code>reg</code>/<code>shift</code> 是必填的，说明它们有电源控制寄存器。DAPM 扫路径时靠这些寄存器开关 widget，所以它们天然就是按需供电的——在走通的路径上就上电，不在就下电。</p>
+<p>这一组宏的 <code>reg</code>/<code>shift</code> 是必填的，说明它们有电源控制寄存器。DAPM 扫路径时靠这些寄存器开关 widget，所以它们按需供电，在走通的路径上就上电，不在就下电。</p>
 <p><code>SWITCH</code>/<code>MUX</code>/<code>DEMUX</code> 的 <code>num_kcontrols</code> 被宏硬编码成 1，<code>PGA</code>/<code>MIXER</code>/<code>OUT_DRV</code> 由调用方传。Mixer 的每一路输入对应一个 kcontrol，所以 Mixer 的 <code>wncontrols</code> 一般大于 1。看 WM8960 的左声道输出混音器：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_kcontrol_new</span> <span class="hljs-title">wm8960_loutput_mixer</span>[] =</span> {
     SOC_DAPM_SINGLE(<span class="hljs-string">&quot;PCM Playback Switch&quot;</span>, WM8960_LOUTMIX, <span class="hljs-number">8</span>, <span class="hljs-number">1</span>, <span class="hljs-number">0</span>),
@@ -925,8 +925,8 @@ SND_SOC_DAPM_MIXER(<span class="hljs-string">&quot;Left Output Mixer&quot;</span
         &amp;wm8960_loutput_mixer[<span class="hljs-number">0</span>],
         ARRAY_SIZE(wm8960_loutput_mixer)),
 </code></pre></div></code></pre>
-<p>三个 kcontrol，对应 Mixer 左边的三条输入边。<code>WM8960_POWER3</code> 的第 3 位控制整个 <code>Left Output Mixer</code> 的上下电，三个 switch 控制各条输入边通不通——<strong>widget 的电源位和边上的 control 是两个不同层级的开关</strong>，这一点是理解 DAPM 的分水岭。</p>
-<p>path 域这一组宏都有带 <code>_E</code> 后缀的版本，用来挂自定义事件回调：<code>SND_SOC_DAPM_PGA_E</code>、<code>SND_SOC_DAPM_OUT_DRV_E</code>、<code>SND_SOC_DAPM_MIXER_E</code>、<code>SND_SOC_DAPM_MIXER_NAMED_CTL_E</code>、<code>SND_SOC_DAPM_SWITCH_E</code>、<code>SND_SOC_DAPM_MUX_E</code>、<code>SND_SOC_DAPM_VIRT_MUX_E</code>。</p>
+<p>三个 kcontrol，对应 Mixer 左边的三条输入边。<code>WM8960_POWER3</code> 的第 3 位控制整个 <code>Left Output Mixer</code> 的上下电，三个 switch 控制各条输入边通不通。<strong>widget 的电源位和边上的 control 是两个不同层级的开关</strong>，写驱动时最常把这两层弄混。</p>
+<p>path 域这组宏里带 <code>_E</code> 后缀的版本有：<code>SND_SOC_DAPM_PGA_E</code>、<code>SND_SOC_DAPM_OUT_DRV_E</code>、<code>SND_SOC_DAPM_MIXER_E</code>、<code>SND_SOC_DAPM_MIXER_NAMED_CTL_E</code>、<code>SND_SOC_DAPM_SWITCH_E</code>、<code>SND_SOC_DAPM_MUX_E</code>，用来挂自定义事件回调；<code>DEMUX</code> 和 <code>MICBIAS</code> 在 6.3 里没有 <code>_E</code> 版本。</p>
 <p>stream 域处理的是真正搬运音频数据的部件——ADC、DAC、AIF IN/OUT：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* stream domain */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> SND_SOC_DAPM_AIF_IN(wname, stname, wchan, wreg, wshift, winvert) \
@@ -1136,7 +1136,7 @@ SND_SOC_DAPM_AIF_OUT(&quot;AIF1TX&quot;, &quot;AIF1 Capture&quot;, 0, SND_SOC_NO
 <td><code>STREAM_START</code> 时设成 <code>EP_SINK</code></td>
 </tr>
 </tbody>
-</table></div><p>最后两行的动态设定在 <code>soc_dapm_dai_stream_event()</code> 里做，参考 <code>snd_soc_dapm_dai_stream_event()</code> 这条线。</p>
+</table></div><p>最后两行的动态设定在 <code>soc_dapm_dai_stream_event()</code> 里做。</p>
 <p>由此推出一个 widget 能上电的前提：它落在一条完整路径上，即向前或向后都能摸到端点 widget，且路径上的 widget（<code>connected</code>）和 path（<code>connect</code>）都是连通的。<strong>complete path 跟 widget 当前的电源状态无关</strong>——这是纯拓扑判断，跟电没关系。</p>
 <p>两个内部函数负责数路径条数：</p>
 <ul>
@@ -1422,7 +1422,7 @@ cnew_failed:
 <li>初始化链表，<code>list</code> 和 <code>dirty</code> 各自 <code>INIT_LIST_HEAD</code>，然后把 <code>list</code> 挂到 <code>card-&gt;widgets</code>。</li>
 <li><code>endpoints[dir] = -1</code>、<code>connected = 1</code>。注意 <code>connected=1</code> 是默认值，machine 层后续会按实际插接情况改它。</li>
 </ol>
-<p><strong><code>fully_routed</code> 这个开关值得单独讲</strong>。<code>input</code> 和 <code>output</code> 两种类型的 <code>is_ep</code> 赋值外面套了 <code>if (!dapm-&gt;card-&gt;fully_routed)</code>。意思是：card 上声明了「route 表已经完整描述所有连接」时，引脚不再需要靠端点身份去兜底，身份交给 <code>dapm_update_widget_flags()</code> 动态算（第十章）。用 <code>snd_soc_card_set_fully_routed()</code> 之类的接口打开（6.3 里由 DMI/驱动显式设置），漏写 route 就会直接没声音，因为没人再帮你把引脚当端点看。</p>
+<p><strong><code>fully_routed</code> 这个开关值得单独讲</strong>。<code>input</code> 和 <code>output</code> 两种类型的 <code>is_ep</code> 赋值外面套了 <code>if (!dapm-&gt;card-&gt;fully_routed)</code>。意思是：card 上声明了「route 表已经完整描述所有连接」时，这些引脚不再被当成端点，<code>is_ep</code> 保持 0，<code>dapm_update_widget_flags()</code> 遇到它们也直接 return（第十章）。6.3 里是 machine 驱动直接给 <code>card-&gt;fully_routed</code> 赋值。漏写 route 就会直接没声音，因为没人再帮你把引脚当端点看。</p>
 <p><code>power_check</code> 只有三个候选实现，各自的判断逻辑：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Generic check to see if a widget should be powered. */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">dapm_generic_check_power</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w)</span>
@@ -1463,7 +1463,7 @@ cnew_failed:
 }
 </code></pre></div></code></pre>
 <p>供给类走的是相反的逻辑：不看自己有没有端点，只看<strong>下游有没有人需要它</strong>。任意一个 sink 被判定要上电，自己就上电。这也是 <code>is_supply</code> 的边在完整路径统计里被跳过的原因——供给不是信号通路的一环，不能拿它凑完整路径。</p>
-<p>剩下那个 <code>dapm_always_on_check_power()</code> 就是恒定返回 1，给 <code>vmid</code>/<code>siggen</code>/<code>sink</code> 和所有未列举的默认类型用。</p>
+<p>剩下那个 <code>dapm_always_on_check_power()</code> 返回的是 <code>w-&gt;connected</code>（默认 1），给 <code>vmid</code>/<code>siggen</code>/<code>sink</code> 和所有未列举的默认类型用。</p>
 <p>widget 注册完之后还有一步：dai widget 的特殊创建。<code>snd_soc_dapm_new_dai_widgets()</code> 给一个 dai 造播放流和录音流两个 widget：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">snd_soc_dapm_new_dai_widgets</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_context *dapm,
                                  <span class="hljs-keyword">struct</span> snd_soc_dai *dai)</span>
@@ -1512,9 +1512,9 @@ cnew_failed:
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>两个 widget 的 <code>name</code> 和 <code>sname</code> 都直接取 <code>snd_soc_dai_driver</code> 的 <code>stream_name</code>，<code>priv</code> 指回 dai。这就是第五章里 <code>priv</code> 那个字段的用途，也是第 7 章讲 <code>sname</code> 要对上的那一端。</p>
+<p>两个 widget 的 <code>name</code> 和 <code>sname</code> 都直接取 <code>snd_soc_dai_driver</code> 的 <code>stream_name</code>，<code>priv</code> 指回 dai。这就是第五章里 <code>priv</code> 那个字段的用途，也是第 4 章讲 <code>sname</code> 要对上的那一端。</p>
 <h3 id="第二步new_widgets-创建-kcontrol" tabindex="-1">第二步：new_widgets 创建 kcontrol <a class="header-anchor" href="#第二步new_widgets-创建-kcontrol"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>new_controls</code> 只是把 widget 造好、挂上链表。要让 widget 之间<strong>具备连接能力</strong>，还得调 <code>snd_soc_dapm_new_widgets()</code>。这个函数的活是给 widget 造它包含的 dapm kcontrol——kcontrol 的状态一变，音频路径就变，路径一变就牵动电源。</p>
+<p><code>new_controls</code> 只是把 widget 造好、挂上链表。要让 widget 之间<strong>具备连接能力</strong>，还得调 <code>snd_soc_dapm_new_widgets()</code>。这个函数给 widget 造它包含的 dapm kcontrol：kcontrol 的状态一变，音频路径就变，路径一变就会触发电源重算。</p>
 <p>名字确实容易搞混：<code>new_controls</code> 造 widget，<code>new_widgets</code> 造 kcontrol。素材作者的原话是「这两个函数名字应该换过来叫更好」，这话我同意。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">snd_soc_dapm_new_widgets</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_card *card)</span>
 {
@@ -1589,7 +1589,7 @@ cnew_failed:
 <li><code>dapm_mark_dirty()</code> 挂进 <code>card-&gt;dapm_dirty</code>，<code>dapm_debugfs_add_widget()</code> 在 debugfs 建一个同名只读文件。</li>
 <li>最后调 <code>dapm_power_widgets(card, SND_SOC_DAPM_STREAM_NOP)</code> 统一处理脏表。</li>
 </ol>
-<p>第 5 步的「攒起来统一处理」不是随意设计。两个原因：一是要控制上下电顺序，逐条处理就没人管顺序了；二是省寄存器读写，多个 widget 常常共用一个寄存器，攒起来能一次写完。</p>
+<p>第 6 步的「攒起来统一处理」不是随意设计。两个原因：一是要控制上下电顺序，逐条处理就没人管顺序了；二是省寄存器读写，多个 widget 常常共用一个寄存器，攒起来能一次写完。</p>
 <p><code>dapm_mark_dirty()</code> 本身很短：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">bool</span> <span class="hljs-title function_">dapm_dirty_widget</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w)</span>
 {
@@ -1608,7 +1608,7 @@ cnew_failed:
 }
 </code></pre></div></code></pre>
 <p><code>!list_empty()</code> 这个前置判断同时起去重和防重入的作用：已经在脏表里的 widget 不会被挂第二次，否则链表就成环了。</p>
-<p>三种建 kcontrol 的路径，逐个看。</p>
+<p>四种建 kcontrol 的路径，逐个看。</p>
 <p><code>dapm_new_mixer()</code> 是里面最复杂的一个，因为它要处理「一个 kcontrol 管多条边」和「多个 widget 共享同一个 kcontrol」两种情况：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">dapm_new_mixer</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w)</span>
 {
@@ -1963,7 +1963,7 @@ err_data:
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>Mux 和 Demux 共用一个函数，靠 <code>dir</code> 区分：Mux 的边在输出侧（<code>DIR_OUT</code>），Demux 的边在输入侧（<code>DIR_IN</code>）。两个硬校验——kcontrol 数量必须恰好 1、对应方向的边不能为空——都是把驱动写错的情况在校验阶段就拦下来。最后把这个方向上所有有名字的 path 都挂进 <code>kcontrols[0]</code> 的 paths 链表。</p>
+<p>Mux 和 Demux 共用一个函数，靠 <code>dir</code> 区分：Mux 的边在输出侧（<code>DIR_OUT</code>），Demux 的边在输入侧（<code>DIR_IN</code>）。两个硬校验（kcontrol 数量必须恰好 1、对应方向的边不能为空）都把驱动写错的情况挡在注册阶段。最后把这个方向上所有有名字的 path 都挂进 <code>kcontrols[0]</code> 的 paths 链表。</p>
 <p><code>dapm_new_pga()</code> 短得没什么可说：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">dapm_new_pga</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w)</span>
 {
@@ -2159,7 +2159,7 @@ err:
 }
 </code></pre></div></code></pre>
 <p>深度 2 是个经验值：route 表常成对出现，一条 route 的 sink 常常就是下一条的 source，往后看两步命中率够高。</p>
-<p><code>wcache_sink</code> / <code>wcache_source</code> 是放在 <code>snd_soc_dapm_context</code> 里的（第 7 章结构体的最后两个字段），意味着缓存按域各存一份，跨域注册时不会互相污染。</p>
+<p><code>wcache_sink</code> / <code>wcache_source</code> 是放在 <code>snd_soc_dapm_context</code> 里的（第 7 章结构体里 <code>#ifdef CONFIG_DEBUG_FS</code> 之前的最后两个字段），意味着缓存按域各存一份，跨域注册时不会互相污染。</p>
 <h3 id="snd_soc_dapm_add_path把声明变成边" tabindex="-1">snd_soc_dapm_add_path：把声明变成边 <a class="header-anchor" href="#snd_soc_dapm_add_path把声明变成边"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">snd_soc_dapm_add_path</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_context *dapm,
         <span class="hljs-keyword">struct</span> snd_soc_dapm_widget *wsource, <span class="hljs-keyword">struct</span> snd_soc_dapm_widget *wsink,
@@ -2389,7 +2389,7 @@ err:
 }
 </code></pre></div></code></pre>
 <p>Mixer 的边是固定的，每条边一个 kcontrol，只控制通断，不做选择。<code>control_name</code> 跟 sink 的模板数组逐个 <code>strcmp</code>，命中就把<strong>模板里的指针</strong>赋给 <code>path-&gt;name</code>（第九章说的那个指针比较就是靠这里），然后读初始状态。</p>
-<p>注意 <code>nth_path++</code> 在返回前就自增了，所以每条边调用时传的是自己在这个 kcontrol 下的序号，用来处理立体声共用控件时区分左右声道。</p>
+<p>注意 <code>nth_path++</code> 在返回前就自增了，但 <code>nth_path</code> 是 <code>dapm_connect_mixer()</code> 的局部变量，每次进入都是 0，而且命中第一条就 return，所以这里实际永远传 0。<code>dapm_set_mixer_path_status()</code> 里 <code>nth_path &gt; 0</code> 的右声道分支，在 6.3 从这条调用路径进不去；源码注释说的「第一条 path 算左声道，其余 path 算右声道」是设计意图。</p>
 <p>初始状态读取：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dapm_set_mixer_path_status</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_path *p, <span class="hljs-type">int</span> i,
                                        <span class="hljs-type">int</span> nth_path)</span>
@@ -2429,7 +2429,7 @@ err:
         }
 }
 </code></pre></div></code></pre>
-<p>关键约定在注释里写得很清楚：立体声控件下，<strong>第一条 path 算左声道，其余 path 算右声道</strong>。所以 <code>nth_path &gt; 0</code> 就走 <code>rreg</code>/<code>rshift</code>。这也意味着一个立体声 kcontrol 最多支持 2 条边。</p>
+<p>关键约定写在注释里：立体声控件下，第一条 path 算左声道，其余 path 算右声道，所以 <code>nth_path &gt; 0</code> 就走 <code>rreg</code>/<code>rshift</code>。这也意味着一个立体声 kcontrol 最多支持 2 条边。不过如上所说，6.3 的 <code>dapm_connect_mixer()</code> 每次都传 0，右声道分支实际走不到。</p>
 <p><code>mask = (1 &lt;&lt; fls(max)) - 1</code>：<code>fls()</code> 返回最高位位置，减一取到能表示 <code>max</code> 的最小掩码。<code>max=1</code> 时 <code>fls(1)=1</code>，掩码 0x1；<code>max=3</code> 时 <code>fls(3)=2</code>，掩码 0x3。</p>
 <p><code>invert</code> 处理反逻辑位，读出来是 <code>max - val</code>。虚拟 mixer 没有寄存器，<code>p-&gt;connect = invert</code>——即反逻辑的默认连、正逻辑的默认断，跟「初始枚举项被选中」那个约定保持一致。</p>
 <h3 id="dapm_update_widget_flags端点身份的动态修正" tabindex="-1">dapm_update_widget_flags：端点身份的动态修正 <a class="header-anchor" href="#dapm_update_widget_flags端点身份的动态修正"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2485,7 +2485,7 @@ err:
         w-&gt;is_ep = ep;  <span class="hljs-comment">// 该 widget 是端点</span>
 }
 </code></pre></div></code></pre>
-<p>这个函数解决的是「有连线的 widget 端点身份会变」的问题：</p>
+<p>这个函数解决的是「有连线的 widget 端点身份会变」的问题（只在没开 <code>fully_routed</code> 时起作用）：</p>
 <ul>
 <li><code>input</code> 上游接了 mic/line/micbias/output，说明它其实是信号链的中段，<code>is_ep</code> 清零，不再当源端点；</li>
 <li><code>output</code> 下游接了 spk/hp/line/input，同理清零；</li>
@@ -2575,7 +2575,7 @@ err:
         }
 }
 </code></pre></div></code></pre>
-<p>广度优先遍历，从改动点向外扩散，把所有 <code>endpoints[dir] != -1</code> 的节点清回 <code>-1</code>。<code>if (w-&gt;endpoints[dir] == -1) return;</code> 这个提前返回很重要，它让整段成为 O(1) 的常见路径——大多数调用发生时缓存本来就已经是干净的。</p>
+<p>广度优先遍历，从改动点向外扩散，把所有 <code>endpoints[dir] != -1</code> 的节点清回 <code>-1</code>。<code>if (w-&gt;endpoints[dir] == -1) return;</code> 这个提前返回很重要：大多数调用发生时缓存本来就是干净的，直接 O(1) 返回。</p>
 <p>它和 <code>is_connected_ep()</code> 正好是一对：一个填缓存，一个清缓存。规则是对称的，都跳过 <code>is_supply</code>/<code>weak</code>/断开的边。</p>
 <h2 id="十一电源状态机从-off-到-on" tabindex="-1">十一、电源状态机：从 OFF 到 ON <a class="header-anchor" href="#十一电源状态机从-off-到-on"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这是 DAPM 的核心。所有前面的建模，最终都收敛到 <code>dapm_power_widgets()</code> 这一个函数上。它由两种场合触发：<code>snd_soc_dapm_sync()</code>（用户空间改了 mixer/mux）、<code>soc_dapm_stream_event()</code>（PCM 起停）。</p>
@@ -2731,12 +2731,12 @@ err:
 <p>按执行顺序拆开，每一步都在干一件具体的事：</p>
 <ol>
 <li><strong>定初始偏置目标</strong>。所有域先按 <code>idle_bias_off</code> 表态：置位的目标 <code>BIAS_OFF</code>，没置的 <code>BIAS_STANDBY</code>。这是能效策略的默认值。</li>
-<li><strong>清检查标志</strong>。<code>dapm_reset()</code>：</li>
+<li><strong>清检查标志</strong>。<code>dapm_reset()</code> 把 <code>new_power</code> 对齐到当前 <code>power</code>，并把 <code>power_checked</code> 清零，代码见下面。</li>
 <li><strong>脏表扩散</strong>。遍历 <code>card-&gt;dapm_dirty</code>，逐个调 <code>dapm_power_one_widget()</code>。这一步的特殊之处在于遍历的同时还在往链表里加元素——<code>dapm_power_one_widget()</code> 会把状态需要跟着变的邻居也挂进脏表，所以这个 <code>list_for_each_entry</code> 实际上是滚雪球式的。然后是第二个 <code>for_each_card_widgets()</code>：把非 pre/post 的 widget 从脏表摘掉（<code>list_del_init</code>），同时按「这轮要上电的 widget 是哪类」抬高域的 <code>target_bias_level</code>——供给类和 micbias 只抬到 STANDBY，其余抬到 ON，<code>siggen</code>/<code>vmid</code> 不参与。</li>
 <li><strong>统一非接地域的偏置</strong>。取所有域里最高的目标值作为 <code>bias</code>，然后凡是没开 <code>idle_bias_off</code> 的域全部对齐到这个值。理由是这些域不接地，偏置电压不一致会漏电流。</li>
 <li><strong>先下电，再切 kcontrol，再上电</strong>。顺序是刻意的，注释写的是 <code>Power down widgets first; try to avoid amplifying pops.</code>——先断后通能少放大 pop。</li>
 </ol>
-<p>第 5 步的偏置电压切换走异步，<code>dapm_pre_sequence_async()</code>：</p>
+<p>偏置电压切换走异步，<code>dapm_pre_sequence_async()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dapm_pre_sequence_async</span><span class="hljs-params">(<span class="hljs-type">void</span> *data, <span class="hljs-type">async_cookie_t</span> cookie)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_soc_dapm_context</span> *<span class="hljs-title">d</span> =</span> data;
@@ -2771,7 +2771,7 @@ err:
 <li>从 OFF 往上走，先经停 STANDBY，并顺手 <code>pm_runtime_get_sync()</code> 把父设备唤醒；</li>
 <li>凡是跨越 ON 的迁移（进 ON 或出 ON），中间必须过 PREPARE。</li>
 </ul>
-<p>所以偏置电压不是一步到位的，OFF → STANDBY → PREPARE → ON 是一级一级台阶走上去的。这个设计给 codec 留了「打嗝」的时机——pop 抑制电容就是在这些中间态里充放电。</p>
+<p>所以偏置电压不是一步到位的，OFF → STANDBY → PREPARE → ON 是一级一级台阶走上去的。中间态给 codec 留出了缓冲，pop 抑制电容就是在这时充放电。</p>
 <p><code>dapm_post_sequence_async()</code> 收尾时方向反过来，逐级落回。</p>
 <p><code>dapm_reset()</code> 只有两行实质代码：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dapm_reset</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_card *card)</span>
@@ -2787,7 +2787,7 @@ err:
         }
 }
 </code></pre></div></code></pre>
-<p><code>new_power = power</code> 是「暂时维持现状」的初值，<code>power_checked = false</code> 是「这轮都得重算」。<code>dapm_stats</code> 是调试统计（<code>DAPM_UPDATE_STAT()</code> 宏往里累加 path_checks、neighbour_checks 等计数），debugfs 里能看到。</p>
+<p><code>new_power = power</code> 是「暂时维持现状」的初值，<code>power_checked = false</code> 是「这轮都得重算」。<code>dapm_stats</code> 是调试统计（<code>DAPM_UPDATE_STAT()</code> 宏往里累加 path_checks、neighbour_checks 等计数），6.3 里通过 tracepoint <code>snd_soc_dapm_walk_done</code> 读出来，tracefs 里能看到。</p>
 <h3 id="dapm_power_one_widget单个-widget-的判定与扩散" tabindex="-1">dapm_power_one_widget：单个 widget 的判定与扩散 <a class="header-anchor" href="#dapm_power_one_widget单个-widget-的判定与扩散"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dapm_power_one_widget</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w,
                                   <span class="hljs-keyword">struct</span> list_head *up_list,
@@ -2838,7 +2838,7 @@ end:
 }
 </code></pre></div></code></pre>
 <p>三个关键点。</p>
-<p><code>pre</code>/<code>post</code> 走特殊通道。<code>pre</code> 的期望值是 0，<code>post</code> 的期望值是 1——这是因为它们不是真正的电源节点，而是插在序列首尾的事件挂载点：<code>pre</code> 在下电序列的最前面（值 0 所以进 down_list），<code>post</code> 在上电序列的最后面（值 1 所以进 up_list）。第六章第二节 <code>dapm_power_widgets()</code> 里那个 <code>These widgets always need to be powered</code> 的 <code>switch</code> 就是配合这个的。</p>
+<p><code>pre</code>/<code>post</code> 走特殊通道。<code>pre</code> 的期望值是 0，<code>post</code> 的期望值是 1——这是因为它们不是真正的电源节点，而是插在序列首尾的事件挂载点：<code>pre</code> 在下电序列的最前面（值 0 所以进 down_list），<code>post</code> 在上电序列的最后面（值 1 所以进 up_list）。第十一章 <code>dapm_power_widgets()</code> 里那个 <code>These widgets always need to be powered</code> 的 <code>switch</code> 就是配合这个的。</p>
 <p><code>w-&gt;power == power</code> 就 return。这是性能关键路径：绝大多数 widget 状态没变，直接跳过所有邻居处理。</p>
 <p>只有状态<strong>真的变了</strong>才向邻居扩散。向上游看 <code>source</code>，向下游看 <code>sink</code>，<code>is_supply</code> 的 widget 只看上游不看下游——注释写得直白：<code>Supplies can't affect their outputs, only their inputs</code>，供给是给别人用的，它的状态不决定下游信号部件的状态。</p>
 <p>扩散函数 <code>dapm_widget_set_peer_power()</code> 干的事就是「如果邻居状态不一致且边是通的，把邻居挂进脏表」，让外层那个 <code>list_for_each_entry</code> 能接着遍历到它。</p>
@@ -3219,7 +3219,7 @@ end:
 </code></pre></div></code></pre>
 <p>流程四段：</p>
 <ol>
-<li>遍历 pending，把每个 widget 的 <code>power = new_power</code> 落实，同时把 <code>mask</code> 和 <code>value</code> 按各 widget 的 <code>shift</code> 左移后<strong>或</strong>起来。这就是合并的精髓——一次写覆盖多个位，写的是同一寄存器的不同位。</li>
+<li>遍历 pending，把每个 widget 的 <code>power = new_power</code> 落实，同时把 <code>mask</code> 和 <code>value</code> 按各 widget 的 <code>shift</code> 左移后<strong>或</strong>起来。效果是一次写覆盖同一寄存器的多个位。</li>
 <li>写之前给每个 widget 发 <code>PRE_PMU</code> 和 <code>PRE_PMD</code>。</li>
 <li><code>soc_dapm_update_bits(dapm, reg, mask, value)</code> 一次性下硬件。<code>reg &lt; 0</code>（全是 <code>SND_SOC_NOPM</code> 的虚拟 widget）就跳过，因为没寄存器可写。</li>
 <li>写之后发 <code>POST_PMU</code> 和 <code>POST_PMD</code>。</li>
@@ -3227,7 +3227,7 @@ end:
 <p><code>WARN_ON(reg != w-&gt;reg || dapm != w-&gt;dapm)</code> 是个断言，理论上进同一个 pending 的 widget 一定是同寄存器的，出现警告说明 <code>dapm_seq_run()</code> 的分批逻辑出了 bug。</p>
 <p><code>pop_wait(card-&gt;pop_time)</code> 在写之前睡 <code>pop_time</code> 毫秒。这是 DAC 侧给电容留的放电时间，配合 <code>pop_time</code> 这个可调参数用。</p>
 <h2 id="十二事件回调与-widget-的-event" tabindex="-1">十二、事件回调与 widget 的 event <a class="header-anchor" href="#十二事件回调与-widget-的-event"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>DAPM 定义的事件十种，<code>event_flags</code> 是一个 <code>unsigned short</code>，前几个各占一位，所以能按位或组合：</p>
+<p>DAPM 定义的 widget 事件位有八个，<code>event_flags</code> 是一个 <code>unsigned short</code>，每个占一位，所以能按位或组合。头文件里另有两个组合宏 <code>SND_SOC_DAPM_PRE_POST_PMD</code> / <code>SND_SOC_DAPM_PRE_POST_PMU</code>，只是把两个位或起来，不是新事件：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>事件宏</th>
@@ -3276,13 +3276,9 @@ end:
 <td>进入 down_list 处理之前</td>
 <td><code>dapm_power_widgets()</code></td>
 </tr>
-<tr>
-<td><code>SND_SOC_DAPM_PRE_PMD</code> 复用</td>
-<td>pre/post widget 的 STOP 事件</td>
-<td><code>dapm_seq_run()</code></td>
-</tr>
 </tbody>
-</table></div><p>素材里那句「dapm 目前为我们定义了 10 种事件」，对应的是这批事件宏。素材原文只列了一个 <code>SND_SOC_DAPM_POST_PMU</code> 就断了，这里按源码补全；具体宏定义数量各版本未必一致，十这个数字以 6.3 为准，<strong>未逐版本验证</strong>。</p>
+</table></div><p><code>pre</code>/<code>post</code> 两种 widget 走 <code>dapm_seq_run()</code>，按流事件发的是 <code>PRE_PMU</code>/<code>PRE_PMD</code>（pre）或 <code>POST_PMU</code>/<code>POST_PMD</code>（post）。</p>
+<p>素材里那句「dapm 目前为我们定义了 10 种事件」，其实把两个组合宏也算进去了；6.3 里单个事件位是这八个。</p>
 <p>事件由 <code>dapm_seq_check_event()</code> 统一分发：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">dapm_seq_check_event</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_card *card,
                                  <span class="hljs-keyword">struct</span> snd_soc_dapm_widget *w, <span class="hljs-type">int</span> event)</span>
@@ -3392,7 +3388,7 @@ end:
 }
 </code></pre></div></code></pre>
 <p>只在「kcontrol 的 put 触发了 DAPM」这条路上调用（<code>card-&gt;update</code> 非空且该 kcontrol 已上电）。节拍是：发 <code>PRE_REG</code> → 写寄存器（<code>has_second_set</code> 时写第二组）→ 发 <code>POST_REG</code>。这里传给回调的第二个参数是 <code>snd_kcontrol *</code>，不同于 <code>dapm_seq_check_event()</code> 传 <code>NULL</code> 的那个。</p>
-<p>这个函数也解释了第 2 章开头那句话：<strong>kcontrol 的 put 回调不只改自己，还会把变化传出去</strong>。传法就是一次 <code>dapm_power_widgets()</code>，一路传到路径末端。</p>
+<p>这个函数也说明了：<strong>kcontrol 的 put 回调不只改自己，还会把变化传出去</strong>。传法就是一次 <code>dapm_power_widgets()</code>，一路传到路径末端。</p>
 <p>硬件写操作最后落到 <code>soc_dapm_update_bits()</code>，再往下就是 component 的 <code>update_bits</code> 回调、最终到 regmap。6.3 里 ASoC 还保留着 <code>card-&gt;update</code> / <code>snd_soc_dapm_update</code> 这套「注册式」机制，配合 <code>dapm_kcontrol</code> 的 put 使用；上游后续有往 <code>snd_soc_component_driver</code> 直连方向重构的动作，具体版本切点<strong>未验证</strong>。</p>
 <p>还有一类事件走的是 stream 通道，不在 widget 级。<code>include/sound/soc-dapm.h</code> 里定义的 stream operation：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* dapm stream operations */</span>
@@ -3470,7 +3466,7 @@ end:
         }
 }
 </code></pre></div></code></pre>
-<p><code>START</code> 时播放 dai 变成 <code>EP_SOURCE</code>、录音 dai 变成 <code>EP_SINK</code>，<code>active=1</code>；<code>STOP</code> 时 <code>is_ep=0</code>、<code>active=0</code>。这就是第 8 章那张端点表里最后两行的来处——<strong>dai widget 的端点身份只在流打开期间存在</strong>，流没开的时候它什么端点都不是。</p>
+<p><code>START</code> 时播放 dai 变成 <code>EP_SOURCE</code>、录音 dai 变成 <code>EP_SINK</code>，<code>active=1</code>；<code>STOP</code> 时 <code>is_ep=0</code>、<code>active=0</code>。这就是第 8 章那张端点表里最后两行的来处：<strong>dai widget 的端点身份只在流打开期间存在</strong>，流没开的时候它什么端点都不是。</p>
 <p>注意两个分支清缓存的方向是交叉的：播放 dai 清上游路径（<code>invalidate_input_paths</code>），录音 dai 清下游路径（<code>invalidate_output_paths</code>）。原因是它们各自在自己的信号流方向上是「另一端」。</p>
 <p><code>SUSPEND</code>/<code>RESUME</code>/<code>PAUSE_*</code> 在这版实现里对 dai widget 没有额外动作，但事件本身仍会往下传，<code>dapm_power_widgets(event)</code> 收到的就是这个原始事件值，用来在 <code>dapm_seq_run()</code> 里决定给 <code>pre</code>/<code>post</code> widget 发哪个事件。</p>
 <h2 id="十三mixer-与-mux-的控制" tabindex="-1">十三、Mixer 与 Mux 的控制 <a class="header-anchor" href="#十三mixer-与-mux-的控制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -3532,15 +3528,13 @@ end:
 { &quot;Left Output Mixer&quot;, &quot;Boost Bypass Switch&quot;, &quot;Left Boost Mixer&quot; },
 </code></pre></div></code></pre>
 <p>三条 route，三个 <code>control</code> 名字逐一对应模板里的三项。少写一条，那条边就不存在，混音就少一路输入。</p>
-<p>Mux 的写法，<code>control</code> 是枚举文本：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>SND_SOC_DAPM_MUX(&quot;Left Input Mux&quot;, WM8960_POWER1, 0, 0, &amp;wm8960_mux),
-{ &quot;Left Input Mux&quot;, &quot;LINPUT1&quot;, &quot;LINPUT1&quot; },
-{ &quot;Left Input Mux&quot;, &quot;LINPUT2&quot;, &quot;LINPUT2&quot; },
-{ &quot;Left Input Mux&quot;, &quot;LINPUT3&quot;, &quot;LINPUT3&quot; },
+<p>Mux 的写法（<code>sound/soc/codecs/rt5651.c</code> 里的真实定义），<code>control</code> 是枚举文本：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>SND_SOC_DAPM_MUX(&quot;Stereo1 ADC L2 Mux&quot;, SND_SOC_NOPM, 0, 0,
+        &amp;rt5651_sto1_adc_l2_mux),
+{ &quot;Stereo1 ADC L2 Mux&quot;, &quot;DMIC&quot;, &quot;DMIC L1&quot; },
+{ &quot;Stereo1 ADC L2 Mux&quot;, &quot;DD MIX&quot;, &quot;DD MIXL&quot; },
 </code></pre></div></code></pre>
-<blockquote>
-<p>上面这个 <code>Left Input Mux</code> 的 widget 定义和 route 是按 Mux 语义写的示例形态，寄存器地址和位号我没有逐字对照 <code>wm8960.c</code>，<strong>未验证</strong>；route 三元组的顺序和 <code>control</code> 取枚举文本这两点是确定的。</p>
-</blockquote>
+<p>这里 <code>rt5651_sto1_adc_l2_mux</code> 的枚举文本是 <code>{&quot;DMIC&quot;, &quot;DD MIX&quot;}</code>，route 的 <code>control</code> 写的正是这两项；<code>SND_SOC_NOPM</code> 表示这个 mux 没有电源位，靠 <code>path-&gt;connect</code> 表达通断。</p>
 <p>dapm kcontrol 与普通 kcontrol 的差别只在回调。<code>SOC_DAPM_*</code> 系列宏把 <code>get</code>/<code>put</code>/<code>info</code> 换成了 DAPM 版本：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* dapm kcontrol types */</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> SOC_DAPM_SINGLE(xname, reg, shift, max, invert) \
@@ -3632,8 +3626,8 @@ end:
 <td>无</td>
 </tr>
 </tbody>
-</table></div><p>四个遍历的截断规则是一致的，记住一条就够：遇到 <code>path-&gt;is_supply</code>、<code>path-&gt;weak</code>、<code>path-&gt;connect == 0</code> 三种边，不再往下走。</p>
-<p>遍历的性能账：<code>dapm_stats</code> 里累加的那几个计数就是给这事用的。<code>DAPM_UPDATE_STAT(widget, path_checks)</code> 和 <code>DAPM_UPDATE_STAT(widget, neighbour_checks)</code> 在 <code>is_connected_ep()</code>、<code>dapm_supply_check_power()</code>、<code>dapm_generic_check_power()</code> 里都有，debugfs 里打印出来能看出哪次同步扫得最多。缓存失效逻辑一旦漏调，这两个计数会暴涨——因为每次都要重新做完整递归。</p>
+</table></div><p>两个图遍历原语的截断规则一致：<code>is_connected_ep()</code> 和 <code>dapm_widget_invalidate_paths()</code> 遇到 <code>path-&gt;is_supply</code>、<code>path-&gt;weak</code>、<code>path-&gt;connect == 0</code> 三种边都不再往下走。<code>dapm_power_one_widget()</code> 扩散时只检查 <code>path-&gt;connect</code>，不看 <code>weak</code> 和 <code>is_supply</code>；<code>is_supply</code> 的 widget 只往 source 方向扩散。</p>
+<p>遍历的性能账：<code>dapm_stats</code> 里累加的那几个计数就是给这事用的。<code>DAPM_UPDATE_STAT(widget, path_checks)</code> 和 <code>DAPM_UPDATE_STAT(widget, neighbour_checks)</code> 在 <code>is_connected_ep()</code>、<code>dapm_supply_check_power()</code>、<code>dapm_generic_check_power()</code> 里都有，<code>snd_soc_dapm_walk_done</code> 这个 tracepoint 会把三个计数一并打出来，能看出哪次同步扫得最多。缓存失效逻辑一旦漏调，这两个计数会暴涨，因为每次都要重新做完整递归。</p>
 <p>图的规模大了以后，<code>endpoints</code> 缓存是必须的：没有它，<code>dapm_generic_check_power()</code> 每个 widget 都要做一次双向递归，复杂度是节点数乘边数。有了缓存，同一条不变子图只算一次。</p>
 <p>一句话总结「自动建图」的实质：<strong>驱动给图，框架给遍历；声明是静态的，走通是动态的。</strong></p>
 <h2 id="十五stream-域与路径域的区别" tabindex="-1">十五、Stream 域与路径域的区别 <a class="header-anchor" href="#十五stream-域与路径域的区别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -3670,7 +3664,7 @@ end:
 <td>决定完整路径能走多远</td>
 </tr>
 </tbody>
-</table></div><p>真正容易混的是最后一行对应的两个概念：<code>stream 域</code> 和 <code>路径域（path 域）</code>。它们在宏分类上是并列的两组，但在遍历行为上完全对称——都不截断，都能参与完整路径统计。</p>
+</table></div><p>真正容易混的是最后一行对应的两个概念：<code>stream 域</code> 和 <code>路径域（path 域）</code>。它们在宏分类上是并列的两组，但在遍历行为上完全对称：都不截断，都能参与完整路径统计。</p>
 <p>那区别在哪？三条。</p>
 <p><strong>第一条：<code>sname</code> 是 stream 域独有的。</strong> path 域那组宏（<code>PGA</code>/<code>MIXER</code>/<code>MUX</code>/<code>SWITCH</code>/<code>DEMUX</code>/<code>OUT_DRV</code>/<code>MICBIAS</code>）的参数里根本没有 <code>stname</code> 这一项，它们的宏体也不设置 <code>.sname</code>。只有 stream 域（<code>AIF_IN</code>/<code>AIF_OUT</code>/<code>DAC</code>/<code>ADC</code>，以及框架自建的 <code>dai_in</code>/<code>dai_out</code>）带 <code>.sname</code>。这个字段是 ASoC 把 dai widget 和 codec 内 widget 接起来的唯一凭据。</p>
 <p><strong>第二条：只有 stream 域有 <code>active</code> 语义。</strong> <code>active</code> 位在 <code>soc_dapm_dai_stream_event()</code> 里被 <code>STREAM_START</code> 置 1、<code>STREAM_STOP</code> 清 0，而那个函数只处理 <code>dai_in</code>/<code>dai_out</code>。path 域的 widget 也有 <code>active</code> 字段，但没人给它赋值，恒为 0。debugfs 里 <code>stream %s %s</code> 那行只对 <code>sname</code> 非空的 widget 打印，所以只有 stream 域会看到 <code>stream Playback active</code>。</p>
@@ -3682,7 +3676,7 @@ SND_SOC_DAPM_MIXER(&quot;Left Output Mixer&quot;, WM8960_POWER3, 3, 0,
         ARRAY_SIZE(wm8960_loutput_mixer)),
 SND_SOC_DAPM_PGA(&quot;LOUT1 PGA&quot;, WM8960_POWER2, 6, 0, NULL, 0),
 </code></pre></div></code></pre>
-<p>第一行有 <code>&quot;Playback&quot;</code> 这个 <code>sname</code>，第二三行没有。这就是 stream 域和 path 域在代码形态上的全部差别——一个多传一个字符串。</p>
+<p>第一行有 <code>&quot;Playback&quot;</code> 这个 <code>sname</code>，第二三行没有。这就是 stream 域和 path 域在代码形态上的全部差别：一个多传一个字符串。</p>
 <p>再看 <code>pga</code> 的 <code>num_kcontrols</code> 传的是 0（<code>NULL, 0</code>），意味着它没有 kcontrol，<code>dapm_new_pga()</code> 里那个 for 循环一次都不进。这种 PGA 纯粹是个电源开关节点，作用就是给这段路径加一级串联的电源控制位。</p>
 <p>这引出另一个常被问的问题：为什么一条路径上要有 PGA？答案在排序表里。<code>dapm_up_seq</code> 里 <code>pga</code> 是 10，<code>mixer</code> 是 9，<code>dac</code> 是 8，输出级是 12。PGA 夹在中间，正好可以充当「先开前级、后开后级」的中间台阶，也可以挂 pop 抑制的 <code>event</code>。</p>
 <p>顺带说一下 <code>snd_soc_dapm_supply</code> 为什么在遍历里要被截断。它不是信号通路的一环，语义是「我给某个部件供电」。如果让它参与路径统计，一条 <code>MIC → MICBIAS</code> 的边就会被算成「MIC 有一条通往端点的路」，逻辑全乱。所以 <code>path-&gt;is_supply</code> 是遍历的第一道闸，<code>w-&gt;is_supply</code> 则让它的 <code>power_check</code> 换成完全不同的判据（看下游要不要它）。</p>
@@ -3774,20 +3768,20 @@ out:
 <li><code>card-&gt;set_bias_level_post</code>（machine 层）——板子级收尾。</li>
 </ol>
 <p>machine 层被拆成 pre/post 两端包住 codec，是为了让板级动作能「先准备好、后收尾」，比如外部功放的 mute 要在 codec 偏置切换前后包住。</p>
-<p>VMID 在这个体系里的位置。<code>snd_soc_dapm_vmid</code> 类型的 widget 用 <code>SND_SOC_DAPM_VMID</code> 宏定义，<code>reg</code> 没有，<code>is_ep = EP_SOURCE</code>，<code>power_check = dapm_always_on_check_power</code>——就是说它判定上电永远是 1。它在排序表里位置很靠前（上电 4、下电 9），跟 <code>micbias</code> 同组。</p>
+<p>VMID 在这个体系里的位置。<code>snd_soc_dapm_vmid</code> 类型的 widget 用 <code>SND_SOC_DAPM_VMID</code> 宏定义，<code>reg</code>/<code>mask</code> 没填（默认 0，等于不控寄存器），<code>is_ep = EP_SOURCE</code>，<code>power_check = dapm_always_on_check_power</code>，判定结果就是 <code>w-&gt;connected</code>，默认 1。它在排序表里位置很靠前（上电 4、下电 9），跟 <code>micbias</code> 同组。</p>
 <p>这是有道理的：VMID 是 codec 内部的中点参考电压，所有模拟级的直流工作点都建立在它上面。它必须在任何信号级上电之前就位，在任何信号级下电之后才撤。<code>always_on</code> 的判定配合靠前/靠后的排序，一起实现了这个约束。</p>
 <p>VMID 还跟 pop 直接相关。枚举注释里写着 <code>snd_soc_dapm_vmid, /* codec bias/vmid - to minimise pops */</code>。中点电压跳变就是 pop 的物理来源，所以 VMID 的时序一错，pop 必然出现。调试 pop 时先看 <code>dapm_up_seq</code>/<code>dapm_down_seq</code> 里 vmid 的位置对不对，再看 codec 有没有在 <code>set_bias_level</code> 里做渐变。</p>
-<p>一个常写错的地方：把 <code>SND_SOC_DAPM_VMID</code> 当成能靠寄存器控电源的 widget。它没有 <code>reg</code>，真的想断电只能在 codec 的 <code>set_bias_level(STANDBY)</code> 里动手。</p>
+<p>一个常写错的地方：把 <code>SND_SOC_DAPM_VMID</code> 当成能靠寄存器控电源的 widget。它没填 <code>reg</code>/<code>mask</code>，真的想断电只能在 codec 的 <code>set_bias_level(STANDBY)</code> 里动手。</p>
 <h2 id="十七耳机插拔与-jack-的联动" tabindex="-1">十七、耳机插拔与 jack 的联动 <a class="header-anchor" href="#十七耳机插拔与-jack-的联动"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前面所有机制到这里汇合：插一次耳机，走的是「GPIO 中断 → jack 上报 → pin 状态改 → DAPM 同步 → 整条路径上电」这条链。</p>
 <p>链路逐段拆：</p>
 <ol>
 <li>耳机检测脚触发中断，中断处理里调 <code>snd_soc_jack_report()</code> 上报事件；</li>
-<li><code>snd_soc_jack_report()</code> 在声卡 <code>card-&gt;widgets</code> 里按名字找耳机对应的 widget（WM8960 那条路上是 <code>Headphones</code>），状态变了就往 <code>card-&gt;dapm_dirty</code> 里挂、把 <code>widget-&gt;connected</code> 置 1；</li>
-<li>调 <code>snd_soc_dapm_sync()</code> 统一处理——内部就是 <code>dapm_power_widgets()</code>，整条 complete path 上的 widget 全部上电；</li>
-<li>通过 <code>input_report_key</code> / <code>input_report_switch</code> 往上汇报 <code>EV_KEY</code> / <code>EV_SW</code>。</li>
+<li><code>snd_soc_jack_report()</code> 遍历 <code>jack-&gt;pins</code>，对每个 pin 调 <code>snd_soc_dapm_enable_pin()</code> / <code>snd_soc_dapm_disable_pin()</code>：按名字在 <code>card-&gt;widgets</code> 里找 widget（WM8960 那条路上是 <code>Headphones</code>），状态变了就往 <code>card-&gt;dapm_dirty</code> 里挂、改 <code>widget-&gt;connected</code>；</li>
+<li>pin 处理完后，<code>snd_soc_jack_report()</code> 自己会调一次 <code>snd_soc_dapm_sync()</code>（内部就是 <code>dapm_power_widgets()</code>），整条 complete path 上的 widget 全部上电；</li>
+<li>最后 <code>snd_jack_report()</code> 通过 <code>input_report_key</code> / <code>input_report_switch</code> 往上汇报 <code>EV_KEY</code> / <code>EV_SW</code>。</li>
 </ol>
-<p>第 2 步和第 3 步之间的分界要记牢：<code>snd_soc_jack_report()</code> 只改状态，<code>snd_soc_dapm_sync()</code> 才切电源。这就是第 10 章末尾那句注释的意思。</p>
+<p>这里的分界要记牢：<code>snd_soc_dapm_enable_pin()</code> / <code>snd_soc_dapm_disable_pin()</code> 只改状态，<code>snd_soc_dapm_sync()</code> 才切电源；<code>snd_soc_jack_report()</code> 在 pin 处理完后会替你把 sync 调掉。这就是第 10 章末尾那句注释的意思。</p>
 <p><code>connected</code> 从 0 变 1 时，<code>__snd_soc_dapm_set_pin()</code> 里会调 <code>dapm_widget_invalidate_input_paths()</code> 和 <code>dapm_widget_invalidate_output_paths()</code>，把沿途所有 widget 的 <code>endpoints[]</code> 清回 <code>-1</code>。原因很实在：之前 <code>Headphones</code> 是断开的，所有指向它的路径统计结果都是 0，缓存里记的就是这个 0；现在通了，缓存全错，必须重算。</p>
 <p>拔出耳机是同一条路反着走：<code>connected</code> 置 0，<code>dapm_power_widgets()</code> 重扫，整条路径下电。硬件上的顺序由排序表保证——输出级 <code>hp</code>/<code>spk</code> 在下电序列里是 4，<code>mixer</code> 是 6，<code>dac</code> 是 7，<code>supply</code> 是 13。先关功放、最后撤供给，两头的 pop 都能压住。</p>
 <p>RK3399 上这条路的实测观察点：<code>/proc/asound/card0/</code> 下的 jack 状态、<code>dmesg</code> 里 <code>snd_soc_jack</code> 相关的上线日志、以及 DAPM 侧的 <code>Headphones</code> widget 的 <code>connected</code> 值。三者对不上时，先确认 jack 名字和 widget 名完全一致——<code>snd_soc_jack_report()</code> 是按名字找的，一个字不差才对得上。</p>
@@ -3935,7 +3929,7 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
 <tr>
 <td>该下电的没下电</td>
 <td>对应 widget 文件</td>
-<td><code>Off (forced)</code>，<code>force</code> 没清</td>
+<td><code>On (forced)</code>，<code>force</code> 没清</td>
 </tr>
 <tr>
 <td>某条边通不了</td>
@@ -3966,8 +3960,8 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
 </tr>
 <tr>
 <td><code>dapm_stats</code></td>
-<td>同上目录（<code>CONFIG_DEBUG_FS</code> 下汇总）</td>
-<td><code>path_checks</code> / <code>neighbour_checks</code> 等计数</td>
+<td>tracefs 的 <code>snd_soc_dapm_walk_done</code> 事件（不是 debugfs 文件）</td>
+<td><code>power_checks</code> / <code>path_checks</code> / <code>neighbour_checks</code> 计数</td>
 <td>只反映最近一轮扫描</td>
 </tr>
 <tr>
@@ -4007,7 +4001,7 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
     <span class="hljs-built_in">cat</span> <span class="hljs-string">&quot;<span class="hljs-variable">$f</span>&quot;</span>
 <span class="hljs-keyword">done</span> &gt; /tmp/dapm-dump.txt
 </code></pre></div></code></pre>
-<p>拿到 dump 之后按 <code>out &quot;edge&quot; &quot;peer&quot;</code> 那几行就能重建邻接表——debugfs 输出的边列表本身已经是图的边集，不需要再从源码里读 route 表。</p>
+<p>拿到 dump 之后按 <code>out &quot;edge&quot; &quot;peer&quot;</code> 那几行就能重建邻接表，debugfs 输出的边列表本身已经是图的边集，不需要再从源码里读 route 表。</p>
 <h2 id="十九易错点速查" tabindex="-1">十九、易错点速查 <a class="header-anchor" href="#十九易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排，每条都给出识别信号和修法。</p>
 <div class="table-wrap"><table><thead>
@@ -4052,7 +4046,7 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
 <td>5</td>
 <td>widget 上电后不下电</td>
 <td><code>force</code> 置了没清</td>
-<td>debugfs 显示 <code>Off (forced)</code></td>
+<td>debugfs 显示 <code>On (forced)</code></td>
 <td>不用 <code>force</code> 做临时调试，或显式清</td>
 </tr>
 <tr>
@@ -4065,7 +4059,7 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
 <tr>
 <td>7</td>
 <td>换了内核后 route 编译不过或行为异常</td>
-<td><code>snd_soc_dapm_route</code> 字段在新版有调整</td>
+<td>驱动里的结构体定义和当前内核头文件不一致</td>
 <td>编译告警/错误</td>
 <td>diff 当前内核的 <code>include/sound/soc-dapm.h</code></td>
 </tr>
@@ -4163,7 +4157,7 @@ Playback: On  <span class="hljs-keyword">in</span> 1 out 10
 </tbody>
 </table></div><p>几条补充说明。</p>
 <p>第 8 条是新手最容易撞的墙。DAPM 判上电用的是 <code>out != 0 &amp;&amp; in != 0</code>，两头任何一个为 0 都上不了电。所以一条路径必须同时具备源端点和宿端点，缺一个整条路都白搭。验证方法：从 debugfs 里挑路径中间一个 widget，看它的 <code>in</code> 和 <code>out</code> 是不是都非零。</p>
-<p>第 9 条值得展开。<code>fully_routed</code> 打开之后，<code>input</code>/<code>output</code> 类型的 widget 不再被无条件当作端点（第九章第二轮 switch 里那两个 <code>if (!dapm-&gt;card-&gt;fully_routed)</code>），身份完全交给 <code>dapm_update_widget_flags()</code> 按实际连线算。这本来是好事——避免把「中间引脚」误判成端点；代价是 route 少写一条，那个引脚就不再是端点，路径断了。</p>
+<p>第 9 条值得展开。<code>fully_routed</code> 打开之后，<code>input</code>/<code>output</code> 类型的 widget 不再被当作端点（第九章第二轮 switch 里那两个 <code>if (!dapm-&gt;card-&gt;fully_routed)</code>），<code>is_ep</code> 保持 0，<code>dapm_update_widget_flags()</code> 对它们也直接 return。好处是不会把「中间引脚」误判成端点；代价是 route 少写一条，那个引脚就不再是端点，路径就断了。</p>
 <p>第 15 条要强调：排序表不是随便排的，它编码了 pop 抑制策略。改表之前先想清楚为什么要动。真要调整同类内部的顺序，用 <code>subseq</code> 字段，别动表。</p>
 <p>第 19 条的正确连法是反过来写：<code>SND_SOC_DAPM_SUPPLY</code> 在 source 位置，被供给的部件在 sink 位置。<code>wsink-&gt;is_supply &amp;&amp; !wsource-&gt;is_supply</code> 这个判断就是要拦住反向写法。</p>
 

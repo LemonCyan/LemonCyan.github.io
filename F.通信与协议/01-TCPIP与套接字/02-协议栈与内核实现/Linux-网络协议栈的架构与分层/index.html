@@ -191,14 +191,14 @@
                   
                   <div class="article-body">
                     <blockquote>
-<p>本篇只讲一件事：Linux 网络协议栈的整体骨架——它分几层、每层落在哪些代码里、一个包怎么在层与层之间流动。</p>
+<p>本篇只讲一件事：Linux 网络协议栈的整体骨架：它分几层、每层落在哪些代码里、一个包怎么在层与层之间流动。</p>
 <p><strong>讲什么</strong>：四层 Internet 模型与内核实现的对应关系；<code>sk_buff</code> 的结构与指针操作；四张注册表（<code>packet_type</code>、<code>net_proto_family</code>、<code>proto_ops</code>、<code>proto</code>）；Netfilter 的五个 hook 点；一次收发的完整函数链；源码目录怎么翻。</p>
 <p><strong>不讲什么</strong>：Netlink 的报文格式与实现、Wireshark 抓包实操、链路层与网桥的二层转发、VLAN 原理与源码、路由表与策略路由、NAT、组播、Netfilter 的规则语法与 conntrack 内核机制。</p>
 <p><strong>跨篇指路</strong>：套接字 API 与 TCP/UDP 基本功看同目录的「网络协议基础」；收发路径逐个函数的展开看「数据收发路径」；iptables 规则怎么排、conntrack 怎么跟，看「Netfilter」和「NAT」。</p>
 </blockquote>
 <h2 id="一协议栈在系统中的位置" tabindex="-1">一、协议栈在系统中的位置 <a class="header-anchor" href="#一协议栈在系统中的位置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>用户态和内核态的分界线就是系统调用。网络这件事横跨这条线。</p>
-<p>应用层调 <code>socket(AF_INET, SOCK_STREAM, 0)</code>，落到内核是 <code>sys_socket</code>，最终走到 <code>sock_create()</code>，返回一个文件描述符。这个 fd 属于文件系统，网络 socket 和普通文件共用一套读写接口——<code>read</code>/<code>write</code> 能直接作用在 socket 上。</p>
+<p>应用层调 <code>socket(AF_INET, SOCK_STREAM, 0)</code>，落到内核是 <code>sys_socket</code>，最终走到 <code>sock_create()</code>，返回一个文件描述符。这个 fd 属于文件系统，网络 socket 和普通文件共用一套读写接口：<code>read</code>/<code>write</code> 能直接作用在 socket 上。</p>
 <p>所以「网络通信」在 Linux 里被建模成「对文件的操作」。这不是修辞，是代码事实：socket 走的是 <code>struct file</code> + <code>struct file_operations</code> 那条路。</p>
 <p><code>struct socket</code> 和 <code>struct sock</code> 一对一。前者是给文件系统看的壳，后者是协议栈的实体。<code>struct sock</code> 里有三个队列：<code>rx</code> 存待上层读取的接收报文，<code>tx</code> 存待发送的报文，<code>err</code> 存错误与异常通知。它们在 <code>struct sock</code> 初始化时建好，后面收发过程中，队列里的每个元素都是一个 <code>sk_buff</code> 实例的 <code>skb</code>。</p>
 <p>分层不是 Linux 发明的。OSI 七层在那，四层 Internet 模型在那，Linux 做的是把模型翻译成数据结构、函数表和指针。</p>
@@ -225,7 +225,7 @@
 |  物理设备        以太网卡 / 串口 / 虚拟设备            |
 +------------------------------------------------------+
 </code></pre></div></code></pre>
-<p>中间那五块就是本篇要逐层拆开的东西。顶部系统调用接口和底部驱动之间，流动的东西只有一个——<code>sk_buff</code> 指针。</p>
+<p>中间那五块就是本篇要逐层拆开的东西。顶部系统调用接口和底部驱动之间，流动的东西只有一个：<code>sk_buff</code> 指针。</p>
 <h2 id="二分层结构总览" tabindex="-1">二、分层结构总览 <a class="header-anchor" href="#二分层结构总览"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>四层 Internet 模型从下往上：链路层、网络层、传输层、应用层。</p>
 <ul>
@@ -315,7 +315,7 @@
 <td><code>drivers/net/</code></td>
 </tr>
 </tbody>
-</table></div><p>第 1 块同时是两样东西。用户发起网络调用时通过它进内核，过程是多路的，最后在 <code>sys_socketcall</code> 收口，再按调用号分路发到指定目标。换个角度看，它又是一套普通文件操作——socket 用 fd 表示，<code>read</code>/<code>write</code> 直接可用。它还承担了「在用户空间和内核之间转移控制」的职责。</p>
+</table></div><p>第 1 块同时是两样东西。用户发起网络调用时通过它进内核，过程是多路的，最后在 <code>sys_socketcall</code> 收口，再按调用号分路发到指定目标。换个角度看，它又是一套普通文件操作：socket 用 fd 表示，<code>read</code>/<code>write</code> 直接可用。它还承担了「在用户空间和内核之间转移控制」的职责。</p>
 <p>第 2 块是 socket 层，协议无关的操作集合。同一个 <code>socket()</code> 调用，<code>AF_INET</code> 走 inet 簇，别的 family 走别的簇。第 4 块把协议和功能各异的硬件隔开，向上给协议一套通用函数，向下给驱动一套通用函数。</p>
 <h3 id="2.2-分层与注册这套结构的两个支点" tabindex="-1">2.2 分层与注册：这套结构的两个支点 <a class="header-anchor" href="#2.2-分层与注册这套结构的两个支点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>很多人把「分层」理解成「上层函数调下层函数」。Linux 协议栈不是这么干的。</p>
@@ -434,19 +434,19 @@
 <h3 id="3.5-驱动队列只存指针不存数据" tabindex="-1">3.5 驱动队列：只存指针，不存数据 <a class="header-anchor" href="#3.5-驱动队列只存指针不存数据"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>IP 栈和 NIC 驱动之间有一个 driver queue（驱动队列）。典型实现是 FIFO ring buffer，可以当成固定大小看待。</p>
 <p>关键点：<strong>这个队列不包含 packet data，只存 <code>sk_buff</code> 的指针。</strong></p>
-<p>队列的输入端是 IP 栈处理完的报文——要么本机应用产生的，要么进本机又要被路由出去的。被 IP 栈加入队列的报文，会被网络设备驱动取出，通过数据总线发到 NIC 硬件，然后上线路。不用 TSO/GSO 的情况下，IP 栈发到这个队列的报文长度必须小于 MTU。</p>
+<p>队列的输入端是 IP 栈处理完的报文：要么本机应用产生的，要么进本机又要被路由出去的。被 IP 栈加入队列的报文，会被网络设备驱动取出，通过数据总线发到 NIC 硬件，然后上线路。不用 TSO/GSO 的情况下，IP 栈发到这个队列的报文长度必须小于 MTU。</p>
 <h3 id="3.6-mtu-与-ip-分片" tabindex="-1">3.6 MTU 与 IP 分片 <a class="header-anchor" href="#3.6-mtu-与-ip-分片"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>绝大多数网卡有一个固定的最大传输单元（MTU），是该设备能传输的最大帧。以太网默认 1500 字节，支持巨帧的能到 9000。</p>
-<p>在 IP 栈内，MTU 表示能发给 NIC 的最大 packet 大小。应用往 TCP socket 写 2000 字节，IP 栈就得造两个 IP 包，保证每个不超过 1500。这就是 IP 分片（IP fragmentation）。对大数据传输，较小的 MTU 会导致大量小包涌进驱动队列——这是分片的代价，不是收益。</p>
+<p>在 IP 栈内，MTU 表示能发给 NIC 的最大 packet 大小。应用往 TCP socket 写 2000 字节，TCP 会按 MSS 先把它切成两段，每段的 IP 包不超过 1500 字节；如果单个 IP 包仍超过出接口 MTU 且允许分片，才由 IP 层分片（IP fragmentation）。对大数据传输，较小的 MTU 会导致大量小包涌进驱动队列，这是小包的代价，不是收益。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>payload 1500 bytes
 MTU=1000 → 两个包：1000 + 500
 MTU=600  → 三个包：600 + 600 + 300
 </code></pre></div></code></pre>
 <h3 id="3.7-物理层最后一步与清理" tabindex="-1">3.7 物理层：最后一步与清理 <a class="header-anchor" href="#3.7-物理层最后一步与清理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>物理层收到发送请求后，通过 DMA 把主存中的数据拷到内部 RAM（buffer）。拷贝过程中同时加入符合以太网协议的 header、IFG、前导符和 CRC。以太网物理层发送采用 CSMA/CD，边发边侦听链路冲突。</p>
-<p>网卡发完报文会产生中断通知 CPU，驱动层的中断处理程序此时才去删掉那个保存着的 <code>skb</code>。整个发送链条到这里才算收尾——中间任何一层都不是终点，<code>skb</code> 的生命周期由最后一环负责释放。</p>
+<p>网卡收到发送请求后，通过 DMA 把主存中的数据取到片上缓冲；MAC 层加以太网 header 和末尾的 FCS（CRC），PHY 负责线路编码、前导符和帧间隔（IFG）。只有半双工、共享前端的以太网才用 CSMA/CD 边发边侦听冲突，现代交换式全双工以太网不用。</p>
+<p>网卡发完报文会产生中断通知 CPU，驱动层的中断处理程序此时才去删掉那个保存着的 <code>skb</code>。整个发送链条到这里才算收尾：中间任何一层都不是终点，<code>skb</code> 的生命周期由最后一环负责释放。</p>
 <h2 id="四网络层与-ip" tabindex="-1">四、网络层与 IP <a class="header-anchor" href="#四网络层与-ip"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>网络层的任务：选择合适的网间路由和交换结点，确保数据及时传送。它把链路层提供的帧组成数据包，包中封装网络层包头，包头里含有逻辑地址——源站点和目的站点的网络地址。</p>
+<p>网络层的任务：选择合适的网间路由和交换结点，确保数据及时传送。它把链路层提供的帧组成数据包，包中封装网络层包头，包头里含有逻辑地址：源站点和目的站点的网络地址。</p>
 <p>五件主要任务：</p>
 <ol>
 <li>路由处理，即选择下一跳。</li>
@@ -488,7 +488,7 @@ MTU=600  → 三个包：600 + 600 + 300
 </code></pre></div></code></pre>
 <p><code>ip_finish_output2</code> 那一步是「设置链路层报文头」。邻居子系统（neighbour）负责把下一跳 IP 解析成 MAC，结果缓存在 <code>hh</code>（硬件头缓存）里。第一次发往某个下一跳要等 ARP，之后直接命中缓存。</p>
 <h3 id="4.3-接收ip_rcv-到-ip_local_deliver" tabindex="-1">4.3 接收：ip_rcv 到 ip_local_deliver <a class="header-anchor" href="#4.3-接收ip_rcv-到-ip_local_deliver"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>IP 层的入口函数是 <code>ip_rcv</code>。它先做各种检查，包括 packet checksum。然后按需做 IP defragment——把多个分片合并回一个完整报文。接着把 packet 交给已经注册的 Pre-routing netfilter hook，走完 hook 到达 <code>ip_rcv_finish</code>。</p>
+<p>IP 层的入口函数是 <code>ip_rcv</code>。它先做各种检查，包括 packet checksum，然后把 packet 交给已经注册的 Pre-routing netfilter hook，走完 hook 到达 <code>ip_rcv_finish</code>。IPv4 的分片重组不在 <code>ip_rcv</code> 里做，而是到 <code>ip_local_deliver</code> 才做 defragment。</p>
 <p><code>ip_rcv_finish</code> 调 <code>ip_router_input</code>，进入路由处理环节。它先调 <code>ip_route_input</code> 更新路由，再查 route，然后决定这个包的命运：发到本机、转发出去、还是丢弃。</p>
 <p><strong>发到本机</strong>：调 <code>ip_local_deliver</code>，这里会做 defragment（合并多个 IP packet），然后进 <code>ip_local_deliver_finish</code>。该函数按包的下一个处理层的协议号（<code>iph-&gt;protocol</code>）查表，调用下一层接口：</p>
 <div class="table-wrap"><table><thead>
@@ -553,11 +553,11 @@ MTU=600  → 三个包：600 + 600 + 300
 <ol>
 <li>调用 <code>__tcp_v4_lookup</code>（老代码叫 <code>_tcp_v4_lookup</code>），查找该 packet 的 open socket。找不到，包被丢弃。</li>
 <li>检查 socket 和 connection 的状态。</li>
-<li>状态正常的话，调 <code>tcp_prequeue</code>，让 packet 从内核进入 user space 方向——放进 socket 的 receive queue。之后 socket 被唤醒，应用调 system call，最终调 <code>tcp_recvmsg</code> 从 socket receive queue 取 segment。</li>
+<li>状态正常的话，调 <code>tcp_prequeue</code>，让 packet 从内核进入 user space 方向：放进 socket 的 receive queue。之后 socket 被唤醒，应用调 system call，最终调 <code>tcp_recvmsg</code> 从 socket receive queue 取 segment。</li>
 </ol>
-<p>第 1 步「找不到就丢」是排查问题的常见落点。抓包看到包到了网卡但应用收不到，先查这里——端口没监听，或者四元组对不上。</p>
+<p>第 1 步「找不到就丢」是排查问题的常见落点。抓包看到包到了网卡但应用收不到，先查这里：端口没监听，或者四元组对不上。</p>
 <h3 id="5.4-udp-接收" tabindex="-1">5.4 UDP 接收 <a class="header-anchor" href="#5.4-udp-接收"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>udp_rcv</code> 检查 UDP 头合法性，交给 <code>udp_queue_rcv</code>（不同内核版本名字有差异），最终提交给 <code>sock_queue_rcv</code>，把 <code>skb</code> 挂进 socket 的接收队列。</p>
+<p><code>udp_rcv</code> 检查 UDP 头合法性，交给 <code>udp_queue_rcv_skb</code>（不同内核版本名字有差异），最终经 <code>sock_queue_rcv_skb</code> 把 <code>skb</code> 挂进 socket 的接收队列。</p>
 <p>数据包进入 socket 部分的第一个函数是 <code>skb_recv_datagram()</code>，它从内核的 socket 队列取出数据包，交给 <code>udp_recvmsg()</code>，该函数负责处理 UDP 数据。</p>
 <h2 id="六应用层与套接字" tabindex="-1">六、应用层与套接字 <a class="header-anchor" href="#六应用层与套接字"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>应用层的各种网络程序，都是通过 Linux Socket 编程接口和内核空间的协议栈通信的。</p>
@@ -629,11 +629,11 @@ MTU=600  → 三个包：600 + 600 + 300
 </tr>
 </tbody>
 </table></div><p>规律：所有系统调用都先穿进 <code>net/socket.c</code> 的通用层，通用层拿 <code>struct sock</code> 的 <code>ops</code>（<code>proto_ops</code>）指针，再跳到协议实现。应用层不认识 TCP，它只认识 <code>proto_ops</code> 接口。</p>
-<p>这就是「协议无关层」的真实含义——不是抽象概念，是一个函数指针表。</p>
+<p>这就是「协议无关层」的真实含义：不是抽象概念，是一个函数指针表。</p>
 <h2 id="七sk_buff贯穿全栈的数据载体" tabindex="-1">七、sk_buff：贯穿全栈的数据载体 <a class="header-anchor" href="#七sk_buff贯穿全栈的数据载体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前面反复出现一个词：<code>skb</code>。这一章把它拆开。</p>
 <h3 id="7.1-它是干什么的" tabindex="-1">7.1 它是干什么的 <a class="header-anchor" href="#7.1-它是干什么的"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>网络包被内核处理时，底层协议的数据被传送到更高层，发送时过程反过来。不同协议产生的数据（包括头和负载）不断往下层传递，直到最终被发送出去。这些操作的速度对网络层表现至关重要，所以内核用一个专门的结构：<code>sk_buff</code>。Socket buffer 被用来在网络实现层交换数据而不用拷来拷去——这是速度收益的来源。</p>
+<p>网络包被内核处理时，底层协议的数据被传送到更高层，发送时过程反过来。不同协议产生的数据（包括头和负载）不断往下层传递，直到最终被发送出去。这些操作的速度对网络层表现至关重要，所以内核用一个专门的结构：<code>sk_buff</code>。Socket buffer 被用来在网络实现层交换数据而不用拷来拷去：这是速度收益的来源。</p>
 <p>skb 是 Linux 内核网络栈（L2 到 L4）处理网络包所使用的 buffer，类型是 <code>sk_buff</code>，定义文件在 <code>include/linux/skbuff.h</code>。一句话：<strong>一个 skb 表示 Linux 网络栈中的一个 packet</strong>。TCP 分段和 IP 分组产生的多个 skb，用一个 skb list 的形式保存。</p>
 <p>还有一句更重要的话，这里先立住：</p>
 <blockquote>
@@ -863,7 +863,7 @@ skb_pull(skb, header_len);   <span class="hljs-comment">/* data 往后走，剥�
 <td>最后一环</td>
 </tr>
 </tbody>
-</table></div><p><code>skb_push</code> 和 <code>skb_pull</code> 只改 <code>data</code> 一个字段。这就是「每层只调整指针、不拷贝数据」的物理含义。</p>
+</table></div><p><code>skb_push</code> / <code>skb_pull</code> 只挪 <code>data</code> 指针并同步 <code>len</code>（<code>skb_push</code> 加长、<code>skb_pull</code> 缩短），不拷贝数据。这就是「每层只调整指针、不拷贝数据」的物理含义。</p>
 <h3 id="7.6-队列与高效性" tabindex="-1">7.6 队列与高效性 <a class="header-anchor" href="#7.6-队列与高效性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>struct sock</code> 有三个 <code>sk_buff</code> 队列（<code>rx</code>、<code>tx</code>、<code>err</code>），队列元素都是 <code>skb</code>。针对给定 socket，socket 缓冲区可以链接在一起，包含众多信息：到协议头的链接、时间戳、以及与这个报文相关的设备。</p>
 <p>再往外一层，IP 栈和 NIC 驱动之间的 driver queue 也不含 packet data，只存 <code>skb</code> 指针。整条链路上，队列都是「指针队列」。</p>
@@ -979,7 +979,7 @@ skb_pull(skb, header_len);   <span class="hljs-comment">/* data 往后走，剥�
 </table></div><p><code>proto</code> 定义传输特有的方法，<code>proto_ops</code> 定义通用的 socket 方法。两层各看各的表。</p>
 <h3 id="8.4-第四张表inetsw协议数组" tabindex="-1">8.4 第四张表：inetsw（协议数组） <a class="header-anchor" href="#8.4-第四张表inetsw协议数组"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>TCP 和 UDP 都是 inet 簇协议的一部分，它们在 <code>net/ipv4/af_inet.c</code> 的 <code>inet_init</code> 函数里初始化。</p>
-<p><code>inet_init</code> 用 <code>proto_register</code> 注册每个内嵌协议。这个函数在 <code>net/core/sock.c</code> 里定义。除了把协议加入活动协议列表，它还能按需分配一到多个 slab 缓存——为每个协议的对象做专用内存池。</p>
+<p><code>inet_init</code> 用 <code>proto_register</code> 注册每个内嵌协议。这个函数在 <code>net/core/sock.c</code> 里定义。除了把协议加入活动协议列表，它还能按需分配一到多个 slab 缓存，为每个协议的对象做专用内存池。</p>
 <p>各协议的 <code>proto</code> 接口按类型和协议映射到 <code>inetsw_array</code>，这个数组把内嵌协议与操作映射到一起。<code>inet_init</code> 里的 <code>inet_register_protosw</code> 把数组里每个协议初始化进 <code>inetsw</code>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 简化示意 */</span>
 <span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">inet_protosw</span> <span class="hljs-title">inetsw_array</span>[] =</span> {
@@ -1065,7 +1065,7 @@ skb_pull(skb, header_len);   <span class="hljs-comment">/* data 往后走，剥�
 <p><strong>加一个新协议不需要改上下层代码，只需注册。</strong> 这句话不是口号，是上面这四行的直接推论。</p>
 <h2 id="九hook-点与拦截" tabindex="-1">九、hook 点与拦截 <a class="header-anchor" href="#九hook-点与拦截"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>查表机制解决「包该交给谁」。还有另一个需求：包在交付之前，能不能被第三方拦下来看一眼、改一改、或者直接扔掉。</p>
-<p>这件事由 Netfilter 干。它在内核协议栈的关键路径上埋了 5 个钩子点（Hooks），允许注册自定义的钩子函数，对流经的网络数据包进行拦截、修改、或者直接丢弃。iptables、nftables、NAT 都建立在这套机制上。</p>
+<p>这件事由 Netfilter 干。它在内核协议栈的关键路径上埋了 5 个钩子点（Hooks），允许注册自定义的钩子函数，对流经的网络数据包拦截、修改或者直接丢弃。iptables、nftables、NAT 都建立在这套机制上。</p>
 <h3 id="9.1-五个钩子点" tabindex="-1">9.1 五个钩子点 <a class="header-anchor" href="#9.1-五个钩子点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>                       +-------------------+
                        |  本地主机 (Local) |
@@ -1207,7 +1207,7 @@ skb_pull(skb, header_len);   <span class="hljs-comment">/* data 往后走，剥�
 <td>socket → <code>LOCAL_OUT</code> → 路由判决 → <code>POST_ROUTING</code> → 网卡</td>
 </tr>
 </tbody>
-</table></div><p>发送侧的钩子少，因为本机发出的包不经过 <code>PRE_ROUTING</code> 和 <code>LOCAL_IN</code>——那两个点是给「从外面进来的包」准备的。</p>
+</table></div><p>发送侧的钩子少，因为本机发出的包不经过 <code>PRE_ROUTING</code> 和 <code>LOCAL_IN</code>，那两个点是给「从外面进来的包」准备的。</p>
 <p>挂哪个点取决于你要干什么：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1483,8 +1483,8 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <td>ARP 邻居子系统、<code>neigh_resolve_output</code></td>
 </tr>
 <tr>
-<td><code>net/core/netfilter.c</code></td>
-<td>hook 注册与执行框架</td>
+<td><code>net/netfilter/core.c</code></td>
+<td>hook 注册与执行框架（老内核在 <code>net/core/netfilter.c</code>）</td>
 </tr>
 <tr>
 <td><code>net/ipv4/af_inet.c</code></td>
@@ -1566,7 +1566,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 </tr>
 <tr>
 <td>传大包时看到大量小包</td>
-<td>MTU 小于应用写入量，触发 IP 分片</td>
+<td>出接口 MTU 小于单个 IP 包，触发 IP 分片（TCP 自己会先按 MSS 分段）</td>
 <td>看 <code>ip_fragment</code> 路径，考虑 GSO/TSO</td>
 </tr>
 <tr>

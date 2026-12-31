@@ -229,7 +229,7 @@
 </tr>
 <tr>
 <td>增益/音量</td>
-<td>0x02、0x1f、0x20、0x1b 等</td>
+<td>0x02、0x0d~0x10、0x19~0x1e 等</td>
 <td><code>rt5651_snd_controls[]</code></td>
 </tr>
 <tr>
@@ -260,7 +260,7 @@
 <td><code>struct snd_soc_component_driver</code></td>
 </tr>
 </tbody>
-</table></div><p><code>snd_soc_codec</code> 在 4.20 的 ASoC 重构里被合并进 <code>snd_soc_component</code>，codec、platform、没有 DAI 的辅助驱动统一走一套 component 框架。所以在 6.3 里搜不到 <code>snd_soc_codec_driver</code>；老的 <code>.read</code>/<code>.write</code>/<code>.volatile_register</code>/<code>.reg_cache_size</code> 都搬到了 component 的同名字段；<code>codec-&gt;dev</code> 变成 <code>component-&gt;dev</code>，<code>snd_soc_codec_get_drvdata()</code> 变成 <code>snd_soc_component_get_drvdata()</code>。本篇代码全按 6.3 写。用 4.19 及更早的话，把 <code>snd_soc_component</code> 按 <code>snd_soc_codec</code> 读，字段名基本对得上；具体删改了哪些，<strong>未验证</strong>，看你手上的头文件。</p>
+</table></div><p><code>snd_soc_codec</code> 在 4.20 的 ASoC 重构里被合并进 <code>snd_soc_component</code>，codec、platform、没有 DAI 的辅助驱动统一走一套 component 框架。所以在 6.3 里搜不到 <code>snd_soc_codec_driver</code>；老的 <code>.read</code>/<code>.write</code> 留成了 component 的同名字段，<code>volatile_register</code>、<code>readable_register</code> 和缓存相关字段在 6.3 的 component 驱动里已经没有了，改由 <code>regmap_config</code> 描述；<code>codec-&gt;dev</code> 变成 <code>component-&gt;dev</code>，<code>snd_soc_codec_get_drvdata()</code> 变成 <code>snd_soc_component_get_drvdata()</code>。本篇代码全按 6.3 写。用 4.19 及更早的话，把 <code>snd_soc_component</code> 按 <code>snd_soc_codec</code> 读，字段名基本对得上；具体删改了哪些，<strong>未验证</strong>，看你手上的头文件。</p>
 <h2 id="二i2s-接口协议基础" tabindex="-1">二、I2S 接口协议基础 <a class="header-anchor" href="#二i2s-接口协议基础"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>数字音频接口是物理连线，说的是同一块 PCB 上两颗 IC 之间的时序协议，和音频编码格式是两码事。I2S 和 PCM（TDM）传 PCM 编码数据，PDM 接口传 PDM 编码数据。</p>
 <p>采样是把时间上连续的模拟信号离散化，采样频率是采样周期的倒数。奈奎斯特说采样率不低于信号最高频率两倍就能无失真还原，人耳 20Hz~20kHz，所以采样率得在 40kHz 以上。常见采样率与用途：</p>
@@ -312,7 +312,7 @@
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>数据传输率（bps） = 采样频率 × 量化位数 × 声道数
 数据量（byte）    = 数据传输率 × 持续时间 / 8
 </code></pre></div></code></pre>
-<p>CD 的例子：<code>44100 × 16 × 2 × 3600 / 8 = 6350400B ≈ 605.6MB</code>，所以编码阶段经常上压缩。</p>
+<p>CD 的例子：<code>44100 × 16 × 2 × 3600 / 8 = 635040000B ≈ 605.6MiB</code>，所以编码阶段经常上压缩。</p>
 <p>PCM 等间隔采样，每次结果 N bit；PDM 用远高于 PCM 的时钟调制，只有 1 位输出，非 0 即 1，也叫 Oversampled 1-bit Audio。相比 PDM 那串 0/1 的密度变化，PCM 的量化结果直观得多。</p>
 <h3 id="i2s-的三根线" tabindex="-1">I2S 的三根线 <a class="header-anchor" href="#i2s-的三根线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -343,8 +343,8 @@
 <td>跟位宽走</td>
 </tr>
 </tbody>
-</table></div><p>44.1kHz / 16 位立体声：<code>SCLK = 2 × 44100 × 16 = 1411200Hz = 1.4112MHz</code>，<code>WS = 44.1kHz</code>。codec 侧收发分开叫 ADCDAT 和 DACDAT——前者 codec 往 SoC 送录音，后者 codec 从 SoC 收播放。方向别搞反，这是移植最常见的接线错误。</p>
-<p>除 BCLK 和 LRCK 还要 MCLK 也不是没有。原因在 codec 内部的 ΔΣ 架构：这类 codec 没有自己的工作晶振，只能靠外部喂。MCLK 频率一般是采样频率的 256 倍或 384 倍。MCLK 不是必须的——ALC5651 可以拿 BCLK1/2 当内部 PLL 参考时钟，但 NanoPC-T4 上 MCLK 是接的，驱动默认走 MCLK 直通，PLL 全程没上电（第十三节用寄存器值证明）。</p>
+</table></div><p>44.1kHz / 16 位立体声：<code>SCLK = 2 × 44100 × 16 = 1411200Hz = 1.4112MHz</code>，<code>WS = 44.1kHz</code>。codec 侧收发分开叫 ADCDAT 和 DACDAT：前者 codec 往 SoC 送录音，后者 codec 从 SoC 收播放。方向别搞反，这是移植最常见的接线错误。</p>
+<p>除 BCLK 和 LRCK 还要 MCLK 也不是没有。原因在 codec 内部的 ΔΣ 架构：这类 codec 没有自己的工作晶振，只能靠外部喂。MCLK 频率一般是采样频率的 256 倍或 384 倍。MCLK 不是必须的，ALC5651 可以拿 BCLK1/2 当内部 PLL 参考时钟，但 NanoPC-T4 上 MCLK 是接的，驱动默认走 MCLK 直通，PLL 全程没上电（第十三节用寄存器值证明）。</p>
 <p>I2S 总线上同时只能有一个主设备。提供 SCLK 和 WS 的那个就是主设备，它可以是发送方、接收方，也可以是另一颗专门管时钟的芯片。</p>
 <p>PCM 总线四根线：<code>PCM_CLK</code> 数据时钟、<code>PCM_SYNC</code> 帧同步、<code>PCM_IN</code> 接收、<code>PCM_OUT</code> 发送。常用于 AP 与 MODEM 之间传语音。I2S 只能传 2 声道，PCM 靠 TDM 能传多路，素材给的上限是 16 路。PDM 只有两根线（<code>PDM_CLK</code>、<code>PDM_DATA</code>），数字麦克风领域用得最广。</p>
 <h3 id="三种对齐模式" tabindex="-1">三种对齐模式 <a class="header-anchor" href="#三种对齐模式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -377,7 +377,7 @@
 </tr>
 </tbody>
 </table></div><p>三种模式都能在 16~32 位间设位宽、选 MSB/LSB 先出。右对齐的细节：每个数据帧起始边沿处，数据位数与 SD 位宽相等；标准 I2S 和左对齐在起始边沿处分别是第一位和最后一位。也就是说，右对齐「贴着 LRCK 边沿收尾」，另两种「贴着边沿开头」。这直接决定 DAI 格式怎么配，见第十二节。</p>
-<p>RK3399 侧还有个 <code>RCNT</code> 位（right justified counter），只在右对齐加从机发送模式下生效，让数据在左声道起始后延 RCNT 个 SCLK 周期再发。位域位置<strong>未验证</strong>。</p>
+<p>RK3399 侧还有个 <code>RCNT</code> 位（right justified counter），只在右对齐加从机发送模式下生效，让数据在左声道起始后延 RCNT 个 SCLK 周期再发。位域在 <code>I2S_TXCR[22:17]</code>，6 位宽（<code>I2S_TXCR_RCNT_SHIFT = 17</code>）。</p>
 <h2 id="三i2s-的时序与时钟" tabindex="-1">三、I2S 的时序与时钟 <a class="header-anchor" href="#三i2s-的时序与时钟"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>RK3399 datasheet 第 22 章讲 I2S/PCM 控制器，芯片嵌了三个：</p>
 <div class="table-wrap"><table><thead>
@@ -460,6 +460,11 @@
 <td>时钟发生</td>
 </tr>
 <tr>
+<td>0x000C</td>
+<td><code>I2S_FIFOLR</code></td>
+<td>FIFO 水位（只读）</td>
+</tr>
+<tr>
 <td>0x0010</td>
 <td><code>I2S_DMACR</code></td>
 <td>DMA 控制</td>
@@ -495,7 +500,7 @@
 <td>接收 FIFO 数据</td>
 </tr>
 </tbody>
-</table></div><p>0x000C 素材没提到，<strong>未验证</strong>是否存在。大小写约定：B 表示字节 8 位，HW 半字 16 位，W 字 32 位。</p>
+</table></div><p>0x000C 是 <code>I2S_FIFOLR</code>，只读的 FIFO 水位寄存器（素材表里写作 <code>I2S_TXFIFOLR</code>），Linux 驱动只把它放进读表，写不进去。素材的寄存器表里还有一个 0x002C 的 <code>I2S_RXFIFOLR</code>。大小写约定：B 表示字节 8 位，HW 半字 16 位，W 字 32 位。</p>
 <h3 id="txcr--rxcr-位定义" tabindex="-1">TXCR / RXCR 位定义 <a class="header-anchor" href="#txcr--rxcr-位定义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>I2S_TXCR</code> 的大部分位域有前置条件：<code>XFER[0]</code> 为 0 时才能写。</p>
 <div class="table-wrap"><table><thead>
@@ -764,7 +769,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 <td>通用 IO 1（兼中断输出）、通用 IO 2</td>
 </tr>
 </tbody>
-</table></div><p>板子用麦克风 2（差分接 IN2P/IN2N）。电源：<code>VCCA3V0_CODEC</code> 来自 rk808 的 VLDO5（14 号引脚，1.8~3.4V），<code>VCCA1V8_CODEC</code> 来自 VLDO7（5 号引脚，0.8~2.5V）。数字核电源保持开路即可——<code>LDO1_EN</code> 拉高就靠内部 LDO 出 1.2V，否则外接 1.2V。地分 <code>CPGND</code>（电荷泵地）和 <code>DGND</code>（数字地）。</p>
+</table></div><p>板子用麦克风 2（差分接 IN2P/IN2N）。电源：<code>VCCA3V0_CODEC</code> 来自 rk808 的 VLDO5（14 号引脚，1.8~3.4V），<code>VCCA1V8_CODEC</code> 来自 VLDO7（5 号引脚，0.8~2.5V）。数字核电源保持开路即可：<code>LDO1_EN</code> 拉高就靠内部 LDO 出 1.2V，否则外接 1.2V。地分 <code>CPGND</code>（电荷泵地）和 <code>DGND</code>（数字地）。</p>
 <h3 id="与-rk3399-的接线" tabindex="-1">与 RK3399 的接线 <a class="header-anchor" href="#与-rk3399-的接线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>                        ***********                         ***********
                         *         *                         * &lt;---- * &lt;---- MIC（IN2P/IN2N 差分）
@@ -844,7 +849,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 <p>实测：放音时读这两个寄存器，0xBB 和 0xBC 都是 0x00。说明这条自动切换没被启用，切换逻辑全交给了上层 Machine 驱动的 jack 事件。</p>
 <h2 id="五codec-的寄存器空间" tabindex="-1">五、Codec 的寄存器空间 <a class="header-anchor" href="#五codec-的寄存器空间"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>ALC5651 寄存器分两页：0x00~0xFF 是主页面（MX 页）直接寻址；内部寄存器组（private base）通过 <code>RT5651_PR_BASE</code> 基址加偏移访问，<code>RT5651_PR_BASE + 0x3d</code> 就属于这类。</p>
-<p>下表按驱动里出现过的符号整理。位定义只保留素材能溯源的，其余标「未验证」。</p>
+<p>下表按驱动里出现过的符号整理，地址和位定义已对照 6.3 的 <code>rt5651.h</code> 核实。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>符号</th>
@@ -868,55 +873,55 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_IN1_IN2</code></td>
-<td>未验证</td>
+<td>0x0d</td>
 <td>IN1/IN2 输入增强</td>
 <td><code>BST_SFT1</code>、<code>BST_SFT2</code></td>
 </tr>
 <tr>
 <td><code>RT5651_IN3</code></td>
-<td>未验证</td>
+<td>0x0e</td>
 <td>IN3 输入增强</td>
 <td><code>BST_SFT1</code></td>
 </tr>
 <tr>
 <td><code>RT5651_INL1_INR1_VOL</code></td>
-<td>未验证</td>
+<td>0x0f</td>
 <td>INL1/INR1 音量</td>
 <td><code>INL_VOL_SFT</code>、<code>INR_VOL_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_DAC1_DIG_VOL</code></td>
-<td>未验证</td>
+<td>0x19</td>
 <td>DAC1 数字音量</td>
 <td><code>L_VOL_SFT</code>、<code>R_VOL_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_DAC2_DIG_VOL</code></td>
-<td>未验证</td>
+<td>0x1a</td>
 <td>Mono DAC 数字音量</td>
 <td><code>L_VOL_SFT</code>、<code>R_VOL_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_ADC_DIG_VOL</code></td>
-<td>未验证</td>
+<td>0x1c</td>
 <td>ADC 数字音量</td>
 <td><code>L/R_VOL_SFT</code>、<code>L/R_MUTE_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_ADC_DATA</code></td>
-<td>未验证</td>
+<td>0x1d</td>
 <td>Mono ADC 数据</td>
 <td><code>L_VOL_SFT</code>、<code>R_VOL_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_ADC_BST_VOL</code></td>
-<td>未验证</td>
+<td>0x1e</td>
 <td>ADC Boost</td>
 <td><code>ADC_L_BST_SFT</code>、<code>ADC_R_BST_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_DAC2_CTRL</code></td>
-<td>未验证</td>
+<td>0x1b</td>
 <td>DAC2 控制/通道源</td>
 <td><code>M_DAC_L2_VOL_SFT</code>、<code>M_DAC_R2_VOL_SFT</code>、<code>SEL_DAC_L2_SFT</code>、<code>SEL_DAC_R2_SFT</code></td>
 </tr>
@@ -934,19 +939,19 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_DD_MIXER</code></td>
-<td>未验证</td>
+<td>0x2b</td>
 <td>DD 混合器</td>
 <td><code>M_STO_DD_L1</code>、<code>L2</code>、<code>R1</code>、<code>R2</code>、<code>R2_L</code>、<code>L2_R</code></td>
 </tr>
 <tr>
 <td><code>RT5651_REC_L2_MIXER</code></td>
-<td>未验证</td>
+<td>0x3c</td>
 <td>录音左混合器</td>
 <td><code>M_IN1_L_RM_L</code>、<code>M_BST3_RM_L</code>、<code>M_BST2_RM_L</code>、<code>M_BST1_RM_L</code></td>
 </tr>
 <tr>
 <td><code>RT5651_REC_R2_MIXER</code></td>
-<td>未验证</td>
+<td>0x3e</td>
 <td>录音右混合器</td>
 <td><code>M_IN1_R_RM_R</code>、<code>M_BST3_RM_R</code>、<code>M_BST2_RM_R</code>、<code>M_BST1_RM_R</code></td>
 </tr>
@@ -960,7 +965,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 <td><code>RT5651_OUT_R3_MIXER</code></td>
 <td>0x52</td>
 <td>输出右混合器</td>
-<td>[6] <code>M_BST1_OM_R</code>、[5] <code>M_BST2_OM_R</code>、[4] <code>M_IN1_R_OM_R</code>、[3] <code>M_RM_R_OM_R</code>、[0] <code>M_DAC_R1_OM_R</code></td>
+<td>[6] <code>M_BST2_OM_R</code>、[5] <code>M_BST1_OM_R</code>、[4] <code>M_IN1_R_OM_R</code>、[3] <code>M_RM_R_OM_R</code>、[0] <code>M_DAC_R1_OM_R</code></td>
 </tr>
 <tr>
 <td><code>RT5651_HPO_MIXER</code></td>
@@ -970,49 +975,49 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_LOUT_MIXER</code></td>
-<td>未验证</td>
+<td>0x53</td>
 <td>Line out 混合器</td>
 <td><code>M_DAC_L1_LM</code>、<code>M_DAC_R1_LM</code>、<code>M_OV_L_LM</code>、<code>M_OV_R_LM</code></td>
 </tr>
 <tr>
 <td><code>RT5651_LOUT_CTRL1</code></td>
-<td>未验证</td>
+<td>0x03</td>
 <td>Line out 控制</td>
 <td><code>L/R_VOL_SFT</code>、<code>VOL_L/R_SFT</code>、<code>L/R_MUTE_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_STO1_ADC_MIXER</code></td>
-<td>未验证</td>
+<td>0x27</td>
 <td>Stereo1 ADC 混合器</td>
 <td><code>M_STO1_ADC_L1/L2/R1/R2</code>、<code>STO1_ADC_1/2_SRC</code>、<code>STO2_ADC_L1/L2/R1/R2_SRC</code></td>
 </tr>
 <tr>
 <td><code>RT5651_STO2_ADC_MIXER</code></td>
-<td>未验证</td>
+<td>0x28</td>
 <td>Stereo2 ADC 混合器</td>
 <td><code>M_STO2_ADC_L1/L2/R1/R2</code></td>
 </tr>
 <tr>
 <td><code>RT5651_DIG_INF_DATA</code></td>
-<td>未验证</td>
+<td>0x2f</td>
 <td>数字接口数据选择</td>
 <td><code>IF2_DAC_SEL_SFT</code>、<code>IF2_ADC_SEL_SFT</code>、<code>IF2_ADC_SRC_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_PDM_CTL</code></td>
-<td>未验证</td>
+<td>0x30</td>
 <td>PDM 控制</td>
 <td><code>PDM_L/R_SEL_SFT</code>、<code>M_PDM_L/R_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_PWR_DIG1</code></td>
-<td>未验证</td>
+<td>0x61</td>
 <td>电源控制 1（数字）</td>
 <td><code>PWR_I2S1</code>、<code>PWR_I2S2</code>、<code>PWR_ADC_L</code>、<code>PWR_ADC_R</code>、<code>PWR_DAC_L1</code>、<code>PWR_DAC_R1</code></td>
 </tr>
 <tr>
 <td><code>RT5651_PWR_DIG2</code></td>
-<td>未验证</td>
+<td>0x62</td>
 <td>电源控制 2（数字）</td>
 <td><code>PWR_ADC_STO1_F</code>、<code>PWR_ADC_STO2_F</code>、<code>PWR_DAC_STO1_F</code>、<code>PWR_DAC_STO2_F</code></td>
 </tr>
@@ -1020,7 +1025,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 <td><code>RT5651_PWR_ANLG1</code></td>
 <td>0x63</td>
 <td>电源控制 3（模拟）</td>
-<td>[15] <code>PWR_VREF1</code>、[14] <code>PWR_FV1</code>、[13] <code>PWR_MB</code>、[11] <code>PWR_BG</code>、[4] <code>PWR_VREF2</code>、[0] <code>PWR_FV2</code>、[1:0] <code>PWR_LDO_DVO_MASK</code>，另有 <code>PWR_HP_L/R</code>、<code>PWR_LM</code>、<code>PWR_HA</code>、<code>PWR_LDO</code></td>
+<td>[15] <code>PWR_VREF1</code>、[14] <code>PWR_FV1</code>、[13] <code>PWR_MB</code>、[11] <code>PWR_BG</code>、[4] <code>PWR_VREF2</code>、[3] <code>PWR_FV2</code>、[1:0] <code>PWR_LDO_DVO_MASK</code>，另有 <code>PWR_HP_L/R</code>、<code>PWR_LM</code>、<code>PWR_HA</code>、<code>PWR_LDO</code></td>
 </tr>
 <tr>
 <td><code>RT5651_PWR_ANLG2</code></td>
@@ -1030,13 +1035,13 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_PWR_VOL</code></td>
-<td>未验证</td>
+<td>0x66</td>
 <td>电源控制（音量/输入）</td>
 <td><code>PWR_IN1_L/R</code>、<code>PWR_IN2_L/R</code>、<code>PWR_OV_L/R</code>、<code>PWR_HV_L/R</code></td>
 </tr>
 <tr>
 <td><code>RT5651_PWR_MIXER</code></td>
-<td>未验证</td>
+<td>0x65</td>
 <td>电源控制（混合器）</td>
 <td><code>PWR_RM_L/R</code>、<code>PWR_OM_L/R</code></td>
 </tr>
@@ -1084,25 +1089,31 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_PLL_MODE_2</code></td>
-<td>未验证</td>
+<td>0x84</td>
 <td>ASRC 电源</td>
 <td>[15]~[11] 五路 ASRC 供电</td>
 </tr>
 <tr>
 <td><code>RT5651_DMIC</code></td>
-<td>未验证</td>
+<td>0x75</td>
 <td>数字麦克风控制</td>
 <td><code>DMIC_1_EN_SFT</code></td>
 </tr>
 <tr>
 <td><code>RT5651_MICBIAS</code></td>
-<td>未验证</td>
+<td>0x93</td>
 <td>麦克风偏置</td>
 <td><code>MIC1_OVCD_MASK</code>、<code>MIC1_OVTH_MASK</code>、<code>PWR_CLK12M_MASK</code>、<code>PWR_MB_MASK</code>、<code>MIC1_OVCD_EN</code>、<code>PWR_MB_PU</code>、<code>PWR_CLK12M_PU</code></td>
 </tr>
 <tr>
-<td><code>RT5651_IRQ_CTRL1</code></td>
+<td><code>RT5651_JD_CTRL1</code></td>
 <td>0xBB</td>
+<td>Jack 检测控制 1</td>
+<td>[11] <code>JD_HP_EN</code>、[10] <code>JD_HP_TRG</code>、[3] <code>JD_LO_EN</code>、[2] <code>JD_LO_TRG</code></td>
+</tr>
+<tr>
+<td><code>RT5651_IRQ_CTRL1</code></td>
+<td>0xBD</td>
 <td>中断/Jack 控制 1</td>
 <td><code>JD1_1_IRQ_EN</code>、<code>JD1_1_INV</code>、<code>JD1_2_IRQ_EN</code>、<code>JD1_2_INV</code>、<code>JD2_IRQ_EN</code>、<code>JD2_INV</code></td>
 </tr>
@@ -1114,13 +1125,13 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 </tr>
 <tr>
 <td><code>RT5651_IRQ_CTRL2</code></td>
-<td>未验证</td>
+<td>0xbe</td>
 <td>中断控制 2</td>
 <td><code>MB1_OC_STKY_MASK</code>、<code>MB1_OC_STKY_EN</code></td>
 </tr>
 <tr>
 <td><code>RT5651_GPIO_CTRL1</code></td>
-<td>未验证</td>
+<td>0xc0</td>
 <td>GPIO 控制 1</td>
 <td><code>GP1_PIN_MASK</code>、<code>GP1_PIN_IRQ</code></td>
 </tr>
@@ -1149,14 +1160,14 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
 <td>写 <code>0xa800 | ovcd_sf</code></td>
 </tr>
 </tbody>
-</table></div><p>「未验证」不是偷懒，是原文只给了符号名和位偏移、没给绝对地址。要准确值直接翻 <code>sound/soc/codecs/rt5651.h</code>。</p>
+</table></div><p>绝对地址照 <code>sound/soc/codecs/rt5651.h</code>（6.3）抄的，驱动里还有一批没列进这张表的寄存器。</p>
 <h3 id="复位id-与补丁" tabindex="-1">复位、ID 与补丁 <a class="header-anchor" href="#复位id-与补丁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>上电第一件事读 ID：从 0xFF 读，读回 0x6281 才算在线，不对就 <code>-ENODEV</code>。第二件事写 0x00 = 0x0000 软件复位。第三件事打补丁：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">reg_sequence</span> <span class="hljs-title">init_list</span>[] =</span> {
         {RT5651_PR_BASE + <span class="hljs-number">0x3d</span>, <span class="hljs-number">0x3e00</span>},
 };
 </code></pre></div></code></pre>
-<p>这条写的是厂商私有页 0x3d，datasheet 没有对应说明，属于 Realtek 给的校正值。<code>regmap_register_patch</code> 把它登记进 <code>map-&gt;patch</code>，之后每次 <code>regcache_sync()</code> 都重放。这是它的关键价值——不是初始化一次，而是每次从 suspend 恢复同步缓存时都补上。实现要点：</p>
+<p>这条写的是厂商私有页 0x3d，datasheet 没有对应说明，属于 Realtek 给的校正值。<code>regmap_register_patch</code> 把它登记进 <code>map-&gt;patch</code>，之后每次 <code>regcache_sync()</code> 都重放，从 suspend 恢复同步缓存时也会补上。实现要点：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">regmap_register_patch</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> regmap *<span class="hljs-built_in">map</span>, <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> reg_sequence *regs,
                           <span class="hljs-type">int</span> num_regs)</span>
 {
@@ -1192,7 +1203,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p>先 <code>krealloc</code> 把补丁追加到 <code>map-&gt;patch</code>，再立刻写一遍硬件，写的时候 <code>cache_bypass</code> 和 <code>async</code> 都置位。存一份加立刻生效，两件事都做才行。调用方对返回值只 <code>dev_warn</code>，打补丁失败不阻断 probe——私有寄存器写不进去，芯片多数场景还能出声，只是音质会偏。</p>
+<p>先 <code>krealloc</code> 把补丁追加到 <code>map-&gt;patch</code>，再立刻写一遍硬件，写的时候 <code>cache_bypass</code> 和 <code>async</code> 都置位。存一份加立刻生效，两件事都做才行。调用方对返回值只 <code>dev_warn</code>，打补丁失败不阻断 probe，私有寄存器写不进去，芯片多数场景还能出声，只是音质会偏。</p>
 <h2 id="六regmap-与寄存器访问" tabindex="-1">六、regmap 与寄存器访问 <a class="header-anchor" href="#六regmap-与寄存器访问"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>codec 寄存器有三个特点：位宽不统一、地址空间分页、很多寄存器 volatile（读出来跟写进去不一样）。regmap 把这三件事统一了，还给缓存、批量写和调试接口。初始化一行：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>rt5651-&gt;regmap = devm_regmap_init_i2c(i2c, &amp;rt5651_regmap);
@@ -1202,7 +1213,7 @@ MDIV = 254, 255 → Fmclk = 256 × Ftxsclk
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p><code>devm_</code> 前缀意味着卸载时自动释放。<code>rt5651_regmap</code> 素材没完整转录，<code>reg_bits</code> / <code>val_bits</code> 具体值<strong>未验证</strong>（16 位值宽、8 位地址宽是从 <code>regmap_read(..., &amp;ret)</code> 结果能到 0x6281 推出来的）。字段用途：</p>
+<p><code>devm_</code> 前缀意味着卸载时自动释放。6.3 源码里 <code>rt5651_regmap</code> 是 <code>reg_bits = 8</code>、<code>val_bits = 16</code>、<code>cache_type = REGCACHE_RBTREE</code>，带 <code>reg_defaults</code>、<code>readable_reg</code>、<code>volatile_reg</code> 和 <code>ranges</code>（私有页经 <code>RT5651_PRIV_INDEX</code> 0x6a / <code>RT5651_PRIV_DATA</code> 0x6c 窗口访问）。字段用途：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
@@ -1324,7 +1335,7 @@ module_exit(__driver##_exit);</span>
     i2c_del_driver(&amp;rt5651_i2c_driver);
 }
 </code></pre></div></code></pre>
-<p>素材把展开后的函数名写成 <code>ov4689_i2c_driver_init</code>——那是从摄像头 sensor 驱动复制没改干净的残留。函数名由宏用 <code>##</code> 拼，实际一定是 <code>rt5651_i2c_driver_init</code>。</p>
+<p>素材把展开后的函数名写成 <code>ov4689_i2c_driver_init</code>，那是从摄像头 sensor 驱动复制没改干净的残留。函数名由宏用 <code>##</code> 拼，实际一定是 <code>rt5651_i2c_driver_init</code>。</p>
 <h3 id="i2c_driver-结构体" tabindex="-1"><code>i2c_driver</code> 结构体 <a class="header-anchor" href="#i2c_driver-结构体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">i2c_driver</span> <span class="hljs-title">rt5651_i2c_driver</span> =</span> {
         .driver = {
@@ -1337,7 +1348,7 @@ module_exit(__driver##_exit);</span>
 };
 </code></pre></div></code></pre>
 <p><code>driver.of_match_table</code> 是设备树匹配表，<code>driver.acpi_match_table</code> 是 ACPI 匹配表（非 ACPI 平台编译为空），<code>probe</code>/<code>probe_new</code> 是匹配成功后的探测函数，<code>id_table</code> 是传统名称匹配表。</p>
-<p><code>probe_new</code> 的回调只收 <code>struct i2c_client *</code>；老的 <code>probe</code> 签名是 <code>(client, id)</code>，多一个 <code>id</code> 参数。<strong>linux 6.3 已经把两者合并回单一的 <code>probe</code></strong>，<code>probe_new</code> 在 6.4 前后被移除——具体哪个小版本，<strong>未验证</strong>。素材里 <code>rt5651_i2c_probe</code> 签名是 <code>(struct i2c_client *i2c)</code>，跟 <code>probe_new</code> 对得上，说明素材取自 6.3。</p>
+<p><code>probe_new</code> 的回调只收 <code>struct i2c_client *</code>；老的 <code>probe</code> 签名是 <code>(client, id)</code>，多一个 <code>id</code> 参数。6.3 的 <code>i2c_driver</code> 里 <code>probe</code> 和 <code>probe_new</code> 已经是同一签名的 union 成员，老的 <code>(client, id)</code> 签名去掉了，<code>probe_new</code> 只是过渡别名，到 6.6 被删除。素材里 <code>rt5651_i2c_probe</code> 签名是 <code>(struct i2c_client *i2c)</code>，跟 <code>probe_new</code> 对得上，说明素材取自 6.3。</p>
 <h3 id="两套匹配机制" tabindex="-1">两套匹配机制 <a class="header-anchor" href="#两套匹配机制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">if</span> defined(CONFIG_OF)</span>
 <span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">of_device_id</span> <span class="hljs-title">rt5651_of_match</span>[] =</span> {
@@ -1362,8 +1373,8 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <p><code>type</code> 赋给 <code>i2c_client-&gt;name</code>，于是它跟 <code>rt5651_i2c_id[0].name</code> 都是 <code>&quot;rt5651&quot;</code>，匹配成功。这解释了一个常见困惑：明明是设备树平台，为什么实际走 <code>id_table</code>？因为 SoC 厂商的 dts 写 <code>rockchip,rt5651</code>，而驱动 <code>of_match</code> 只认 <code>realtek,rt5651</code>。两种修法：把 dts 改成 <code>&quot;realtek,rt5651&quot;</code>（更正规），或在 <code>of_match</code> 里加一条 <code>&quot;rockchip,rt5651&quot;</code>（不动驱动）。</p>
 <h3 id="i2c-控制器侧" tabindex="-1">I2C 控制器侧 <a class="header-anchor" href="#i2c-控制器侧"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>RK3399 有 9 个 I2C 控制器。控制器驱动在 <code>drivers/i2c/busses/i2c-rk3x.c</code>，走 platform 模型，产出 <code>algorithm</code> 层的收发函数。platform probe 里：分配并初始化 <code>i2c_adapter</code>（含设 <code>algo</code>）、把 GPIO 复用成 I2C、初始化控制器寄存器、取资源并注册中断、调 <code>i2c_add_adapter</code> 注册到 <code>i2c_bus_type</code>。</p>
-<p>最后一步注册时会触发从设备扫描：<code>of_i2c_register_devices</code> 解析子节点逐个调 <code>of_i2c_register_device</code>，<code>i2c_scan_board_info</code> 扫描并用 <code>i2c_new_device</code> 注册静态从设备。ALC5651 走第一条。</p>
-<p>顺序是：<strong>adapter 先注册，client 才出现，驱动 probe 才会被调用</strong>。dts 里 <code>rt5651@1a</code> 节点写了但 <code>&amp;i2c1</code> 的 <code>status</code> 是 <code>&quot;disabled&quot;</code>，整条链路从一开始就断了，probe 不会被调用，<code>dmesg</code> 里连失败日志都没有。排查「驱动没加载」时先确认 <code>status</code>。</p>
+<p>最后一步注册时会触发从设备扫描：<code>of_i2c_register_devices</code> 解析子节点逐个调 <code>of_i2c_register_device</code>，<code>i2c_scan_static_board_info</code> 扫描并用 <code>i2c_new_client_device</code> 注册静态从设备。ALC5651 走第一条。</p>
+<p>顺序是：<strong>adapter 先注册，client 才出现，驱动 probe 才会被调用</strong>。如果 dts 里 <code>rt5651@1a</code> 节点写了但 <code>&amp;i2c1</code> 的 <code>status</code> 还是 <code>&quot;disabled&quot;</code>，整条链路从一开始就断了，probe 不会被调用，<code>dmesg</code> 里连失败日志都没有。排查「驱动没加载」时先确认 <code>status</code>。</p>
 <h2 id="八snd_soc_codec_driver-与-component" tabindex="-1">八、snd_soc_codec_driver 与 component <a class="header-anchor" href="#八snd_soc_codec_driver-与-component"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>6.3 里 <code>devm_snd_soc_register_component</code> 的第二个参数长这样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_soc_component_driver</span> <span class="hljs-title">soc_component_dev_rt5651</span> =</span> {
@@ -1432,8 +1443,8 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 </tr>
 <tr>
 <td><code>endianness</code></td>
-<td><code>int</code></td>
-<td>字节序，1 是 little endian，0 是 big endian</td>
+<td><code>unsigned int</code>（1 位）</td>
+<td>置 1 表示组件不关心 PCM 数据的字节序，核心给用到的格式同时补上 LE/BE 两种变体（rt5651 设为 1）</td>
 </tr>
 </tbody>
 </table></div><h3 id="老结构体对照" tabindex="-1">老结构体对照 <a class="header-anchor" href="#老结构体对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1450,7 +1461,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 </tr>
 <tr>
 <td><code>remove(codec)</code></td>
-<td>— （改用 <code>devm_*</code> 或 component 的 <code>remove</code>）</td>
+<td><code>remove(component)</code></td>
 </tr>
 <tr>
 <td><code>suspend</code> / <code>resume</code></td>
@@ -1485,12 +1496,12 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <td>同名保留</td>
 </tr>
 <tr>
-<td><code>read</code> / <code>write</code> / <code>volatile_register</code> / <code>readable_register</code></td>
+<td><code>read</code> / <code>write</code></td>
 <td>同名保留，改用 regmap 后置空</td>
 </tr>
 <tr>
-<td><code>reg_cache_size</code> / <code>reg_cache_default</code> / <code>reg_word_size</code></td>
-<td>改用 <code>regmap_config</code> 描述</td>
+<td><code>volatile_register</code> / <code>readable_register</code> / <code>reg_cache_size</code> / <code>reg_cache_default</code> / <code>reg_word_size</code></td>
+<td>6.3 的 component 驱动里已没有这些字段，改用 <code>regmap_config</code> 的 <code>volatile_reg</code> / <code>readable_reg</code> / <code>reg_defaults</code> 描述</td>
 </tr>
 </tbody>
 </table></div><p>真正的语义差别只有一条：4.19 之前 codec 是独立对象（<code>snd_soc_codec</code>），有自己的 <code>dev</code> 和 <code>list</code>；4.20 之后 codec 只是 <code>snd_soc_component</code> 的一个实例。所以 6.3 里搜 <code>component-&gt;codec</code> 搜不到，只有 <code>dai-&gt;component</code>。</p>
@@ -1505,7 +1516,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <p>第 2 步的位置很关键：<strong><code>probe</code> 在 routes 展开之前执行</strong>，所以 <code>rt5651_probe</code> 里不能依赖 DAPM 通路已建好，只能做纯寄存器级初始化。第 3、4 步顺序也不能换：先有 kcontrol，route 引用的 control 名字才能被解析。route 写了 <code>{&quot;DAC MIXR&quot;, &quot;INF1 Switch&quot;, &quot;IF1 DAC1 R&quot;}</code>，而 <code>rt5651_dac_r_mix[]</code> 里没有叫 <code>INF1 Switch</code> 的控件，<code>snd_soc_dapm_add_routes</code> 就报 <code>ASoC: no dapm match for INF1 Switch</code>。</p>
 <h3 id="dapm-在这里的角色" tabindex="-1">DAPM 在这里的角色 <a class="header-anchor" href="#dapm-在这里的角色"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>两句话：路径改变时（上层用 <code>tinymix</code> 改通路）或发生数据流事件时（开始/停止播放），DAPM 遍历所有邻近 widget 检查是否存在完整通路，通路完整则路径上所有 widget 上电、其余下电；上下电由 DAPM 按策略自主控制，外部干预不了，它是专门给音频系统做的电源管理模块，独立于 Linux 那套 PM 之外。</p>
-<p>第二点有实际好处：SoC 睡了 codec 还能工作。语音通话就是这样——modem 的 DAI 直接连 codec 的 DAI，语音数据不经过 SoC，于是 SoC 可以进低功耗，只要 codec 醒着。遍历算法和 <code>snd_soc_dapm_path</code> 生成规则在《DAPM：Widget、Route 与 Path》里。</p>
+<p>第二点有实际好处：SoC 睡了 codec 还能工作。语音通话就是这样，modem 的 DAI 直接连 codec 的 DAI，语音数据不经过 SoC，于是 SoC 可以进低功耗，只要 codec 醒着。遍历算法和 <code>snd_soc_dapm_path</code> 生成规则在《DAPM：Widget、Route 与 Path》里。</p>
 <h2 id="九dapm-通路的定义" tabindex="-1">九、DAPM 通路的定义 <a class="header-anchor" href="#九dapm-通路的定义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>rt5651_dapm_widgets[]</code> 是这颗 codec 的硬件地图。按操作分六大类：</p>
 <div class="table-wrap"><table><thead>
@@ -2104,7 +2115,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 </code></pre></div></code></pre>
 <h3 id="三参数的语义" tabindex="-1">三参数的语义 <a class="header-anchor" href="#三参数的语义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>struct snd_soc_dapm_route</code> 三个成员依次是 <code>sink</code>、<code>control</code>、<code>source</code>，写一行就是 <code>{sink, control, source}</code>。拿 <code>{&quot;DAC MIXL&quot;, &quot;INF1 Switch&quot;, &quot;IF1 DAC1 L&quot;}</code> 举例：输入端（source）是 <code>IF1 DAC1 L</code>，输出端（sink）是 <code>DAC MIXL</code>，名为 <code>INF1 Switch</code> 的 kcontrol 控制两者之间连线的通断。</p>
-<p>关键点：<strong>这个 kcontrol 定义在 sink 端的控件数组里</strong>，也就是 <code>rt5651_dac_l_mix[]</code>。所以 route 里写的名字必须在 sink 的 mixer 控件里找得到，对不上就报 <code>no dapm match</code>。<code>control</code> 写 <code>NULL</code> 表示连线常通，这类用来表达电源依赖——<code>{&quot;ADC L&quot;, NULL, &quot;ADC L Power&quot;}</code> 的意思就是 ADC L 要工作必须 <code>ADC L Power</code> 在。</p>
+<p>关键点：<strong>这个 kcontrol 定义在 sink 端的控件数组里</strong>，也就是 <code>rt5651_dac_l_mix[]</code>。所以 route 里写的名字必须在 sink 的 mixer 控件里找得到，对不上就报 <code>no dapm match</code>。<code>control</code> 写 <code>NULL</code> 表示连线常通，这类用来表达电源依赖：<code>{&quot;ADC L&quot;, NULL, &quot;ADC L Power&quot;}</code> 的意思就是 ADC L 要工作必须 <code>ADC L Power</code> 在。</p>
 <h3 id="播放右声道的完整链路" tabindex="-1">播放右声道的完整链路 <a class="header-anchor" href="#播放右声道的完整链路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>{&quot;IF1 DAC&quot;, NULL, &quot;AIF1RX&quot;},
 {&quot;IF1 DAC1 R&quot;, NULL, &quot;IF1 DAC&quot;},
@@ -2491,7 +2502,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <td>DAPM 版 Mux</td>
 </tr>
 </tbody>
-</table></div><p>DAPM 版和普通版只差 <code>info</code>/<code>get</code>/<code>put</code> 三个回调——普通版直接读写寄存器，DAPM 版会通知 DAPM 重走一遍路径检查。所以 mixer 的输入开关必须用 <code>SOC_DAPM_SINGLE</code>，用 <code>SOC_SINGLE</code> 的话寄存器写进去了但 DAPM 不知道，通路不会真建立。</p>
+</table></div><p>DAPM 版和普通版只差 <code>info</code>/<code>get</code>/<code>put</code> 三个回调：普通版直接读写寄存器，DAPM 版会通知 DAPM 重走一遍路径检查。所以 mixer 的输入开关必须用 <code>SOC_DAPM_SINGLE</code>，用 <code>SOC_SINGLE</code> 的话寄存器写进去了但 DAPM 不知道，通路不会真建立。</p>
 <h3 id="dapm-kcontrol-定义" tabindex="-1">DAPM kcontrol 定义 <a class="header-anchor" href="#dapm-kcontrol-定义"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Digital Mixer */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_kcontrol_new</span> <span class="hljs-title">rt5651_sto1_adc_l_mix</span>[] =</span> {
@@ -2600,7 +2611,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_kcontrol_new</span> <span class="hljs-title">hpo_r_mute_control</span> =</span>
         SOC_DAPM_SINGLE_AUTODISABLE(<span class="hljs-string">&quot;Switch&quot;</span>, RT5651_HP_VOL, RT5651_R_MUTE_SFT, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>);
 </code></pre></div></code></pre>
-<p>静音控件用 <code>AUTODISABLE</code> 有原因。<code>RT5651_HP_VOL</code> 的位[15]/位[7] 在 datasheet 里是 Mute 位、写 1 静音；而 <code>SOC_DAPM_*</code> 的开关语义是写 1 表示通路通。两者相反，<code>AUTODISABLE</code> 处理的正是这种倒置——DAPM 判断 widget 不被任何通路使用时自动置成关闭态。误用 <code>SOC_DAPM_SINGLE</code> 会出现「通路建好了但一直静音」。</p>
+<p>静音控件用 <code>AUTODISABLE</code> 有原因。<code>RT5651_HP_VOL</code> 的位[15]/位[7] 在 datasheet 里是 Mute 位、写 1 静音，和 <code>SOC_DAPM_*</code> 默认「写 1 通路通」相反，所以宏最后一个参数 <code>invert</code> 传 1 把读写语义反过来。<code>AUTODISABLE</code> 管的是另一件事：soc-dapm.c 会为它多建一个 <code>&lt;name&gt; Autodisable</code> 的 widget，widget 下电时自动把开关置回关闭态。漏掉 <code>invert = 1</code> 才会出现「通路建好了但一直静音」。</p>
 <h3 id="mux-控件" tabindex="-1">Mux 控件 <a class="header-anchor" href="#mux-控件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Stereo ADC source */</span>
 <span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-type">char</span> * <span class="hljs-type">const</span> rt5651_stereo1_adc1_src[] = {<span class="hljs-string">&quot;DD MIX&quot;</span>, <span class="hljs-string">&quot;ADC&quot;</span>};
@@ -2779,7 +2790,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <td>DAI 级探测，rt5651 未用（用的是 component 的 probe）</td>
 </tr>
 </tbody>
-</table></div><p><code>RT5651_STEREO_RATES</code> 只到 96kHz，而 datasheet 声称 192kHz。驱动刻意收窄了，多半是板子上的 MCLK 只有一路、高频下分频系数凑不出来。要放开得同时改 <code>rates</code> 和 <code>hw_params</code> 的分频计算。<code>RT5651_FORMATS</code> 素材给的是 <code>S16_LE | S20_3LE | S24_LE | S8</code>，有 <code>S8</code> 而没有 32 位格式，和 datasheet 的 24 位上限一致。</p>
+</table></div><p><code>RT5651_STEREO_RATES</code> 只到 96kHz，而 datasheet 声称 192kHz。驱动把上限收窄了，原因没验证，可能是板子上的 MCLK 只有一路、高频下分频系数凑不出来。要放开得同时改 <code>rates</code> 和 <code>hw_params</code> 的分频计算。<code>RT5651_FORMATS</code> 素材给的是 <code>S16_LE | S20_3LE | S24_LE | S8</code>，有 <code>S8</code> 而没有 32 位格式，和 datasheet 的 24 位上限一致。</p>
 <h3 id="dai-与-widget-的对应" tabindex="-1">DAI 与 widget 的对应 <a class="header-anchor" href="#dai-与-widget-的对应"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>注册声卡时调 <code>soc_probe_link_components</code>，为每个 DAI 创建两个流 widget：</p>
 <div class="table-wrap"><table><thead>
@@ -2813,7 +2824,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <p>于是得到完整播放链路：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>AIF1 Playback --&gt; AIF1RX --&gt; IF1 DAC --&gt; IF1 DAC1 L --&gt; ... --&gt; HPO L Playback --&gt; HPOL --&gt; Headphones
 </code></pre></div></code></pre>
-<p>匹配靠 sname。如果你把 DAI 的 <code>stream_name</code> 改成别的，<code>AIF1RX</code> 的 sname 也得跟着改，否则链路第一步就断——现象是播放时 DAPM 报 <code>AIF1RX</code> 没有 source，通路建不起来，无声。</p>
+<p>匹配靠 sname。如果你把 DAI 的 <code>stream_name</code> 改成别的，<code>AIF1RX</code> 的 sname 也得跟着改，否则链路第一步就断，现象是播放时 DAPM 报 <code>AIF1RX</code> 没有 source，通路建不起来，无声。</p>
 <h3 id="snd_soc_dai_ops-全字段" tabindex="-1"><code>snd_soc_dai_ops</code> 全字段 <a class="header-anchor" href="#snd_soc_dai_ops-全字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_soc_dai_ops</span> <span class="hljs-title">rt5651_aif_dai_ops</span> =</span> {
         .hw_params = rt5651_hw_params,
@@ -3066,7 +3077,7 @@ MODULE_DEVICE_TABLE(of, rt5651_of_match);
 <td><code>RT5651_PLL1_S_BCLK2</code> = 2</td>
 </tr>
 </tbody>
-</table></div><p>素材注释把 <code>RT5651_PLL1_S_BCLK2</code> 那行写成「PLL 时钟源选择为 MCLK2」，是笔误，应为 BCLK2。<code>freq_in</code> 或 <code>freq_out</code> 为 0 时函数把时钟源拨回 MCLK，这就是「关 PLL」的标准做法——想省电或者嫌 PLL 锁定时长影响启动，就传 0 进来。</p>
+</table></div><p>素材注释把 <code>RT5651_PLL1_S_BCLK2</code> 那行写成「PLL 时钟源选择为 MCLK2」，是笔误，应为 BCLK2。<code>freq_in</code> 或 <code>freq_out</code> 为 0 时函数把时钟源拨回 MCLK，这就是「关 PLL」的标准做法，想省电或者嫌 PLL 锁定时长影响启动，就传 0 进来。</p>
 <h3 id="pll-公式与位域" tabindex="-1">PLL 公式与位域 <a class="header-anchor" href="#pll-公式与位域"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>ALC5651 的 PLL 有两个控制寄存器：MX81（<code>PLL_CTRL1</code>）和 MX82（<code>PLL_CTRL2</code>）。输出频率：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>             MCLK × (N + 2)
@@ -3140,7 +3151,7 @@ F_OUT  =  ────────────────────
 <td>同上</td>
 </tr>
 </tbody>
-</table></div><p>四个值全 0，一致——默认路径就是 MCLK 直通，全程没有 PLL 参与。这也是为什么 <code>rt5651_set_dai_pll</code> 在默认配置下根本没被调到。</p>
+</table></div><p>四个值全 0，一致：默认路径就是 MCLK 直通，全程没有 PLL 参与。这也是为什么 <code>rt5651_set_dai_pll</code> 在默认配置下根本没被调到。</p>
 <h3 id="set_fmt设-dai-格式" tabindex="-1"><code>set_fmt</code>：设 DAI 格式 <a class="header-anchor" href="#set_fmt设-dai-格式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">rt5651_set_dai_fmt</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_soc_dai *dai, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> fmt)</span>
 {
@@ -3344,13 +3355,13 @@ F_OUT  =  ────────────────────
 <td><code>_DSP_A</code></td>
 <td>10'b</td>
 <td>—</td>
-<td>1，PBM 0</td>
+<td>1，PBM 1（delay 1）</td>
 </tr>
 <tr>
 <td><code>_DSP_B</code></td>
 <td>11'b</td>
 <td>—</td>
-<td>1，PBM 1</td>
+<td>1，PBM 0（no delay）</td>
 </tr>
 </tbody>
 </table></div><p><code>rt5651_set_dai_fmt</code> 没处理 <code>SND_SOC_DAIFMT_RIGHT_J</code>，走到 <code>default</code> 直接 <code>-EINVAL</code>。原因是 <code>I2S_SDP[1:0]</code> 只有标准 I2S、左对齐、PCM A、PCM B 四个编码，没有右对齐。要用右对齐就得在 SoC 侧用 <code>RCNT</code> 补偿，或者手工做「左对齐 + 位移」的等效处理。</p>
@@ -3518,7 +3529,7 @@ buffer_size: 22052
 }
 </code></pre></div></code></pre>
 <p><code>SNDRV_PCM_HW_PARAM_RATE</code> 是 11，<code>SNDRV_PCM_HW_PARAM_FIRST_INTERVAL</code> 是 8，所以 <code>11 - 8 = 3</code>，取的是 <code>params-&gt;intervals[3]-&gt;min</code>。<code>snd_soc_calc_frame_size(bits, channels, slots)</code> 结果是 <code>bits × channels × slots</code>，这里 slots = 1，16 位 × 2 声道 = 32。<code>params_format</code> 从 <code>SNDRV_PCM_HW_PARAM_FORMAT</code> 的掩码里取最小值，<code>snd_pcm_format_width</code> 再映射成位宽，<code>S16_LE</code> → 16。</p>
-<p><code>params_rate</code> 取的是区间 <code>min</code> 而不是唯一值，不过 hw_params 的区间协商完成后已经收敛成单点，所以 <code>min</code> 就等于实际值。<code>rl6231_get_clk_info()</code> 的具体实现素材没给，它的分频表<strong>未验证</strong>，只知道输入 <code>(sysclk, lrck)</code>、输出分频档位、负值表示不支持。</p>
+<p><code>params_rate</code> 取的是区间 <code>min</code> 而不是唯一值，不过 hw_params 的区间协商完成后已经收敛成单点，所以 <code>min</code> 就等于实际值。<code>rl6231_get_clk_info()</code> 还要求 <code>sclk == (rate &lt;&lt; 8) × pd[i]</code>，<code>pd[] = {1, 2, 3, 4, 6, 8, 12, 16}</code>，命中就返回下标 0~7（也就是写进 <code>ADDA_CLK1</code> 的分频编码），一个都不命中返回 <code>-EINVAL</code>。</p>
 <h2 id="十三时钟与-pll" tabindex="-1">十三、时钟与 PLL <a class="header-anchor" href="#十三时钟与-pll"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="时钟树全景" tabindex="-1">时钟树全景 <a class="header-anchor" href="#时钟树全景"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>                     ┌──────────────┐
@@ -3554,10 +3565,10 @@ buffer_size: 22052
 <p>顺序反了会怎样：先切时钟源到 PLL、再给 PLL 上电，中间那段时间时钟源指向一个还没上电的 PLL，输出是垃圾。窗口很短、多数时候不出问题，但按正确顺序写不费事。</p>
 <h3 id="pll-什么时候用得着" tabindex="-1">PLL 什么时候用得着 <a class="header-anchor" href="#pll-什么时候用得着"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>三个实际场景。</p>
-<p>场景一，MCLK 和采样率不配套。板子给 12.288MHz，采样率 44.1kHz，<code>12.288M / 44.1k = 278.6</code> 不是整数，<code>rl6231_get_clk_info</code> 算不出合适档位返回负数，<code>hw_params</code> 直接 <code>-EINVAL</code>。要么换 MCLK（24.576MHz 或 22.5792MHz），要么开 PLL 把非整数比转成整数比。</p>
+<p>场景一，MCLK 和采样率不配套。板子给 12.288MHz，采样率 44.1kHz，<code>12.288M / 44.1k ≈ 278.6</code>，不是 256 的整数倍（<code>rl6231_get_clk_info</code> 只认 256×{1,2,3,4,6,8,12,16}），函数返回 <code>-EINVAL</code>，<code>hw_params</code> 也跟着返回 <code>-EINVAL</code>。要么换 MCLK（24.576MHz 或 22.5792MHz），要么开 PLL 把非整数比转成整数比。</p>
 <p>场景二，只有 BCLK 没有 MCLK。某些板子为省一根线 MCLK 不接，让 codec 从 BCLK 恢复时钟，这时 <code>GLB_CLK[13:12]</code> 选 <code>01</code> 或 <code>10</code>。</p>
 <p>场景三，48kHz 和 44.1kHz 两个系列都要。44.1k 系列要 11.2896MHz 的整数倍，48k 系列要 12.288MHz 的整数倍，一颗固定晶振喂不满两头。</p>
-<p>关 PLL 的正确姿势是 <code>rt5651_set_dai_pll</code> 里那句：传 0 进 <code>freq_in</code> 或 <code>freq_out</code>，函数把时钟源拨回 MCLK 就走。注意它没动 <code>PWR_ANLG2[9]</code> 的 PLL 电源位——那是 <code>set_sysclk</code> 的活儿。两个函数各管一半，调用先后由 Machine 驱动决定，想彻底关 PLL 得两个都走到。</p>
+<p>关 PLL 的正确姿势是 <code>rt5651_set_dai_pll</code> 里那句：传 0 进 <code>freq_in</code> 或 <code>freq_out</code>，函数把时钟源拨回 MCLK 就走。注意它没动 <code>PWR_ANLG2[9]</code> 的 PLL 电源位，那是 <code>set_sysclk</code> 的活儿。两个函数各管一半，调用先后由 Machine 驱动决定，想彻底关 PLL 得两个都走到。</p>
 <h3 id="mclkbclklrck-的关系" tabindex="-1">MCLK、BCLK、LRCK 的关系 <a class="header-anchor" href="#mclkbclklrck-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>LRCK = FS                              （帧时钟 = 采样率）
 BCLK = FS × 声道数 × 采样位数/声道       （位时钟）
@@ -3727,10 +3738,10 @@ DAC R1 ──► LOUT MIX ──► LOUT R Playback ──► LOUTR ──► Am
 </tr>
 </tbody>
 </table></div><p><code>LOUT</code> 还有一条替代输入直通 DAC，绕过 <code>OUTVOL</code>。所以喇叭有两级音量：<code>OUT Playback Volume</code>（<code>LOUT_CTRL1</code>，模拟）和 <code>DAC1 Playback Volume</code>（<code>DAC1_DIG_VOL</code>，数字）。数字音量开太大会在 <code>DAC1_DIG_VOL</code> 那一级削顶，模拟开太大则在功放输入削顶。实践上数字音量留在 0dB 附近，模拟音量拿来调。</p>
-<p><code>Amp Power</code> 连着 <code>LOUTL</code>、<code>LOUTR</code> 和 <code>HP Amp</code>，挂在 <code>PWR_ANLG1</code> 的 <code>PWR_HA_BIT</code>，<code>POST_PMU</code> 时调 <code>rt5651_amp_power_event</code>。这个事件控制外接功放的电源/使能——具体动作素材没给，<strong>未验证</strong>。</p>
+<p><code>Amp Power</code> 连着 <code>LOUTL</code>、<code>LOUTR</code> 和 <code>HP Amp</code>，挂在 <code>PWR_ANLG1</code> 的 <code>PWR_HA_BIT</code>，<code>POST_PMU</code> 时调 <code>rt5651_amp_power_event</code>。事件里先写私有页的 <code>RT5651_CHPUMP_INT_REG1</code>、<code>RT5651_DEPOP_M2</code>/<code>DEPOP_M1</code> 和 <code>RT5651_HP_DCC_INT1</code> 做 depop 配置，再清 <code>PWR_FV1</code>/<code>PWR_FV2</code>、拉高 <code>PWR_HA</code>，延时 10~15ms 后把 <code>PWR_FV1</code>/<code>PWR_FV2</code> 置回。它管的是耳机功放的上下电，不是外接功放使能。</p>
 <h3 id="耳机喇叭自动切换" tabindex="-1">耳机/喇叭自动切换 <a class="header-anchor" href="#耳机喇叭自动切换"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>第 4 节讲过硬件层面的 <code>MX-BB</code>/<code>MX-BC</code> 切换，软件层面的 ASoC 提供 <code>snd_soc_jack</code> 机制：耳机插拔事件由 codec 的 <code>set_jack</code> 配置的中断源产生，Machine 驱动在 jack 事件回调里改 DAPM 通路（打开耳机通路关喇叭，或反过来）。</p>
-<p>实测 0xBB 和 0xBC 都是 0x00，说明 NanoPC-T4 没用 codec 自带的自动切换，靠软件做。所以 dmesg 里能看到 <code>rt5651 1-001a: Failed to reguest IRQ 0: -22</code> 也照样能放音——整条 jack 检测链路都没启用。（<code>reguest</code> 是内核源码里的拼写错误，不是本篇的错别字。）</p>
+<p>实测 0xBB 和 0xBC 都是 0x00，说明 NanoPC-T4 没用 codec 自带的自动切换，靠软件做。所以 dmesg 里能看到 <code>rt5651 1-001a: Failed to reguest IRQ 0: -22</code> 也照样能放音，整条 jack 检测链路都没启用。（<code>reguest</code> 是内核源码里的拼写错误，不是本篇的错别字。）</p>
 <h2 id="十五录音输入路径" tabindex="-1">十五、录音输入路径 <a class="header-anchor" href="#十五录音输入路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>板子用麦克风 2，差分接 <code>IN2P</code>/<code>IN2N</code>。到 <code>ADCDAT1</code> 的链路：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>MIC2 ──► IN2P ──► BST2 ──► RECMIXL ──► ADC L ──► ADC L Power
@@ -3770,8 +3781,8 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 </code></pre></div></code></pre>
 <p><code>DMIC CLK</code> 是 <code>SUPPLY</code> widget，挂在 <code>RT5651_DMIC</code> 的 <code>DMIC_1_EN_SFT</code>，带 <code>PRE_PMU</code> 回调 <code>set_dmic_clk</code>，在上电前把 DMIC 时钟频率配好。<code>DMIC L1</code>、<code>DMIC R1</code> 名字里带空格，写 route 时别忘。</p>
 <h3 id="麦克风偏置" tabindex="-1">麦克风偏置 <a class="header-anchor" href="#麦克风偏置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>micbias1</code> 是 <code>SUPPLY</code> widget，挂在 <code>PWR_ANLG2</code> 的 <code>PWR_MB1_BIT</code>。电容麦克风需要直流偏置才能工作，<code>MICBIAS1</code> 引脚提供这个电压。偏置的作用有三个：稳定工作点（没有偏置时温湿度变化会让输出偏移）；提高灵敏度；降低噪声。</p>
-<p><code>set_bias_level</code> 的 <code>STANDBY</code> 分支把 <code>PWR_ANLG1</code> 的 <code>PWR_MB</code>（bit13，MBIAS 电源）拉起来，同时拉 <code>PWR_VREF1</code>、<code>PWR_BG</code>、<code>PWR_VREF2</code>，四路一起上，等 10~15ms 让电压稳下来（<code>usleep_range(10000, 15000)</code>），再把 <code>PWR_FV1</code>、<code>PWR_FV2</code> 置上切到慢速 VREF 模式（datasheet 注释：<code>For good analog performance</code>）。这段代码的关键就是那个 <code>usleep_range</code>——少了它参考电压没稳，录音里会有「咔」声或者低频噪声。</p>
+<p><code>micbias1</code> 是 <code>SUPPLY</code> widget，挂在 <code>PWR_ANLG2</code> 的 <code>PWR_MB1_BIT</code>。电容麦克风需要直流偏置才能工作，<code>MICBIAS1</code> 引脚提供这个电压。没有偏置时工作点会随温湿度漂，灵敏度也不稳。</p>
+<p><code>set_bias_level</code> 的 <code>STANDBY</code> 分支把 <code>PWR_ANLG1</code> 的 <code>PWR_MB</code>（bit13，MBIAS 电源）拉起来，同时拉 <code>PWR_VREF1</code>、<code>PWR_BG</code>、<code>PWR_VREF2</code>，四路一起上，等 10~15ms 让电压稳下来（<code>usleep_range(10000, 15000)</code>），再把 <code>PWR_FV1</code>、<code>PWR_FV2</code> 置上切到慢速 VREF 模式（datasheet 注释：<code>For good analog performance</code>）。这段代码的关键就是那个 <code>usleep_range</code>，少了它参考电压没稳，录音里会有「咔」声或者低频噪声。</p>
 <h3 id="录音增益链" tabindex="-1">录音增益链 <a class="header-anchor" href="#录音增益链"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -3813,7 +3824,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 <td>ADC 静音</td>
 </tr>
 </tbody>
-</table></div><p>五级串起来理论上限 118dB，实际用不满——<code>IN2 Boost</code> 开到 +50dB 时底噪也会被放大 50dB。常见做法：麦克风离得近就把 boost 压到 0~+20dB，靠 ADC 数字增益补；离得远才开高 boost。</p>
+</table></div><p>五级串起来理论上限 118dB，实际用不满，<code>IN2 Boost</code> 开到 +50dB 时底噪也会被放大 50dB。常见做法：麦克风离得近就把 boost 压到 0~+20dB，靠 ADC 数字增益补；离得远才开高 boost。</p>
 <h3 id="录音不出声的排查顺序" tabindex="-1">录音不出声的排查顺序 <a class="header-anchor" href="#录音不出声的排查顺序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ol>
 <li>看 <code>/proc/asound/card0/pcm0c/sub0/hw_params</code>，确认采样率和格式；</li>
@@ -3890,7 +3901,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 </code></pre></div></code></pre>
 <p>九步按顺序：</p>
 <ol>
-<li><code>devm_kzalloc</code> 申请 <code>struct rt5651_priv</code>，<code>i2c_set_clientdata</code> 挂到 <code>i2c-&gt;dev.driver_data</code>。之后 <code>snd_soc_component_get_drvdata(component)</code> 拿到的就是它——component 的 <code>dev</code> 就是 <code>i2c-&gt;dev</code>；</li>
+<li><code>devm_kzalloc</code> 申请 <code>struct rt5651_priv</code>，<code>i2c_set_clientdata</code> 挂到 <code>i2c-&gt;dev.driver_data</code>。之后 <code>snd_soc_component_get_drvdata(component)</code> 拿到的就是它，component 的 <code>dev</code> 就是 <code>i2c-&gt;dev</code>；</li>
 <li><code>devm_regmap_init_i2c</code> 注册 regmap，失败直接返回，因为后面每步都依赖寄存器访问；</li>
 <li>读 0xFF 必须等于 <code>RT5651_DEVICE_ID_VALUE</code>（0x6281），这是「I2C 通不通 + 芯片在不在」的双重确认，不对返回 <code>-ENODEV</code>；</li>
 <li>写 0x00 = 0 软件复位；</li>
@@ -3906,7 +3917,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
         cancel_delayed_work_sync(&amp;rt5651-&gt;bp_work);
 }
 </code></pre></div></code></pre>
-<p>两个 <code>cancel_*_sync</code> 都是同步等待，保证 work 真停了才返回。这一步必须在申请中断之前——先有清理动作再有中断源，否则中断进来了 work 还没初始化完；</p>
+<p>两个 <code>cancel_*_sync</code> 都是同步等待，保证 work 真停了才返回。这一步必须在申请中断之前，先有清理动作再有中断源，否则中断进来了 work 还没初始化完；</p>
 <ol start="8">
 <li><code>devm_request_irq</code> 申请中断，标志位 <code>IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING | IRQF_ONESHOT | IRQF_NO_AUTOEN</code>。双边沿是因为插拔两个方向都要响应；<code>IRQF_ONESHOT</code> 让中断线程化，handler 跑完才放开中断线；<code>IRQF_NO_AUTOEN</code> 表示申请成功但不自动使能，真正的 <code>enable_irq</code> 在 <code>rt5651_enable_jack_detect</code> 末尾。handler 极简：</li>
 </ol>
@@ -3918,7 +3929,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
         <span class="hljs-keyword">return</span> IRQ_HANDLED;
 }
 </code></pre></div></code></pre>
-<p>只把 work 排进队列就返回，寄存器读写全在 <code>rt5651_jack_detect_work</code> 里——I2C 读寄存器会睡眠，不能在硬中断里做。</p>
+<p>只把 work 排进队列就返回，寄存器读写全在 <code>rt5651_jack_detect_work</code> 里，I2C 读寄存器会睡眠，不能在硬中断里做。</p>
 <p>设备树没配中断时 <code>i2c-&gt;irq = 0</code>，这次申请必然失败，于是打出：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>[    3.465917] rt5651 1-001a: Failed to reguest IRQ 0: -22
 </code></pre></div></code></pre>
@@ -3946,7 +3957,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 </code></pre></div></code></pre>
 <p>三件事：</p>
 <ol>
-<li><strong>配内部 LDO 输出 1.2V</strong>。<code>PWR_ANGL1</code>（0x63）的 <code>PWR_LDO_DVO_MASK</code> 是 0x03（位[1:0]），<code>PWR_LDO_DVO_1_2V</code> 是 2，即写 <code>10'b</code>，得到 1.2V。这个 LDO 供数字核用，<code>LDO1_EN</code> 拉高时才启用；</li>
+<li><strong>配内部 LDO 输出 1.2V</strong>。<code>PWR_ANLG1</code>（0x63）的 <code>PWR_LDO_DVO_MASK</code> 是 0x03（位[1:0]），<code>PWR_LDO_DVO_1_2V</code> 是 2，即写 <code>10'b</code>，得到 1.2V。这个 LDO 供数字核用，<code>LDO1_EN</code> 拉高时才启用；</li>
 <li><strong>强制 bias 等级到 OFF</strong>。<code>snd_soc_component_force_bias_level(component, SND_SOC_BIAS_OFF)</code> 把 <code>dapm-&gt;bias_level</code> 置 0，等于告诉 DAPM「当前是关闭态」，这样后续第一次上电会走完整的 <code>OFF → STANDBY</code> 路径，四路参考电压才正常拉起。<code>force</code> 版本会把变化通知出去，确保状态机从干净状态开始；</li>
 <li><strong>应用设备树属性</strong>。<code>rt5651_apply_properties</code> 从 <code>of_node</code> 读 <code>realtek,jd-src</code>、<code>realtek,ovcd-threshold</code> 这类私有属性，具体支持哪些看 <code>Documentation/devicetree/bindings/sound/rt5651.txt</code>。</li>
 </ol>
@@ -3972,7 +3983,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
                                 RT5651_PWR_VREF1 | RT5651_PWR_MB |
                                 RT5651_PWR_BG | RT5651_PWR_VREF2);
                         usleep_range(<span class="hljs-number">10000</span>, <span class="hljs-number">15000</span>);
-                        <span class="hljs-comment">/* 电压稳了再切慢速 VREF：[14] FV1 [0] FV2 */</span>
+                        <span class="hljs-comment">/* 电压稳了再切慢速 VREF：[14] FV1 [3] FV2 */</span>
                         snd_soc_component_update_bits(component, RT5651_PWR_ANLG1,
                                 RT5651_PWR_FV1 | RT5651_PWR_FV2,
                                 RT5651_PWR_FV1 | RT5651_PWR_FV2);
@@ -4026,7 +4037,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 <td>清 5 个电源寄存器，保留 LDO 电压位和 PLL/JD 电源位</td>
 </tr>
 </tbody>
-</table></div><p><code>PREPARE</code> 的判断条件 <code>PLL_MODE_1 &amp; 0x9200</code> 展开是 <code>1001 0010 0000 0000</code>，正好是 bit15（I2S1 ASRC）、bit12（I2S2 ASRC）、bit9（DMIC1 ASRC）。任一路开着就往 <code>D_MISC</code> 的位[11:10] 写 <code>11'b</code>。datasheet 没描述这两位，驱动注释也直说「芯片手册中并没有描述这两位有什么作用」——这是厂商私有配置，照抄，别自作聪明改。</p>
+</table></div><p><code>PREPARE</code> 的判断条件 <code>PLL_MODE_1 &amp; 0x9200</code> 展开是 <code>1001 0010 0000 0000</code>，正好是 bit15（I2S1 ASRC）、bit12（I2S2 ASRC）、bit9（DMIC1 ASRC）。任一路开着就往 <code>D_MISC</code> 的位[11:10] 写 <code>11'b</code>。datasheet 没描述这两位，驱动注释也直说「芯片手册中并没有描述这两位有什么作用」，这是厂商私有配置，照抄，别自作聪明改。</p>
 <p><code>STANDBY</code> 用到的位：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -4068,17 +4079,17 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 <td>0 下电，1 上电</td>
 </tr>
 <tr>
-<td>0</td>
+<td>3</td>
 <td><code>PWR_FV2</code></td>
 <td>VREF2 Fast Mode Control</td>
 <td>0 Fast VREF，1 Slow VREF</td>
 </tr>
 </tbody>
-</table></div><p>先上电（15/13/11/4），延时，再切慢速模式（14/0）。顺序不能反——VREF 没稳就切慢速，环路会振荡。datasheet 注释说慢速模式模拟性能更好，代价是建立时间长，所以必须等电压稳。</p>
-<p><code>OFF</code> 分支的两条「保留」注释值得单独记：</p>
+</table></div><p>先上电（15/13/11/4），延时，再切慢速模式（14/3）。顺序不能反：VREF 没稳就切慢速，环路会振荡。datasheet 注释说慢速模式模拟性能更好，代价是建立时间长，所以必须等电压稳。</p>
+<p><code>OFF</code> 分支的两条「保留」注释单独记一下：</p>
 <ul>
-<li><code>Do not touch the LDO voltage select bits</code> ——mask 用 <code>~RT5651_PWR_LDO_DVO_MASK</code> 把 LDO 电压位排除，因为它是 <code>rt5651_probe</code> 配好的，清了就得重配；</li>
-<li><code>Leave PLL1 and jack-detect power as is</code> ——<code>~(PWR_PLL | PWR_JD_M)</code>，这两路不清，因为 PLL 电源和 jack 检测在 bias off 期间还要工作（插拔检测必须在「关机」状态下也响应）。</li>
+<li><code>Do not touch the LDO voltage select bits</code>：mask 用 <code>~RT5651_PWR_LDO_DVO_MASK</code> 把 LDO 电压位排除，因为它是 <code>rt5651_probe</code> 配好的，清了就得重配；</li>
+<li><code>Leave PLL1 and jack-detect power as is</code>：<code>~(PWR_PLL | PWR_JD_M)</code>，这两路不清，因为 PLL 电源和 jack 检测在 bias off 期间还要工作（插拔检测必须在「关机」状态下也响应）。</li>
 </ul>
 <p><code>D_MISC</code>（0xFA）上电时写 <code>0x0010</code>、待机时写位[0]，datasheet 同样没描述，照抄。</p>
 <h3 id="set_jack-与插拔检测" tabindex="-1"><code>set_jack</code> 与插拔检测 <a class="header-anchor" href="#set_jack-与插拔检测"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -4225,10 +4236,10 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
 <td>接 JD2 引脚</td>
 </tr>
 </tbody>
-</table></div><p><code>jd_active_high</code> 为真时除了使能 IRQ 还要置 <code>INV</code> 位把极性反过来。注释写得很直白：<code>active-low is normal</code>——芯片默认低电平触发。</p>
+</table></div><p><code>jd_active_high</code> 为真时除了使能 IRQ 还要置 <code>INV</code> 位把极性反过来。注释写得很直白：<code>active-low is normal</code>，芯片默认低电平触发。</p>
 <p><code>using_internal_jack_detect</code> 为真时做两件事：把 GPIO1 复用成 IRQ 输出（<code>GPIO_CTRL1</code> 的 <code>GP1_PIN_MASK</code> 写成 <code>GP1_PIN_IRQ</code>，即把 <code>GPIO1/IRQ1</code> 从通用 GPIO 切成中断输出）；打开 jack 检测电源（<code>PWR_ANLG2</code> 的 <code>PWR_JD_M</code>）。</p>
 <p><code>ovcd</code> 相关是麦克风按键检测用的。<code>RT5651_BIAS_CUR4</code> 写 <code>0xa800 | ovcd_sf</code>，高位是固定的偏置电流配置，低位是缩放因子。<code>MICBIAS</code> 寄存器配过流检测阈值和使能。那段英文长注释讲的是：过流检测只在「没有过流」方向可靠，麦克风触点短路时硬件周期性重试加偏置电流，OVCD 状态在 1-0-1 之间翻转、约 10% 时间是 0，轮询有概率撞上，所以开 sticky 模式（<code>MB1_OC_STKY_EN</code>），检查时先清状态、<code>msleep()</code> 再读。</p>
-<p>最后两句：<code>enable_irq(rt5651-&gt;irq)</code> 把中断真正打开（probe 里用了 <code>IRQF_NO_AUTOEN</code>，必须在这里显式开），然后排一个 <code>jack_detect_work</code> 同步初始插孔状态。在 NanoPC-T4 上这一步因为 <code>rt5651-&gt;irq = -ENXIO</code> 而无效——<code>enable_irq(-ENXIO)</code> 会不会触发 warning，<strong>未验证</strong>，实测没有相关报错。</p>
+<p>最后两句：<code>enable_irq(rt5651-&gt;irq)</code> 把中断真正打开（probe 里用了 <code>IRQF_NO_AUTOEN</code>，必须在这里显式开），然后排一个 <code>jack_detect_work</code> 同步初始插孔状态。在 NanoPC-T4 上这一步因为 <code>rt5651-&gt;irq = -ENXIO</code> 而无效：<code>enable_irq(-ENXIO)</code> 会不会触发 warning，<strong>未验证</strong>，实测没有相关报错。</p>
 <h3 id="probe-的整体时序" tabindex="-1">probe 的整体时序 <a class="header-anchor" href="#probe-的整体时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>i2c_add_driver
     └─► i2c_device_probe
@@ -4376,7 +4387,7 @@ DMIC CLK ──► DMIC L1 / DMIC R1          （时钟依赖）
         <span class="hljs-attr">status</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;disabled&quot;</span><span class="hljs-punctuation">;</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p><code>reg</code> 是 64 位地址写法，<code>&lt;0x0 0xff110000 0x0 0x1000&gt;</code> 表示基址 <code>0xFF110000</code>、长度 <code>0x1000</code>。<code>assigned-clock-rates = &lt;200000000&gt;</code> 把 <code>SCLK_I2C1</code> 设成 200MHz，实际 SCL 频率由分频器从它算出来。<code>clocks</code> 两路是功能时钟 <code>SCLK_I2C1</code> 和总线时钟 <code>PCLK_I2C1</code>，名字 <code>i2c</code> 和 <code>pclk</code>。<code>pinctrl-0 = &lt;&amp;i2c1_xfer&gt;</code> 对应 GPIO4_A1/A2。<code>#address-cells = &lt;1&gt;</code> 加 <code>#size-cells = &lt;0&gt;</code> 决定子节点 <code>reg</code> 只写一个数（从地址）、不带长度。<code>status = &quot;disabled&quot;</code> 是 SoC 级默认值，板级 dts 改成 <code>okay</code>——dtsi 里全关、dts 里按板子需要打开，这样同一颗 SoC 的不同板子不会互相干扰。</p>
+<p><code>reg</code> 是 64 位地址写法，<code>&lt;0x0 0xff110000 0x0 0x1000&gt;</code> 表示基址 <code>0xFF110000</code>、长度 <code>0x1000</code>。<code>assigned-clock-rates = &lt;200000000&gt;</code> 把 <code>SCLK_I2C1</code> 设成 200MHz，实际 SCL 频率由分频器从它算出来。<code>clocks</code> 两路是功能时钟 <code>SCLK_I2C1</code> 和总线时钟 <code>PCLK_I2C1</code>，名字 <code>i2c</code> 和 <code>pclk</code>。<code>pinctrl-0 = &lt;&amp;i2c1_xfer&gt;</code> 对应 GPIO4_A1/A2。<code>#address-cells = &lt;1&gt;</code> 加 <code>#size-cells = &lt;0&gt;</code> 决定子节点 <code>reg</code> 只写一个数（从地址）、不带长度。<code>status = &quot;disabled&quot;</code> 是 SoC 级默认值，板级 dts 改成 <code>okay</code>：dtsi 里全关、dts 里按板子需要打开，这样同一颗 SoC 的不同板子不会互相干扰。</p>
 <h3 id="mclk-的来源" tabindex="-1">MCLK 的来源 <a class="header-anchor" href="#mclk-的来源"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>clocks = &lt;&amp;cru SCLK_I2S_8CH_OUT&gt;;
 clock-names = &quot;mclk&quot;;
@@ -4412,7 +4423,7 @@ clock-names = &quot;mclk&quot;;
 </code></pre></div></code></pre>
 <p>算一下：<code>RK3399_CLKGATE_CON(8) = 8 × 0x4 + 0x300 = 0x320</code>（<code>CRU_CLKGATE_CON8</code>）；<code>RK3399_CLKSEL_CON(31) = 31 × 0x4 + 0x100 = 0x17C</code>（<code>CRU_CLKSEL_CON31</code>）。</p>
 <p><code>CRU_CLKGATE_CON8</code> 的位[12] 是 <code>clk_i2sout</code> 的时钟使能，低电平使能、高电平禁用（Rockchip CRU 门控是反相的）。<code>CRU_CLKSEL_CON31</code> 的位[2] 用于 <code>clk_i2sout</code> 的时钟源选择，和 mux 位偏移 2、位宽 1 对得上，需要配成 <code>clk_i2s</code>。</p>
-<p><code>clk_i2sout</code> 到底是什么？RK3399 有三路 I2S，其中 I2S2 内部接 HDMI/DP，能对外的是 I2S0 和 I2S1，而 MCLK 只有一路，所以只有一个能占用。<code>clk_i2sout</code> 就是这条 MCLK 信号线的时钟——这是素材作者的推断，不是 datasheet 明确结论。</p>
+<p><code>clk_i2sout</code> 到底是什么？RK3399 有三路 I2S，其中 I2S2 内部接 HDMI/DP，能对外的是 I2S0 和 I2S1，而 MCLK 只有一路，所以只有一个能占用。<code>clk_i2sout</code> 就是这条 MCLK 信号线的时钟，这是素材作者的推断，不是 datasheet 明确结论。</p>
 <h3 id="父时钟链" tabindex="-1">父时钟链 <a class="header-anchor" href="#父时钟链"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>PNAME(mux_i2sout_p)  = { &quot;clk_i2sout_src&quot;, &quot;xin12m&quot; };
 </code></pre></div></code></pre>
@@ -4602,7 +4613,7 @@ speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1       <span class="hljs-comment"
 <td>看 <code>rt5651_resume</code> 有没有调 <code>regcache_sync</code></td>
 </tr>
 </tbody>
-</table></div><p>最后一条值得展开：挂起时 regmap 缓存和芯片实际寄存器会脱节，resume 必须把缓存重新同步下去。<code>rt5651_resume</code> 的实现在素材里没给，<strong>未验证</strong>它是否调了 <code>regcache_sync</code>。遇到「挂起一次后就没声音」，第一个要看的就是这个。</p>
+</table></div><p>最后一条展开说：挂起时 regmap 缓存和芯片实际寄存器会脱节，resume 必须把缓存重新同步下去。6.3 的 <code>rt5651_resume</code> 里先 <code>regcache_cache_only(rt5651-&gt;regmap, false)</code>，再调 <code>snd_soc_component_cache_sync(component)</code>，后者就是 <code>regcache_sync()</code>。遇到「挂起一次后就没声音」，第一个要看的就是这个。</p>
 <h3 id="通用定位思路" tabindex="-1">通用定位思路 <a class="header-anchor" href="#通用定位思路"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按「电 → 时钟 → 数据 → 通路 → 混音」五层往下走：</p>
 <ol>
@@ -4612,7 +4623,7 @@ speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1       <span class="hljs-comment"
 <li><strong>通路</strong>：DAPM 里从 <code>AIF1RX</code> 到 <code>HPOR</code> 是不是一串 <code>On</code>；</li>
 <li><strong>混音</strong>：<code>OUT MIXR</code> 的 5 个开关、<code>HPOVOL R</code> 的开关，逐个确认。</li>
 </ol>
-<p>五层都过了还没声，问题就在硬件——接线、焊接、电源。</p>
+<p>五层都过了还没声，问题就在硬件：接线、焊接、电源。</p>
 <h2 id="十九易错点速查" tabindex="-1">十九、易错点速查 <a class="header-anchor" href="#十九易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -4680,7 +4691,7 @@ speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1       <span class="hljs-comment"
 <tr>
 <td>12</td>
 <td>想关 PLL 只调 <code>set_pll(0, 0)</code></td>
-<td>还得让 <code>set_sysclk</code> 选回 MCLK，<code>PWR_ANGL2[9]</code> 才会清零</td>
+<td>还得让 <code>set_sysclk</code> 选回 MCLK，<code>PWR_ANLG2[9]</code> 才会清零</td>
 </tr>
 <tr>
 <td>13</td>

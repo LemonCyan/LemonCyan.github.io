@@ -218,8 +218,8 @@
 </code></pre></div></code></pre>
 <p>看懂两件事就够了。</p>
 <p>第一，Exynos4412 的 I2C 用的是 <strong>S3C2440 那一套控制器</strong>，所以设备树里兼容串写 <code>samsung,s3c2440-i2c</code>，对应 <code>QUIRK_S3C2440</code> 这一档。素材里出现过 <code>compatible = &quot;samsung,s3c2440-i2c&quot;</code> 配 <code>reg = &lt;0x13870000 0x100&gt;</code> 的片段，那是另一路通道的写法，寄存器窗口给的是 <code>0x100</code>；MPU6050 这一路是 <code>0x138B0000</code>。两处地址不冲突，是不同的 I2C 实例。</p>
-<p>第二，<code>QUIRK_POLL</code> 的出现说明这个驱动支持轮询模式。轮询模式下面会反复出现在 <code>master_xfer</code> 的代码里——凡是 <code>if (i2c-&gt;quirks &amp; QUIRK_POLL)</code> 的分支，Exynos4412 都<strong>不</strong>进去，走的是中断。</p>
-<p>控制器对外只有四个寄存器。名字是历史遗留，一直叫 <code>S3C2410_IIC*</code>：</p>
+<p>第二，<code>QUIRK_POLL</code> 的出现说明这个驱动支持轮询模式。轮询模式的代码在 <code>master_xfer</code> 里会反复出现；凡是 <code>if (i2c-&gt;quirks &amp; QUIRK_POLL)</code> 的分支，Exynos4412 都<strong>不</strong>进去，走的是中断。</p>
+<p>控制器常用四个寄存器，外加一个 S3C2440 起才有的 <code>S3C2440_IICLC</code>（0x10，配 SDA 延时和输入滤波）。名字是历史遗留，一直叫 <code>S3C2410_IIC*</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>寄存器</th>
@@ -268,14 +268,20 @@
 <tr>
 <td><code>IICCON</code></td>
 <td>[7]</td>
+<td><code>S3C2410_IICCON_ACKEN</code></td>
 <td>应答使能</td>
-<td>代码注释「使能应答 IICCON 位[7]」</td>
+</tr>
+<tr>
+<td><code>IICCON</code></td>
+<td>[6]</td>
+<td><code>S3C2410_IICCON_TXDIV_16</code> / <code>TXDIV_512</code></td>
+<td>0 选 16 分频，1 选 512 分频</td>
 </tr>
 <tr>
 <td><code>IICCON</code></td>
 <td>[5]</td>
+<td><code>S3C2410_IICCON_IRQEN</code></td>
 <td>中断使能</td>
-<td>代码注释「i2c 中断使能 IICCON 位[5] 设置为 1」</td>
 </tr>
 <tr>
 <td><code>IICCON</code></td>
@@ -286,43 +292,43 @@
 <tr>
 <td><code>IICCON</code></td>
 <td>[3:0]</td>
-<td>发送时钟预分频</td>
-<td>分频值，算法见第十二章</td>
+<td><code>S3C2410_IICCON_SCALE(x)</code></td>
+<td>分频值 <code>divs-1</code>，算法见第十二章</td>
 </tr>
 <tr>
 <td><code>IICSTAT</code></td>
 <td>[7:6]</td>
-<td><code>MASTER_TX</code> / <code>MASTER_RX</code></td>
-<td>主发送 / 主接收模式</td>
+<td><code>S3C2410_IICSTAT_MASTER_TX</code> / <code>MASTER_RX</code></td>
+<td>主发送（11）/ 主接收（10）模式</td>
 </tr>
 <tr>
 <td><code>IICSTAT</code></td>
 <td>[5]</td>
+<td><code>S3C2410_IICSTAT_START</code>（同一位也叫 <code>BUSBUSY</code>）</td>
+<td>置 1 发出 START，清 0 发出 STOP</td>
+</tr>
+<tr>
+<td><code>IICSTAT</code></td>
+<td>[4]</td>
 <td><code>S3C2410_IICSTAT_TXRXEN</code></td>
 <td>收发使能</td>
 </tr>
 <tr>
 <td><code>IICSTAT</code></td>
-<td>[4]</td>
-<td><code>S3C2410_IICSTAT_START</code></td>
-<td>置 1 发出 START，清 0 发出 STOP</td>
+<td>[3]</td>
+<td><code>S3C2410_IICSTAT_ARBITR</code></td>
+<td>仲裁失败</td>
 </tr>
 <tr>
 <td><code>IICSTAT</code></td>
 <td>[0]</td>
 <td><code>S3C2410_IICSTAT_LASTBIT</code></td>
-<td>最近一位的 ACK 状态</td>
-</tr>
-<tr>
-<td><code>IICSTAT</code></td>
-<td>—</td>
-<td><code>S3C2410_IICSTAT_ARBITR</code></td>
-<td>仲裁失败</td>
+<td>最近一位的 ACK 状态，1 表示没收到 ACK</td>
 </tr>
 </tbody>
-</table></div><p>上表的位号不是猜的：<code>IICCON</code> 的 [7][5][4] 三个位在素材代码注释里被明确写过，<code>IICSTAT</code> 的 [7:6]、[4]、[0] 是代码里 <code>stat |= S3C2410_IICSTAT_START; /* 位[4]设置为1 */</code>、<code>stat |= S3C2410_IICSTAT_MASTER_TX;</code>、<code>iicstat &amp; S3C2410_IICSTAT_LASTBIT</code> 三处反推出来的。<strong><code>IICCON</code> 的 [3:0] 预分频位号、<code>IICSTAT</code> 中 <code>ARBITR</code> 的确切位号，素材里没有给出，标注为「未验证」</strong>——写代码时用宏，别手写位运算。</p>
+</table></div><p>上表的位号已对过 linux v3.14 的 <code>drivers/i2c/busses/i2c-s3c2410.c</code> 宏定义：<code>ACKEN (1 &lt;&lt; 7)</code>、<code>TXDIV_16/TXDIV_512 (0/1 &lt;&lt; 6)</code>、<code>IRQEN (1 &lt;&lt; 5)</code>、<code>IRQPEND (1 &lt;&lt; 4)</code>、<code>SCALE(x) ((x) &amp; 0xf)</code>；<code>IICSTAT</code> 的 <code>MASTER_RX (2 &lt;&lt; 6)</code>、<code>MASTER_TX (3 &lt;&lt; 6)</code>、<code>START (1 &lt;&lt; 5)</code>、<code>BUSBUSY (1 &lt;&lt; 5)</code>、<code>TXRXEN (1 &lt;&lt; 4)</code>、<code>ARBITR (1 &lt;&lt; 3)</code>、<code>ASSLAVE (1 &lt;&lt; 2)</code>、<code>LASTBIT (1 &lt;&lt; 0)</code>。<strong><code>START</code> 在 bit5、<code>TXRXEN</code> 在 bit4</strong>，素材注释里「位[4]设置为1」「TXRXEN 位[5]」的说法是错位；写代码时用宏，别手写位运算。</p>
 <h2 id="二硬件连接与引脚配置" tabindex="-1">二、硬件连接与引脚配置 <a class="header-anchor" href="#二硬件连接与引脚配置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>先看原理图。这不是客套话，是从零开始时唯一能确定「挂在哪」的动作。素材给的三条结论，直接决定了后面所有代码：</p>
+<p>先看原理图。这不是客套话，是从零开始确定「挂在哪」的唯一办法。素材给的几条结论直接决定了后面所有代码：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>从图上看出来的</th>
@@ -338,7 +344,7 @@
 </tr>
 <tr>
 <td>中断脚接在哪</td>
-<td><strong>EINT27</strong>，父节点 <code>GPX3</code>，index 3</td>
+<td><strong>GPX3 的第 3 脚</strong>（GPX0~GPX3 这条 wakeup EINT 序列里排 24+3=27，常写成 EINT27）</td>
 <td>节点属性 <code>interrupt-parent = &lt;&amp;gpx3&gt;; interrupts = &lt;3 2&gt;;</code></td>
 </tr>
 <tr>
@@ -352,19 +358,19 @@
 <td>节点名与 <code>reg</code></td>
 </tr>
 </tbody>
-</table></div><p>三条里最容易被跳过的是第三条。AD0 是 MPU6050 的地址选择脚：接 GND 时 7 位地址是 <code>0x68</code>，接 VCC 时是 <code>0x69</code>。这个 0x68 与 MPU6050 内部 <code>WHO_AM_I</code> 寄存器的默认值 <code>0x68</code> 是巧合的一对，别混。<code>WHO_AM_I</code> 是「我是谁」的自报家门寄存器，地址是 <code>0x75</code>；<code>0x68</code> 是它在总线上的门牌号。</p>
+</table></div><p>这几条里最容易被跳过的是第三条。AD0 是 MPU6050 的地址选择脚：接 GND 时 7 位地址是 <code>0x68</code>，接 VCC 时是 <code>0x69</code>。这个 0x68 与 MPU6050 内部 <code>WHO_AM_I</code> 寄存器的默认值 <code>0x68</code> 是巧合的一对，别混。<code>WHO_AM_I</code> 是「我是谁」的自报家门寄存器，地址是 <code>0x75</code>；<code>0x68</code> 是它在总线上的门牌号。</p>
 <p>引脚这一侧，Exynos4412 用的是 pinctrl。I2C5 的两根线在设备树里由 <code>pinctrl-0 = &lt;&amp;i2c5_bus&gt;;</code> 一次性配好复用功能，不用像老平台那样在板级 C 文件里手写 <code>cfg_gpio</code> 回调。素材里那个 S3C2440 版本的写法是：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (i2c-&gt;pdata-&gt;cfg_gpio)   <span class="hljs-comment">// 配置 gpio，初始化为 I2C 功能</span>
         i2c-&gt;pdata-&gt;cfg_gpio(to_platform_device(i2c-&gt;dev));
 <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (IS_ERR(i2c-&gt;pctrl) &amp;&amp; s3c24xx_i2c_parse_dt_gpio(i2c))
         <span class="hljs-keyword">return</span> -EINVAL;
 </code></pre></div></code></pre>
-<p>两类平台走两条路，最终效果一样：把 SDA/SCL 两根脚从普通 GPIO 切成 I2C 复用功能，并且打开内部/外部上拉。Exynos4412 走的是 <code>devm_pinctrl_get_select_default()</code> 这条，<code>pinctrl-0</code> 里的 <code>i2c5_bus</code> 节点负责具体的引脚号与上拉配置。<strong><code>i2c5_bus</code> 里到底配了哪两个 pin、上拉强度多少，素材原文未给出</strong>，需要查 <code>arch/arm/boot/dts/exynos4412-pinctrl.dtsi</code> 一类文件确认，本文标注「未验证」。</p>
+<p>两类平台走两条路，最终效果一样：把 SDA/SCL 两根脚从普通 GPIO 切成 I2C 复用功能，并且打开上拉。Exynos4412 走的是 <code>devm_pinctrl_get_select_default()</code> 这条，<code>pinctrl-0</code> 里的 <code>i2c5_bus</code> 负责具体的引脚号与上拉配置。按 v3.14 的 <code>arch/arm/boot/dts/exynos4x12-pinctrl.dtsi</code>，<code>i2c5_bus</code> 配的是 <code>gpb-2</code>、<code>gpb-3</code> 两根脚：<code>samsung,pin-function = &lt;3&gt;</code>（I2C5 复用）、<code>samsung,pin-pud = &lt;3&gt;</code>（内部上拉）、<code>samsung,pin-drv = &lt;0&gt;</code>。<code>pin-pud</code> 的 3 在三星 pinctrl 绑定里就是 up；这两根脚哪根是 SDA、哪根是 SCL 以原理图为准。</p>
 <p><code>SDA</code> 上的边沿延时由设备树属性 <code>samsung,i2c-sda-delay</code> 控制，素材给的是 <code>&lt;100&gt;</code>，单位 ns。它落到驱动里是：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* s3c24xx_i2c_parse_dt() 中 */</span>
 i2c-&gt;pdata-&gt;sda_delay = ...
 </code></pre></div></code></pre>
-<p>这个值最终喂给 <code>i2c-&gt;tx_setup</code>，在每次写完数据字节后 <code>ndelay(i2c-&gt;tx_setup)</code> 用。100 ns 是个保守值，意思是「数据摆到 SDA 上之后，等 100 ns 再让时钟动」，防止从机采样窗口踩到边沿。</p>
+<p>这个值在 v3.14 里落到 <code>pdata-&gt;sda_delay</code>，由 <code>s3c24xx_i2c_clockrate()</code> 换算后写进 <code>S3C2440_IICLC</code>（0x10）的 SDA 延时档位并打开输入滤波（<code>S3C2410_IICLC_FILTER_ON</code>）。档位只有 0/5/10/15 ns 四档，取不超过设定值的最大档。它和 <code>i2c-&gt;tx_setup</code> 不是一回事：<code>tx_setup</code> 在 probe 里写死为 50，<code>message_start()</code> 和写数据后的 <code>ndelay(i2c-&gt;tx_setup)</code> 用的就是这个固定值。素材给的 100 ns 按 66MHz 时钟算（假设值见第十二章）落在 10 ns 档。</p>
 <h2 id="三驱动的分层控制器驱动与设备驱动" tabindex="-1">三、驱动的分层：控制器驱动与设备驱动 <a class="header-anchor" href="#三驱动的分层控制器驱动与设备驱动"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>I2C 驱动开发的工作量，按层切是四份。素材原文列得很清楚，直接照录并补上「这一层在哪、谁写」：</p>
 <div class="table-wrap"><table><thead>
@@ -407,7 +413,7 @@ i2c-&gt;pdata-&gt;sda_delay = ...
 </tr>
 </tbody>
 </table></div><p>前两条是总线驱动，后两条是设备驱动。</p>
-<p>这句话值得停一下。素材原文还有一段话说得比教材直白：内核和芯片提供商已经把 I2C 驱动的框架、以及框架底层与硬件相关的代码实现都给你了；剩下的只是针对挂在 I2C 两根线上的设备（device）去写具体设备驱动。这里的「设备」指的是硬件接口外面挂的芯片，<strong>不是硬件接口本身</strong>。SoC 的 I2C 接口本身的驱动，才是总线驱动。</p>
+<p>素材原文有一段话说得直白：内核和芯片提供商已经把 I2C 驱动的框架、以及框架底层与硬件相关的代码实现都给你了；剩下的只是针对挂在 I2C 两根线上的设备（device）去写具体设备驱动。这里的「设备」指的是硬件接口外面挂的芯片，<strong>不是硬件接口本身</strong>。SoC 的 I2C 接口本身的驱动，才是总线驱动。</p>
 <p>所以整条链是：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>应用层 open/ioctl/write/read
       │
@@ -489,7 +495,7 @@ subsys_initcall(i2c_adap_s3c_init);
 }
 module_exit(i2c_adap_s3c_exit);
 </code></pre></div></code></pre>
-<p>注意 <code>subsys_initcall</code>，不是 <code>module_init</code>。适配器驱动必须在设备驱动之前就绪，所以它挂在比 <code>module_init</code> 更早的初始化段上。这也解释了一个常见困惑：为什么你的 <code>i2c_driver</code> 模块一 <code>insmod</code> 就 probe 了——因为适配器早就在那儿等着了。</p>
+<p>注意 <code>subsys_initcall</code>，不是 <code>module_init</code>。适配器驱动必须在设备驱动之前就绪，所以它挂在比 <code>module_init</code> 更早的初始化段上。这也解释了一个常见困惑：为什么你的 <code>i2c_driver</code> 模块一 <code>insmod</code> 就 probe 了，因为适配器早就在那儿等着了。</p>
 <h2 id="五board-文件里怎么注册-i2c-设备" tabindex="-1">五、board 文件里怎么注册 I2C 设备 <a class="header-anchor" href="#五board-文件里怎么注册-i2c-设备"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这一章讲的是<strong>老写法</strong>，但它必须讲，因为「从零到跑通」在很多板子上仍然是从这里开始的，而且它能解释清楚设备树那套到底替代了什么。</p>
 <p>没有设备树的年代，从设备信息写在板级 C 文件里，像这样：</p>
@@ -579,7 +585,7 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">i2c_board_info</span>   <span class="hljs-title">board_info</span>;</span>
 };
 </code></pre></div></code></pre>
-<p>设备树普及之后，这条路基本没人走了。核心改成扫节点：<code>i2c_register_adapter()</code> 在扫完静态链表之后，会调 <code>of_i2c_register_devices()</code>，由它遍历控制器节点下的所有子节点，每个子节点调 <code>of_i2c_get_board_info()</code> 解析出一个 <code>i2c_board_info</code>，再喂给 <code>i2c_new_device()</code>。</p>
+<p>设备树普及之后，这条路基本没人走了。核心改成扫节点：<code>i2c_register_adapter()</code> 在扫完静态链表之后，会调 <code>of_i2c_register_devices()</code>，由它遍历控制器节点下的所有子节点，每个子节点调 <code>of_i2c_get_board_info()</code> 解析出一个 <code>i2c_board_info</code>，再喂给 <code>i2c_new_device()</code>。（这是 4.x/5.x 的形态：v3.14 的 <code>i2c-core.c</code> 里 <code>of_i2c_register_devices()</code> 直接遍历控制器子节点，由 <code>of_i2c_register_device()</code> 解析 <code>reg</code> 后调 <code>i2c_new_device()</code>，既没有 <code>i2c-bus</code> 中间层，也没有 <code>of_i2c_get_board_info()</code> 这个函数。）</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">of_i2c_register_devices</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> i2c_adapter *adap)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">device_node</span> *<span class="hljs-title">bus</span>, *<span class="hljs-title">node</span>;</span>
@@ -666,7 +672,7 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-type">int</span>             irq;
 };
 </code></pre></div></code></pre>
-<p>填哪些字段，看下面的对照表。这张表是本篇最该抄下来的东西之一：</p>
+<p>填哪些字段，看下面的对照表：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
@@ -725,7 +731,7 @@ arch_initcall(smdkc100_i2c_init);
 <td>一般不需要</td>
 </tr>
 </tbody>
-</table></div><p><code>type</code> 这一格要加重。它直接决定 <code>client-&gt;name</code>，而 <code>i2c_device_match()</code> 拿 <code>client-&gt;name</code> 去和 <code>i2c_driver.id_table</code> 里的名字比。名字差一个字母，<code>probe</code> 就不会被调用，并且在 <code>/sys</code> 下看起来一切正常——设备在、驱动在，就是不绑。这是本篇排障问答里问得最多的一条。</p>
+</table></div><p><code>type</code> 这一格要加重。它直接决定 <code>client-&gt;name</code>，而 <code>i2c_device_match()</code> 拿 <code>client-&gt;name</code> 去和 <code>i2c_driver.id_table</code> 里的名字比。名字差一个字母，<code>probe</code> 就不会被调用，并且在 <code>/sys</code> 下看起来一切正常：设备在、驱动在，就是不绑。这是本篇排障问答里问得最多的一条。</p>
 <p><code>addr</code> 这一格的坑在于读写位。总线上实际传输的第一个字节是 <code>(addr &lt;&lt; 1) | rw</code>，但你填 <code>addr</code> 时<strong>只填 7 位本体</strong>，<code>0x68</code> 就是 <code>0x68</code>，不是 <code>0xD0</code>。代码里移位这一步是适配器驱动替你做的：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> addr = (msg-&gt;addr &amp; <span class="hljs-number">0x7f</span>) &lt;&lt; <span class="hljs-number">1</span>;
 </code></pre></div></code></pre>
@@ -949,6 +955,7 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
+<p>（上面这段摘录与 linux 3.14 主线有几处出入，照抄时注意：1）<code>adap.class</code> 在 3.14 是 <code>I2C_CLASS_HWMON | I2C_CLASS_SPD</code>，<code>I2C_CLASS_DEPRECATED</code> 是后来的内核才加的宏，3.14 头文件里没有；2）主线用 <code>clk_prepare_enable()</code> 配 <code>clk_disable_unprepare()</code>，摘录里 <code>clk_disable()</code> 与 <code>clk_unprepare()</code> 分开写，成功路径会少一次 unprepare；3）<code>platform_set_drvdata()</code> 和 <code>pm_runtime_enable(&amp;pdev-&gt;dev)</code>、<code>pm_runtime_enable(&amp;i2c-&gt;adap.dev)</code> 在 <code>i2c_add_numbered_adapter()</code> 成功之后。厂商 BSP 如果改过这些地方，以它自己的源码为准。）</p>
 <p>八步拆开：</p>
 <ol>
 <li>拿板级数据。设备树平台跳过这步，改由 <code>s3c24xx_i2c_parse_dt()</code> 从属性解析。</li>
@@ -991,7 +998,8 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>            sys_i2c_cfg;
 };
 </code></pre></div></code></pre>
-<p>四个游标要分清：<code>msg</code> 是当前数据包指针，<code>msg_num</code> 是剩余包数（传完一包减到 0 就唤醒等待队列），<code>msg_idx</code> 是已完成的包数，<code>msg_ptr</code> 是当前包内的字节偏移。<code>state</code> 是中断处理器的工作状态机，五态流转构成整条传输。</p>
+<p>四个游标要分清：<code>msg</code> 是当前 msg 的指针；<code>msg_num</code> 是本次传输的 msg 总数，不是剩余数，<code>is_lastmsg()</code> 用 <code>msg_idx &gt;= msg_num - 1</code> 判断是否到最后一条；<code>msg_idx</code> 是已完成的 msg 数；<code>msg_ptr</code> 是当前 msg 内的字节偏移。整次传输结束（最后一包发了 STOP 或出错）时，<code>master_complete()</code> 先把 <code>msg_num</code> 清 0 再 <code>wake_up()</code>，等待队列的条件才会成立。<code>state</code> 是中断处理器的工作状态机，五态流转构成整条传输。</p>
+<p>（这个结构体比 v3.14 主线多出 <code>sysreg</code>/<code>sys_i2c_cfg</code> 两个字段，那是后来的 Exynos7 一类平台加系统寄存器配置时补的；v3.14 里到 <code>pctrl</code> 为止，另外还有一个 <code>suspended:1</code> 位。）</p>
 <p><code>pdata</code> 对应的是 <code>s3c2410_platform_i2c</code>，非设备树平台的参数入口：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">s3c2410_platform_i2c</span> {</span>
         <span class="hljs-type">int</span>             bus_num;    <span class="hljs-comment">// I2C 控制器编号</span>
@@ -1003,7 +1011,7 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-type">void</span>    (*cfg_gpio)(<span class="hljs-keyword">struct</span> platform_device *dev);  <span class="hljs-comment">// 把引脚复用成 I2C</span>
 };
 </code></pre></div></code></pre>
-<p><code>cfg_gpio</code> 这个回调在设备树平台是废弃的，靠 pinctrl 替代。<code>bus_num</code> 却是关键：它就是 <code>/dev/i2c-N</code> 里的那个 N，也是 <code>i2c_board_info</code> 里 <code>busnum</code> 匹配的键。素材里 MPU6050 挂通道 5，所以 <code>bus_num</code> 是 5，设备节点是 <code>i2c@138b0000</code>。</p>
+<p><code>cfg_gpio</code> 这个回调在设备树平台是废弃的，靠 pinctrl 替代。<code>bus_num</code> 是 <code>/dev/i2c-N</code> 里的那个 N，也是 <code>i2c_board_info</code> 里 <code>busnum</code> 匹配的键；但设备树平台下 <code>s3c24xx_i2c_parse_dt()</code> 会把它设成 <code>-1</code>（动态分配），<code>i2c_add_numbered_adapter()</code> 见到 <code>nr == -1</code> 就走动态编号。它在板上显示成 <code>i2c-5</code>，是因为 0x138B0000 排在 Exynos4412 的 I2C 控制器序列第 6 个、前面 5 路先注册，不是因为设备树里写了 5。非设备树平台（板级 pdata）才由你显式给 <code>bus_num</code>。</p>
 <h2 id="八寄存器映射与初始化" tabindex="-1">八、寄存器映射与初始化 <a class="header-anchor" href="#八寄存器映射与初始化"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>i2c-&gt;regs</code> 到手之后，<code>s3c24xx_i2c_init()</code> 负责让控制器进入可工作的初始状态。就三件事：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">s3c24xx_i2c_init</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> s3c24xx_i2c *i2c)</span>
@@ -1045,22 +1053,21 @@ arch_initcall(smdkc100_i2c_init);
 <tr>
 <td>1</td>
 <td><code>writeb(pdata-&gt;slave_addr, regs + IICADD)</code></td>
-<td>万一这根总线被别的控制器当从机访问，得有个门牌号</td>
+<td>本控制器作为从机被访问时的自身地址，默认 0</td>
 </tr>
 <tr>
 <td>2</td>
-<td><code>writel(0, regs + IICCON)</code>、<code>writel(0, regs + IICSTAT)</code></td>
-<td>清掉上电残留的应答使能、模式位、START 位、中断挂起</td>
+<td><code>writel(IRQEN | ACKEN, regs + IICCON)</code></td>
+<td>打开中断使能和应答使能，分频位由下一步补</td>
 </tr>
 <tr>
 <td>3</td>
 <td><code>s3c24xx_i2c_clockrate(i2c, &amp;freq)</code></td>
-<td>算分频，把结果写进 <code>IICCON</code> 低四位</td>
+<td>算分频，把 <code>divs-1</code> 写进 <code>IICCON[3:0]</code>，必要时置 bit6 选 512 分频</td>
 </tr>
 </tbody>
-</table></div><p>第 2 步不能省。<code>IICCON</code> 的 bit[4] 是中断挂起标志，如果上电时它是脏的，你 <code>devm_request_irq()</code> 注册完中断会立刻进一次处理函数，而那时 <code>i2c-&gt;state</code> 还是 <code>STATE_IDLE</code>，中断处理函数会走 <code>dev_dbg(i2c-&gt;dev, &quot;IRQ: error i2c-&gt;state == IDLE\n&quot;)</code> 然后清标志退出。这一次多余的进入不致命，但会让人以为「中断在乱跳」。</p>
-<p>第 3 步函数体素材未给出，本文按 <code>IICCON</code> 低四位分频的常见实现写公式，见第十二章。<strong><code>s3c24xx_i2c_clockrate()</code> 的内部代码本文未取得原文，标「未验证」</strong>。</p>
-<p>还有一处容易忽略：<code>i2c-&gt;adap.retries = 2</code>。这个值是重试次数，出现在 <code>master_xfer</code> 的循环上限里。传输遇到 <code>-EAGAIN</code>（总线被占用拿不到）时会重试两次，每次之间 <code>udelay(100)</code>。两次都拿不到就返回 <code>-EREMOTEIO</code>。</p>
+</table></div><p>上面代码块里「<code>IICCON</code> 清零、<code>IICSTAT</code> 清零」那两行与 v3.14 主线不符：主线 <code>s3c24xx_i2c_init()</code> 写进 <code>IICCON</code> 的是 <code>S3C2410_IICCON_IRQEN | S3C2410_IICCON_ACKEN</code>，并不碰 <code>IICSTAT</code>（模式位和收发使能是每次 <code>message_start()</code> 现设的）；只有 <code>clockrate()</code> 失败时才把 <code>IICCON</code> 写 0。v3.14 的 <code>s3c24xx_i2c_clockrate()</code> 就在 <code>drivers/i2c/busses/i2c-s3c2410.c</code> 里，算法见第十二章。</p>
+<p>还有一处容易忽略：<code>i2c-&gt;adap.retries = 2</code>。这个值是 <code>s3c24xx_i2c_xfer()</code> 里 <code>for (retry = 0; retry &lt; adap-&gt;retries; retry++)</code> 的上限，也就是 <code>doxfer()</code> 总共只调用 2 次（首次加 1 次重试），每次 <code>-EAGAIN</code> 后 <code>udelay(100)</code>。2 次都还是 <code>-EAGAIN</code> 就返回 <code>-EREMOTEIO</code>。</p>
 <h2 id="九i2c_algorithm-的实现master_xfer" tabindex="-1">九、i2c_algorithm 的实现：master_xfer <a class="header-anchor" href="#九i2c_algorithm-的实现master_xfer"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>i2c_algorithm</code> 有三个函数指针，Adaptor 侧只实现两个：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">i2c_algorithm</span> <span class="hljs-title">s3c24xx_i2c_algorithm</span> =</span> {
@@ -1112,6 +1119,7 @@ arch_initcall(smdkc100_i2c_init);
 }
 </code></pre></div></code></pre>
 <p><code>adap-&gt;algo_data</code> 就是 probe 里那句 <code>i2c-&gt;adap.algo_data = i2c;</code> 存进去的。这是从通用类型拿回私有类型的标准手法，不用 <code>container_of</code>。</p>
+<p>（v3.14 主线的 <code>s3c24xx_i2c_xfer()</code> 不是这样：它开头是 <code>pm_runtime_get_sync(&amp;adap-&gt;dev)</code> + <code>clk_prepare_enable(i2c-&gt;clk)</code>，退出时 <code>clk_disable_unprepare()</code> + <code>pm_runtime_put()</code>；上面摘录的 <code>clk_enable()</code>/<code>clk_disable()</code> 是更早版本的写法。厂商 BSP 没改的那部分以主线为准。）</p>
 <p>第二层，<code>s3c24xx_i2c_doxfer()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">s3c24xx_i2c_doxfer</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> s3c24xx_i2c *i2c,
                               <span class="hljs-keyword">struct</span> i2c_msg *msgs, <span class="hljs-type">int</span> num)</span>
@@ -1164,14 +1172,15 @@ arch_initcall(smdkc100_i2c_init);
         <span class="hljs-keyword">return</span> ret;
 }
 </code></pre></div></code></pre>
-<p><code>wait_event_timeout(i2c-&gt;wait, i2c-&gt;msg_num == 0, HZ * 5)</code> 这一行是理解整个驱动的钥匙。<strong>它就是素材里那句「<code>i2c_transfer()</code> 只发送第一个 msg 的第一个字节，然后就阻塞」的落点</strong>。内核版本里 <code>HZ * 5</code> 是按 jiffies 计的 5 秒超时；素材原文只写了 <code>wait_event_timeout</code> 进入阻塞状态，没给超时值。</p>
+<p><code>wait_event_timeout(i2c-&gt;wait, i2c-&gt;msg_num == 0, HZ * 5)</code> 这一行是理解整个驱动的钥匙。<strong>它就是素材里那句「<code>i2c_transfer()</code> 只发送第一个 msg 的第一个字节，然后就阻塞」的落点</strong>，不过发出去的其实是第一个 msg 的从地址字节（写进 <code>IICDS</code> 的是地址），数据由中断继续推。<code>HZ * 5</code> 是按 jiffies 计的 5 秒超时；素材原文只写了 <code>wait_event_timeout</code> 进入阻塞状态，没给超时值。</p>
+<p>（对照 v3.14 主线：<code>s3c24xx_i2c_doxfer()</code> 在 <code>wait_event_timeout()</code> 之后只有 <code>s3c24xx_i2c_wait_idle(i2c)</code>，没有 <code>s3c24xx_i2c_disable_bus()</code> 调用，<code>out:</code> 处也没有 <code>i2c-&gt;state = STATE_IDLE;</code>；<code>s3c24xx_i2c_disable_bus()</code> 是后来内核才加的。摘录里多出的那两行与 3.14 不符，<code>suspended</code> 判断也只在主线里有。）</p>
 <p>把它讲透：</p>
 <ul>
 <li>调用方（你的 <code>mpu6050_read_byte()</code>）线程在这里睡下去。</li>
 <li>控制器此时已经把从地址 + 读写位推出去了，正在等从机回 ACK。</li>
 <li>从机回 ACK（或回数据）触发中断，中断处理函数进 <code>i2c_s3c_irq_nextbyte()</code>，一个字节一个字节把剩下的全推完。</li>
 <li>全部推完时调 <code>s3c24xx_i2c_stop()</code> → <code>s3c24xx_i2c_master_complete()</code> → <code>wake_up</code>。</li>
-<li><code>wake_up</code> 让 <code>msg_num</code> 归零，条件成立，<code>wait_event_timeout</code> 返回，调用方线程被唤醒。</li>
+<li><code>master_complete()</code> 先把 <code>msg_num</code> 置 0 再 <code>wake_up()</code>，<code>wait_event_timeout</code> 的条件成立返回，调用方线程被唤醒。</li>
 </ul>
 <p>所以一次 <code>i2c_transfer()</code> 是「前台一个字节 + 中断推完剩下的 + 睡到中断叫醒」的模式。这是本控制器驱动的核心设计，不是缺陷。</p>
 <p>第三层，<code>s3c24xx_i2c_message_start()</code>。这个函数只做传输的起手式：设模式、发地址、拉 START。</p>
@@ -1221,10 +1230,10 @@ arch_initcall(smdkc100_i2c_init);
         }
 }
 </code></pre></div></code></pre>
-<p>三个细节别漏。</p>
-<p><code>ndelay(i2c-&gt;tx_setup)</code> 的位置在写 <code>IICDS</code> 之后、写 <code>IICSTAT</code> 之前。注释说明得很清楚：写数据寄存器会让第一个 bit 出现在 SDA 上，而中断一应答 SCL 就会变化，所以要等一下，保证数据建立时间。<code>tx_setup</code> 初值是 50（ns），可由 <code>samsung,i2c-sda-delay</code> 覆盖。</p>
+<p>三个细节别漏。先纠正代码块注释里的位号：<code>S3C2410_IICSTAT_START</code> 是 <code>(1 &lt;&lt; 5)</code>（bit5），<code>S3C2410_IICSTAT_TXRXEN</code> 是 <code>(1 &lt;&lt; 4)</code>（bit4）；代码块的 <code>// 4. 位[4] 置 1</code> 是素材的笔误，宏本身是对的。</p>
+<p><code>ndelay(i2c-&gt;tx_setup)</code> 的位置在写 <code>IICDS</code> 之后、写 <code>IICSTAT</code> 之前。注释说明得很清楚：写数据寄存器会让第一个 bit 出现在 SDA 上，而中断一应答 SCL 就会变化，所以要等一下，保证数据建立时间。<code>tx_setup</code> 在 probe 里固定赋 50（ns），v3.14 的 <code>samsung,i2c-sda-delay</code> 并不会覆盖它，那个属性走 <code>pdata-&gt;sda_delay</code> → <code>IICLC</code>，见第二章。</p>
 <p><code>iiccon</code> 是<strong>先读后写</strong>的。读出当前值（含分频、应答使能等），暂存，写 <code>IICSTAT</code>，再原样写回 <code>IICCON</code>。原因在硬件：写 <code>IICCON</code> 的动作会清除中断挂起标志，如果不小心把其它位写坏，分频就乱了。素材原文用 <code>iiccon, %08lx</code> 的调试打印点出了这一读一写。</p>
-<p><code>I2C_M_REV_DIR_ADDR</code> 这个分支是给协议畸形场景用的——极少数器件要求读写位反着来。正常情况下 <code>addr</code> 就按常规拼。</p>
+<p><code>I2C_M_REV_DIR_ADDR</code> 这个分支是给协议畸形场景用的，极少数器件要求读写位反着来。正常情况下 <code>addr</code> 就按常规拼。</p>
 <h2 id="十一次传输的寄存器操作序列" tabindex="-1">十、一次传输的寄存器操作序列 <a class="header-anchor" href="#十一次传输的寄存器操作序列"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>把前两层的代码串成时序，一次「写一个字节然后读一个字节」的完整动作是这样。以 MPU6050 的 <code>who_am_i</code> 读为例（先写寄存器地址 <code>0x75</code>，再读回 1 字节）：</p>
 <div class="table-wrap"><table><thead>
@@ -1276,13 +1285,13 @@ arch_initcall(smdkc100_i2c_init);
 <td>7</td>
 <td>同上</td>
 <td>写模式（主发送）</td>
-<td><code>IICSTAT</code> = `TXRXEN</td>
+<td><code>IICSTAT</code> = <code>TXRXEN | MASTER_TX</code></td>
 </tr>
 <tr>
 <td>8</td>
 <td>同上</td>
 <td>写从地址 + 写方向</td>
-<td><code>IICDS</code> = `(0x68 &lt;&lt; 1)</td>
+<td><code>IICDS</code> = <code>(0x68 &lt;&lt; 1) | 0</code> = <code>0xD0</code></td>
 </tr>
 <tr>
 <td>9</td>
@@ -1293,8 +1302,8 @@ arch_initcall(smdkc100_i2c_init);
 <tr>
 <td>10</td>
 <td>同上</td>
-<td>置 START</td>
-<td><code>IICSTAT</code></td>
+<td>置 START（bit5）</td>
+<td><code>IICSTAT</code> 的 <code>START</code> 位置 1</td>
 </tr>
 <tr>
 <td>11</td>
@@ -1335,8 +1344,8 @@ arch_initcall(smdkc100_i2c_init);
 <tr>
 <td>17</td>
 <td>中断</td>
-<td>第二个包为读，`addr</td>
-<td>= 1<code>→</code>0xD1`</td>
+<td>第二个包为读，<code>addr</code> 的读写位置 1 → <code>0xD1</code></td>
+<td><code>IICDS</code> = <code>0xD1</code></td>
 </tr>
 <tr>
 <td>18</td>
@@ -1347,25 +1356,25 @@ arch_initcall(smdkc100_i2c_init);
 <tr>
 <td>19</td>
 <td>中断</td>
-<td><code>STATE_READ</code>：<code>readb(IICDS)</code> 取回字节</td>
-<td>写入 <code>msg-&gt;buf[0]</code></td>
+<td>地址 ACK 后 <code>STATE_START → STATE_READ</code>，进 <code>prepare_read</code>：<code>is_msglast()</code> 成立且是末包 → <code>disable_ack()</code></td>
+<td><code>IICCON</code> bit[7] = 0</td>
 </tr>
 <tr>
 <td>20</td>
 <td>中断</td>
-<td>是末包末字节 → <code>disable_ack()</code></td>
-<td><code>IICCON</code> bit[7] = 0</td>
+<td>硬件收完字节后的 <code>STATE_READ</code>：<code>readb(IICDS)</code> 取回字节</td>
+<td>写入 <code>msg-&gt;buf[0]</code></td>
 </tr>
 <tr>
 <td>21</td>
 <td>中断</td>
-<td><code>s3c24xx_i2c_stop()</code> → 写 STOP</td>
-<td><code>IICSTAT</code> 清 <code>START</code></td>
+<td>同一 <code>STATE_READ</code> 里 <code>is_msgend()</code> 成立且是末包 → <code>s3c24xx_i2c_stop()</code> 写 STOP</td>
+<td><code>IICSTAT</code> 清 <code>START</code>（bit5）</td>
 </tr>
 <tr>
 <td>22</td>
 <td>中断</td>
-<td><code>master_complete()</code> → <code>wake_up()</code></td>
+<td><code>master_complete()</code> 把 <code>msg_num</code> 清 0 再 <code>wake_up()</code></td>
 <td><code>msg_num = 0</code></td>
 </tr>
 <tr>
@@ -1375,8 +1384,8 @@ arch_initcall(smdkc100_i2c_init);
 <td>—</td>
 </tr>
 </tbody>
-</table></div><p>第 8 步那个 <code>0xD0</code> 是整张表里最容易翻车的数字。<code>0x68 &lt;&lt; 1 = 0xD0</code>，写方向时最低位是 0；读方向时 <code>0xD1</code>。而 <code>msg-&gt;addr</code> 里存的<strong>始终是 <code>0x68</code></strong>。你在 <code>i2c_msg</code> 里写 <code>0xD0</code>，适配器会再左移一次变成 <code>0x1A0</code>，<code>&amp; 0x7f</code> 之后变 <code>0x20</code>，于是总线上去找一个不存在的 <code>0x20</code>，回 NAK，<code>i2c_transfer()</code> 返回 <code>-ENXIO</code>。这个错误在排障问答里排第二常见。</p>
-<p>第 23 步之后还有两件事，在 <code>doxfer()</code> 的尾部：<code>s3c24xx_i2c_wait_idle()</code> 等总线真正空下来，<code>s3c24xx_i2c_disable_bus()</code> 关收发使能。不关的话，控制器会一直占着 SDA/SCL 不放，下次传输 <code>set_master()</code> 拿不到总线，返回 <code>-EAGAIN</code>，重试两次后 <code>-EREMOTEIO</code>。</p>
+</table></div><p>第 8 步那个 <code>0xD0</code> 是整张表里最容易翻车的数字。<code>0x68 &lt;&lt; 1 = 0xD0</code>，写方向时最低位是 0；读方向时 <code>0xD1</code>。而 <code>msg-&gt;addr</code> 里存的<strong>始终是 <code>0x68</code></strong>。你在 <code>i2c_msg</code> 里写 <code>0xD0</code>，适配器会先 <code>&amp; 0x7f</code> 再左移：<code>(0xD0 &amp; 0x7f) &lt;&lt; 1 = 0xA0</code>，总线上找的是 7 位地址 <code>0x50</code>，不是 <code>0x68</code>，从机不回 ACK，<code>i2c_transfer()</code> 返回 <code>-ENXIO</code>。这个错误在排障问答里排第二常见。</p>
+<p>第 23 步之后，<code>doxfer()</code> 尾部还有 <code>s3c24xx_i2c_wait_idle()</code>：v3.14 里它轮询 <code>IICSTAT</code> 的 <code>START</code>/<code>BUSBUSY</code> 位（同一个 bit5），最长等 5000us，超时打 <code>timeout waiting for bus idle</code> 警告。v3.14 的 <code>doxfer()</code> 没有 <code>s3c24xx_i2c_disable_bus()</code>，也没有在 <code>out:</code> 复位 <code>state</code>，上面代码块里那三行是较新内核的写法。总线如果一直 BUSY，下一次 <code>set_master()</code> 轮询 400 次（每次 msleep(1)）拿不到就返回 <code>-ETIMEDOUT</code>，<code>doxfer()</code> 转成 <code>-EAGAIN</code>，<code>xfer()</code> 重试完返回 <code>-EREMOTEIO</code>。</p>
 <h2 id="十一中断处理与传输完成判定" tabindex="-1">十一、中断处理与传输完成判定 <a class="header-anchor" href="#十一中断处理与传输完成判定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>中断处理器是这套驱动的发动机。两个函数：入口 <code>s3c24xx_i2c_irq()</code>，干活的 <code>i2c_s3c_irq_nextbyte()</code>。</p>
 <p>入口先做异常兜底：</p>
@@ -1601,19 +1610,19 @@ arch_initcall(smdkc100_i2c_init);
 </tr>
 <tr>
 <td><code>STATE_READ</code></td>
-<td>非末字节</td>
-<td><code>STATE_READ</code></td>
-<td>收下字节</td>
+<td><code>is_msglast()</code>（<code>msg_ptr == len-1</code>，地址阶段 <code>msg_ptr=0</code> 也算）且为末包</td>
+<td>继续</td>
+<td><code>prepare_read</code> 里 <code>disable_ack()</code>，让最后一个字节回 NACK</td>
 </tr>
 <tr>
 <td><code>STATE_READ</code></td>
-<td>末字节且末包</td>
+<td>收完最后一个字节（<code>is_msgend</code> 成立）且为末包</td>
 <td><code>out_ack</code></td>
-<td><code>disable_ack()</code> + <code>stop(0)</code></td>
+<td><code>stop(0)</code></td>
 </tr>
 <tr>
 <td><code>STATE_READ</code></td>
-<td>末字节非末包</td>
+<td>收完当前包但还有下一包</td>
 <td><code>STATE_READ</code></td>
 <td><code>msg++</code> 继续收</td>
 </tr>
@@ -1622,7 +1631,7 @@ arch_initcall(smdkc100_i2c_init);
 <p><strong>成功分支不带 <code>LASTBIT</code></strong>：末包末字节正常推进到 <code>stop(0)</code>，<code>stop()</code> 内部走 <code>master_complete()</code> → <code>wake_up()</code>，睡在 <code>wait_event_timeout</code> 上的线程被叫醒，<code>msg_num == 0</code> 条件成立，<code>doxfer()</code> 返回 <code>i2c-&gt;msg_idx</code>。上层 <code>i2c_transfer()</code> 返回的就是「成功执行了几个 msg」。</p>
 <p>还有个坑在 <code>STATE_WRITE</code> 的 <code>I2C_M_NOSTART</code> 分支。如果下一包既要求不重发 START，又是读方向，驱动会直接 <code>stop(-EINVAL)</code>，注释写得很直白：「控制器换方向时会强制我们发新的 START，做不到」。所以在 s3c2410 系列控制器上，<code>I2C_M_NOSTART</code> 只能用于「连写」，不能用于「写转读」。</p>
 <h2 id="十二时钟与速率的配置" tabindex="-1">十二、时钟与速率的配置 <a class="header-anchor" href="#十二时钟与速率的配置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>SCL 频率由 <code>IICCON</code> 低四位分频决定。设备树里给的是目标值，驱动算出来的实际值和它有出入，原因是整数除法要取整。</p>
+<p>SCL 频率由 <code>IICCON</code> 的 bit6 和低四位分频决定。设备树里给的是目标值，驱动算出来的实际值和它有出入，原因是取整和两种分频基数。</p>
 <p>素材给的属性与取值：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1658,25 +1667,31 @@ arch_initcall(smdkc100_i2c_init);
 <td>100 ns</td>
 </tr>
 </tbody>
-</table></div><p>MPU6050 那一档的 20 kHz 值得注意：标准模式是 100 kHz，快速模式是 400 kHz，20 kHz 远低于标准模式。为什么这么慢，素材没解释（<strong>原文未标注原因</strong>）。工程上的考虑无非几种：排线长、上拉电阻配大了导致边沿太缓、或者调试阶段先求稳再提速。跑通之后你可以试着提到 100000，如果不稳再退回。</p>
-<p>分频怎么算。S3C2410 系列控制器的公式形态是：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>IICCON[3:0] = (PCLK / (目标频率 × 16)) - 1
-实际频率    = PCLK / ((IICCON[3:0] + 1) × 16)
+</table></div><p>MPU6050 那一档的 20 kHz 偏慢：标准模式是 100 kHz，快速模式是 400 kHz，20 kHz 远低于标准模式。为什么这么慢，素材没解释（<strong>原文未标注原因</strong>）。工程上的考虑无非几种：排线长、上拉电阻配大了导致边沿太缓、或者调试阶段先求稳再提速。跑通之后你可以试着提到 100000，如果不稳再退回。</p>
+<p>分频怎么算。v3.14 的 <code>s3c24xx_i2c_calcdivisor()</code> 不是一句 <code>PCLK/(16×freq)-1</code> 能概括的，它有两种分频基数：</p>
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>raw = clkin(KHz) / 目标频率(KHz)
+若 raw &gt; 16×16：div1 = 512（IICCON bit6 置 1，TXDIV_512）
+否则         ：div1 = 16 （IICCON bit6 清 0，TXDIV_16）
+divs = ceil(raw / div1)，限制在 1..17
+IICCON[3:0] = divs - 1
+实际频率 = clkin / (divs × div1)
 </code></pre></div></code></pre>
-<p><code>-1</code> 不能省，<code>+1</code> 也不能省：那四位存的是分频系数减一。</p>
+<p><code>IICCON[3:0]</code> 存的是 <code>divs-1</code>，bit6 决定 16 还是 512 分频。</p>
 <p>举个算例，假设 PCLK 是 66 MHz，目标 100 kHz：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>分频系数 = 66,000,000 / (100,000 × 16) = 41.25 → 取 41
-IICCON[3:0] = 41 - 1 = 40 = 0x28
-实际频率 = 66,000,000 / ((40 + 1) × 16) = 66,000,000 / 656 = 100,610 Hz ≈ 100 kHz
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>raw = 66,000 / 100 = 660 → 660 &gt; 256，div1 = 512
+divs = ceil(660 / 512) = 2
+IICCON[3:0] = 2 - 1 = 1，bit6 = 1（TXDIV_512）
+实际频率 = 66,000 / (2 × 512) = 64.45 kHz → 日志打 64 KHz
 </code></pre></div></code></pre>
 <p>再算 20 kHz：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>分频系数 = 66,000,000 / (20,000 × 16) = 206.25 → 取 206
-IICCON[3:0] = 206 - 1 = 205 = 0xCD
-实际频率 = 66,000,000 / ((205 + 1) × 16) = 66,000,000 / 3296 = 20,024 Hz ≈ 20 kHz
+<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>raw = 66,000 / 20 = 3300 → div1 = 512
+divs = ceil(3300 / 512) = 7
+IICCON[3:0] = 7 - 1 = 6，bit6 = 1
+实际频率 = 66,000 / (7 × 512) = 18.4 kHz → 日志打 18 KHz
 </code></pre></div></code></pre>
-<p><strong>这两个算例里的 PCLK = 66 MHz 是我假设的，不是素材给的，标注「未验证」。</strong> Exynos4412 的 PCLK 具体值要去查时钟树或跑 <code>cat /sys/kernel/debug/clk/clk_summary</code>。你把实际 PCLK 代进去重算，公式与 <code>-1</code> 的写法是对的。</p>
-<p><code>IICCON[3:0]</code> 只有 4 位，最大 15，也就是分频系数最大 16。如果 PCLK 太高、目标频率太低，算出来会超过 15，这时 <code>s3c24xx_i2c_clockrate()</code> 会返回错误，probe 里报 <code>&quot;cannot meet bus frequency required&quot;</code>，初始化失败，<code>/dev/i2c-N</code> 干脆不出现。这条错误日志指的就是「你要求的频率低到分频器做不到」。</p>
-<p>还有 <code>samsung,i2c-sda-delay = &lt;100&gt;</code>。这个不是时钟分频，是 SDA 边沿延时，落到 <code>i2c-&gt;tx_setup</code>，在写数据字节后 <code>ndelay()</code> 用。它影响的是数据建立时间，不是频率。频率不对会整体变慢或通信失败，这个值不对则是偶发误码——波形上看得出数据翻转贴着时钟边沿。</p>
+<p><strong>上面两个算例里的 PCLK = 66 MHz 是假设值，不是素材给的。</strong> Exynos4412 的 PCLK 具体值要去查时钟树或跑 <code>cat /sys/kernel/debug/clk/clk_summary</code>，把实际值代进去按 <code>calcdivisor()</code> 的算法重算。</p>
+<p><code>IICCON[3:0]</code> 只有 4 位（写 <code>divs-1</code>），bit6 再把基数在 16 和 512 之间切换。目标频率低于这套分频能给出的最低值时（<code>calcdivisor()</code> 里 <code>divs</code> 到上限后算出的频率仍大于目标），<code>clockrate()</code> 打 <code>Unable to achieve desired frequency ... Lowest achievable ...</code> 并返回 <code>-EINVAL</code>，<code>s3c24xx_i2c_init()</code> 再打 <code>cannot meet bus frequency required</code>，probe 失败，<code>/dev/i2c-N</code> 不出现。这条错误指的不是「预分频超过 15」，而是目标频率低于当前 PCLK 在两种基数下能给出的最低值。</p>
+<p>还有 <code>samsung,i2c-sda-delay = &lt;100&gt;</code>。这个不是时钟分频，是 SDA 输出的延时档位：落到 <code>pdata-&gt;sda_delay</code>，由 <code>clockrate()</code> 换算后写进 <code>S3C2440_IICLC</code> 的 SDA_DELAY 位（0/5/10/15 ns 四档）并打开滤波。写数据字节后的 <code>ndelay(i2c-&gt;tx_setup)</code> 用的是固定的 50ns，不跟这个属性走。它影响的是数据建立时间，不是频率。频率不对会整体变慢或通信失败，这个值不对则是偶发误码，波形上看得出数据翻转贴着时钟边沿。</p>
 <p>表：三个参数各自管什么</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1691,23 +1706,23 @@ IICCON[3:0] = 206 - 1 = 205 = 0xCD
 <tr>
 <td>SCL 频率</td>
 <td><code>samsung,i2c-max-bus-freq</code> / <code>.frequency</code></td>
-<td><code>IICCON[3:0]</code></td>
+<td><code>IICCON[3:0]</code> 与 bit6</td>
 <td>时钟快慢</td>
 <td>太快：偶发 NAK、读回乱码；太慢：只是慢</td>
 </tr>
 <tr>
-<td>SDA 边沿延时</td>
+<td>SDA 输出延时</td>
 <td><code>samsung,i2c-sda-delay</code> / <code>.sda_delay</code></td>
-<td><code>i2c-&gt;tx_setup</code></td>
-<td>数据建立时间</td>
-<td>偶发误码，波形边沿贴太近</td>
+<td><code>pdata-&gt;sda_delay</code> → <code>S3C2440_IICLC</code></td>
+<td>SDA 输出延时档位（0/5/10/15ns）与输入滤波</td>
+<td>档位选错：边沿贴太近、偶发误码</td>
 </tr>
 <tr>
 <td>总线编号</td>
-<td>板级 <code>.bus_num</code>（设备树由别处决定）</td>
+<td>板级 <code>.bus_num</code>；设备树 <code>parse_dt</code> 置 -1 动态分配</td>
 <td><code>adap.nr</code></td>
 <td><code>/dev/i2c-N</code> 的 N</td>
-<td><code>i2c_board_info</code> 的 busnum 对不上，设备不生成</td>
+<td>不固定，起多路 I2C 控制器时序号可能不是 5</td>
 </tr>
 </tbody>
 </table></div><h2 id="十三设备驱动侧i2c_driver-的注册" tabindex="-1">十三、设备驱动侧：i2c_driver 的注册 <a class="header-anchor" href="#十三设备驱动侧i2c_driver-的注册"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1788,7 +1803,7 @@ module_exit(&amp;mpu6050_exit);              <span class="hljs-comment">/* 应�
 }
 </code></pre></div></code></pre>
 <p>三个动作按顺序：设 <code>owner</code> 和 <code>bus</code>、<code>driver_register()</code> 真正进驱动模型、<code>i2c_for_each_dev()</code> 反向遍历已有适配器。</p>
-<p>第二步的注释值得读两遍：<code>driver_register()</code> 返回时，所有「匹配但未绑定」的设备<strong>已经调过 probe 了</strong>。这解释了为什么有时 <code>insmod</code> 一敲下去，<code>printk(&quot;match OK!\n&quot;)</code> 立刻就打出来了，而你的 <code>module_init</code> 还没返回。</p>
+<p>第二步的注释说得很直接：<code>driver_register()</code> 返回时，所有「匹配但未绑定」的设备<strong>已经调过 probe 了</strong>。这解释了为什么有时 <code>insmod</code> 一敲下去，<code>printk(&quot;match OK!\n&quot;)</code> 立刻就打出来了，而你的 <code>module_init</code> 还没返回。</p>
 <p>第三步是给「驱动后注册」的情况补课。适配器往往早就存在了，需要通知每个 <code>address_list</code> 里登记的地址去探测。</p>
 <p>匹配靠什么。<code>i2c_bus_type</code> 的 <code>match</code> 是 <code>i2c_device_match</code>，走两条路：</p>
 <div class="table-wrap"><table><thead>
@@ -1945,25 +1960,25 @@ err1:
 <td><code>GYRO_CONFIG</code></td>
 <td><code>0x1B</code></td>
 <td><code>0xF8</code></td>
-<td>陀螺仪自检位 + 量程。<code>0xF8</code> 的 bit[4:3] 是满量程选择，与注释「典型值 0x18」不同，见勘误</td>
+<td>bit[7:5] 是 XG/YG/ZG 自检位，bit[4:3] 是 <code>FS_SEL</code>。<code>0xF8</code> = 三轴自检全开 + <code>FS_SEL=3</code>（±2000°/s）；素材注释的「典型值 0x18」是自检关 + 同一量程，正常采样应写 <code>0x18</code></td>
 </tr>
 <tr>
 <td><code>ACCEL_CONFIG</code></td>
 <td><code>0x1C</code></td>
 <td><code>0x19</code></td>
-<td>加速度计量程与高通滤波。与注释「典型值 0x01」不同，见勘误</td>
+<td>bit[7:5] 自检，bit[4:3] <code>AFS_SEL</code>，bit[2:0] <code>ACCEL_HPF</code>。<code>0x19</code> = ±16g + HPF 5Hz；注释的「0x01」= ±2g + 同样的 HPF，只是量程不同，两个都合法</td>
 </tr>
 </tbody>
 </table></div><p><code>PWR_MGMT_1 = 0x00</code> 必须是第一笔。芯片上电默认在睡眠态，寄存器还读得到，但转换不跑，数据寄存器一直是 0。你的 <code>cat</code> 出来全是 <code>0x0000</code>，第一反应是 I2C 没通，其实是芯片在睡。</p>
-<p>后四条与素材注释的「典型值」不一致，我照代码原样写，并在文末勘误里列出差异。<strong>哪个是对的，需要拿 MPU6050 寄存器手册核对，本文不做判断，标「未验证」。</strong></p>
-<p>一个必须指出的设计问题：<code>mpu6050_write_byte()</code> 的返回值被完全忽略。五行里任何一行失败，probe 都照样 <code>return 0</code>，系统认为设备初始化成功。这在调试期很危险——总线断了你也不知道。第 3 节那五行应该写成：</p>
+<p>这五行里，<code>GYRO_CONFIG</code> 的 <code>0xF8</code> 会把三轴陀螺自检打开，正常采样要按注释的 <code>0x18</code> 写；<code>ACCEL_CONFIG</code> 的 <code>0x19</code> 和注释的 <code>0x01</code> 只是量程不同。位定义按 MPU-6050 Register Map（RM-MPU-6000A-00）核对：<code>GYRO_CONFIG</code> bit7:5 自检、bit4:3 <code>FS_SEL</code>；<code>ACCEL_CONFIG</code> bit7:5 自检、bit4:3 <code>AFS_SEL</code>、bit2:0 <code>ACCEL_HPF</code>。</p>
+<p>一个必须指出的设计问题：<code>mpu6050_write_byte()</code> 的返回值被完全忽略。五行里任何一行失败，probe 都照样 <code>return 0</code>，系统认为设备初始化成功。这在调试期很危险：总线断了你也不知道。上面标 ③ 的那五行该写成：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ret = mpu6050_write_byte(client, PWR_MGMT_1, <span class="hljs-number">0x00</span>);
 <span class="hljs-keyword">if</span> (ret &lt; <span class="hljs-number">0</span>) {
         dev_err(&amp;client-&gt;dev, <span class="hljs-string">&quot;PWR_MGMT_1 write failed\n&quot;</span>);
         <span class="hljs-keyword">goto</span> err3;
 }
 </code></pre></div></code></pre>
-<p>另外 <code>struct mpu6050_device *mpu6050</code> 是<strong>全局单指针</strong>，<code>probe</code> 里 <code>kzalloc</code> 覆盖、<code>remove</code> 里 <code>kfree</code> 置空。一块板一根总线一个 MPU6050 时能用，一旦同型号器件挂两路（比如两块板类比的场景），第二个 probe 会把第一个的指针冲掉，<code>ioctl</code> 全走错设备。正规写法是 <code>i2c_set_clientdata(client, mpu6050)</code>，在 <code>ioctl</code> 里用 <code>i2c_get_clientdata(client)</code> 取回；或者把 <code>struct mpu6050_device *</code> 塞进 <code>file-&gt;private_data</code>。Exynos4412 上 MPU6050 只有一个，素材这套能跑通，知道它只能撑到单器件就够了。</p>
+<p>另外 <code>struct mpu6050_device *mpu6050</code> 是<strong>全局单指针</strong>，<code>probe</code> 里 <code>kzalloc</code> 覆盖、<code>remove</code> 里 <code>kfree</code> 置空。一块板一根总线一个 MPU6050 时能用，一旦一条总线上挂两颗同型号器件，第二个 probe 会把第一个的指针冲掉，<code>ioctl</code> 全走错设备。正规写法是 <code>i2c_set_clientdata(client, mpu6050)</code>，在 <code>ioctl</code> 里用 <code>i2c_get_clientdata(client)</code> 取回；或者把 <code>struct mpu6050_device *</code> 塞进 <code>file-&gt;private_data</code>。Exynos4412 上 MPU6050 只有一个，素材这套能跑通，知道它只能撑到单器件就够了。</p>
 <h2 id="十五完整的数据读写实例" tabindex="-1">十五、完整的数据读写实例 <a class="header-anchor" href="#十五完整的数据读写实例"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>设备侧的两个底层函数，一个读字节、一个写字节。全部 I2C 逻辑都收在这两个函数里，上面 <code>ioctl</code> 之类只是包装。</p>
 <p>读一个字节：先写寄存器地址，再读数据。两个 <code>i2c_msg</code>，两次传输，中间不插 STOP（控制器会自动重发 START）。</p>
@@ -2006,23 +2021,23 @@ err1:
 <p><strong>问题一：<code>ARRAY_SIZE(msg)</code> 是 2，但只有一个 <code>msg</code> 被初始化。</strong></p>
 <p><code>struct i2c_msg msg[2] = { {...} };</code> 这种写法会把 <code>msg[1]</code> 的四个字段全部零初始化：<code>addr = 0</code>、<code>flags = 0</code>、<code>len = 0</code>、<code>buf = NULL</code>。然后 <code>ARRAY_SIZE(msg)</code> 得到 2，你把这两个都传给了 <code>i2c_transfer()</code>。</p>
 <p>后果是：第二笔传输的从地址是 <code>0</code>，长度 <code>0</code>。地址 <code>0</code> 是广播地址，<code>i2c_check_addr_validity()</code> 会拦，但拦截发生在 <code>i2c_new_device()</code> 阶段，不在传输阶段；传输阶段 <code>i2c_s3c_irq_nextbyte()</code> 的 <code>STATE_START</code> 分支会尝试往 <code>0x00</code> 发地址，收不到 ACK，<code>stop(-ENXIO)</code>。也就是说每一次写寄存器，第二次 <code>i2c_msg</code> 都会失败。</p>
-<p>MPU6050 写寄存器这条路上，第一笔已经写成功了（地址 + 寄存器 + 数据都推出去了），所以<strong>功能上看不出异常</strong>——这正是它一直没被发现的原因。</p>
+<p>MPU6050 写寄存器这条路上，第一笔已经写成功了（地址 + 寄存器 + 数据都推出去了），所以<strong>功能上看不出异常</strong>，这正是它一直没被发现的原因。</p>
 <p>正确写法是数组只开一个，或者数传对的个数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">i2c_msg</span> <span class="hljs-title">msg</span>[1] =</span> {
         { client-&gt;addr, <span class="hljs-number">0</span>, <span class="hljs-number">2</span>, txbuf },
 };
 i2c_transfer(client-&gt;adapter, msg, <span class="hljs-number">1</span>);
 </code></pre></div></code></pre>
-<p>素材的定位里那句「有几个 <code>i2c_msg</code> 就有几个，<code>i2c_msg-&gt;num</code> 每个命令除了从设备之外，有几个 BYTE 就是几」——说的是 <code>msg[i].len</code> 该填字节数，跟 <code>num</code> 该填 msg 个数。这两件事被这段代码揉在一起了。</p>
+<p>素材的定位里那句「有几个 <code>i2c_msg</code> 就有几个，<code>i2c_msg-&gt;num</code> 每个命令除了从设备之外，有几个 BYTE 就是几」，结构体里没有 <code>num</code> 字段，说的其实是 <code>msg[i].len</code> 该填字节数，<code>i2c_transfer()</code> 的 <code>num</code> 该填 msg 个数。这两件事被这段代码揉在一起了。</p>
 <p><strong>问题二：<code>i2c_transfer()</code> 的返回值没检查。</strong></p>
-<p>读函数检查了 <code>ret &lt; 0</code>，写函数完全没看。失败时静默返回 0，上层以为成功。第五章讲 probe 时提过同一个问题，这里是第二次。</p>
+<p>读函数检查了 <code>ret &lt; 0</code>，写函数完全没看。失败时静默返回 0，上层以为成功。第十四章讲 probe 时提过同一个问题，这里是第二次。</p>
 <p><strong>问题三：<code>char</code> 的符号性。</strong></p>
 <p><code>txbuf</code> / <code>rxbuf</code> 是 <code>char</code> 而不是 <code>unsigned char</code>。读过 <code>0x80</code> 以上的数据后，<code>rxbuf[0]</code> 是负数，<code>return rxbuf[0]</code> 会把一个 <code>-128 ~ -1</code> 的负值返回出去。<code>mpu6050_read_byte()</code> 的返回类型是 <code>int</code>，调用处 <code>data.accel.x = mpu6050_read_byte(...)</code> 装进 <code>unsigned short</code> 时靠符号扩展会填出 <code>0xFF80</code> 这类值。</p>
 <p>素材这段代码里 <code>ioctl</code> 的拼法还另外有一坑：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>data.accel.x = mpu6050_read_byte(client, ACCEL_XOUT_L);        <span class="hljs-comment">/* 低字节 */</span>
 data.accel.x |= mpu6050_read_byte(client, ACCEL_XOUT_H) &lt;&lt; <span class="hljs-number">8</span>;  <span class="hljs-comment">/* 高字节 */</span>
 </code></pre></div></code></pre>
-<p>先读 L 再读 H。MPU6050 的 <code>ACCEL_XOUT_H</code> 地址是 <code>0x3B</code>，<code>ACCEL_XOUT_L</code> 是 <code>0x3C</code>，两个字节是一起 latch 的，先后顺序不影响正确性。但如果读的过程中芯片更新了一帧，L 和 H 就来自不同帧，结果是跳变的脏数据。芯片手册建议先读 H 再读 L 以启用内部锁存（<strong>此说法需要对照寄存器手册确认，本文标「未验证」</strong>）。更稳的做法是一次读 6 个字节，用一个 <code>i2c_msg</code> 连续读：</p>
+<p>先读 L 再读 H。MPU6050 的 <code>ACCEL_XOUT_H</code> 地址是 <code>0x3B</code>，<code>ACCEL_XOUT_L</code> 是 <code>0x3C</code>。分两次单字节读，中间如果芯片完成了一次采样更新，H 和 L 就可能来自不同帧，拼出来是跳变的脏数据。素材里「先读 H 再读 L 会启用内部锁存」的说法没在手册里核到，标「未验证」。更稳的做法是一次读 6 个字节，用一个 <code>i2c_msg</code> 连续读：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">mpu6050_read_bytes</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> i2c_client *client, <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> reg,
                               <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> *buf, <span class="hljs-type">int</span> len)</span>
 {
@@ -2271,7 +2286,7 @@ i2cdetect -y -r 5
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">ls</span> /sys/bus/i2c/devices/5-0068/
 <span class="hljs-built_in">ls</span> -l /sys/bus/i2c/devices/5-0068/driver
 </code></pre></div></code></pre>
-<p><code>driver</code> 这个符号链接存在，说明已经绑定；不存在就是没匹配。没匹配时看 <code>compatible</code> 与 <code>of_match_table</code> 是否逐字相同——素材那套是 <code>invense,mpu6050</code>（少个 <code>ns</code>），你两边写一致就行，但千万别一边抄素材一边抄上游。</p>
+<p><code>driver</code> 这个符号链接存在，说明已经绑定；不存在就是没匹配。没匹配时看 <code>compatible</code> 与 <code>of_match_table</code> 是否逐字相同。素材那套是 <code>invense,mpu6050</code>（少个 <code>ns</code>），你两边写一致就行，但千万别一边抄素材一边抄上游。</p>
 <p>也可以强制绑一下，看驱动本身有没有问题：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-built_in">echo</span> 5-0068 &gt; /sys/bus/i2c/drivers/mpu6050/bind
 </code></pre></div></code></pre>
@@ -2351,9 +2366,9 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 <td>probe 后时钟被关</td>
 </tr>
 </tbody>
-</table></div><p><code>-EREMOTEIO</code> 这条尤其值得记。它出现的原因是 <code>s3c24xx_i2c_disable_bus()</code> 没跑到——比如上一次传输超时退出，<code>doxfer()</code> 里 <code>wait_event_timeout</code> 返回 0，代码走到 <code>s3c24xx_i2c_wait_idle()</code> 之前就 <code>goto out</code> 了（超时情况下实际上是继续往下的，取决于具体分支），总线没释放。再来一次 <code>set_master()</code> 就抢不到。处理方法：<code>rmmod</code> 再 <code>insmod</code>，或者复位板子。</p>
+</table></div><p><code>-EREMOTEIO</code> 这条先记住出口：它在 <code>s3c24xx_i2c_xfer()</code> 里，是 <code>doxfer()</code> 连续返回 <code>-EAGAIN</code>、把 <code>adap-&gt;retries</code>（默认 2）次机会用完之后的返回值。<code>-EAGAIN</code> 来自 <code>doxfer()</code> 开头的 <code>s3c24xx_i2c_set_master()</code>：它每当 <code>IICSTAT</code> 的 <code>BUSBUSY</code>（bit5）为 1 就 msleep(1)，400 次都还忙就返回 <code>-ETIMEDOUT</code>，<code>doxfer()</code> 转成 <code>-EAGAIN</code>。<code>wait_event_timeout()</code> 超时本身不会返回 <code>-EREMOTEIO</code>：超时后代码照样往下走 <code>wait_idle()</code>，<code>doxfer()</code> 返回的是当时的 <code>msg_idx</code>（可能小于 <code>num</code>）。所以遇到 <code>-EREMOTEIO</code> 先查上一次传输是不是没把总线放开（没发 STOP、从机拉住 SCL 等），处理办法是复位总线或重新加载驱动。</p>
 <p><strong>第 6 步：数据对不对。</strong></p>
-<p>读回来的加速度值应该随板子姿态变化。一直是 <code>0x0000</code>，查 <code>PWR_MGMT_1</code> 有没有写成 <code>0x00</code>。数值在跳但明显不对，查量程配置——<code>GYRO_CONFIG</code> 和 <code>ACCEL_CONFIG</code> 里的满量程位决定了原始值到物理量的换算系数，配成 ±2g 和 ±16g，同一个加速度下的原始值差 8 倍。</p>
+<p>读回来的加速度值应该随板子姿态变化。一直是 <code>0x0000</code>，查 <code>PWR_MGMT_1</code> 有没有写成 <code>0x00</code>。数值在跳但明显不对，查量程配置：<code>GYRO_CONFIG</code> 和 <code>ACCEL_CONFIG</code> 里的满量程位决定了原始值到物理量的换算系数，配成 ±2g 和 ±16g，同一个加速度下的原始值差 8 倍。</p>
 <p><strong>一个用示波器才能看出来的问题。</strong></p>
 <p>如果第 5 步返回 <code>2</code>（传输成功），但第 6 步数据不对，逻辑分析仪或者双通道示波器是唯一能定案的工具。接 SDA 和 SCL，触发在 SDA 下降沿（START），看这几项：</p>
 <div class="table-wrap"><table><thead>
@@ -2390,7 +2405,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 <td>没有 STOP，总线一直占用</td>
 </tr>
 </tbody>
-</table></div><p><code>SCL</code> 频率也在这时量。量出来跟你算的分频值差很多，说明 <code>IICCON[3:0]</code> 写的时候被别的位带坏了——回第十章看 <code>message_start()</code> 里那个 <code>iiccon</code> 先读后写的操作。</p>
+</table></div><p><code>SCL</code> 频率也在这时量。量出来跟你算的分频值差很多，说明 <code>IICCON[3:0]</code> 写的时候被别的位带坏了，回第十章看 <code>message_start()</code> 里那个 <code>iiccon</code> 先读后写的操作。</p>
 <h2 id="十七排障问答常见问题与答案" tabindex="-1">十七、排障问答：常见问题与答案 <a class="header-anchor" href="#十七排障问答常见问题与答案"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>以下问答保留原始素材的问法，答案按本章前面章节的代码补全。</p>
 <p><strong>Q1：I2C 总线上的设备是怎么描述的？</strong></p>
@@ -2406,7 +2421,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">detected</span>;</span>
 };
 </code></pre></div></code></pre>
-<p><code>i2c_client</code> 由 <code>i2c_new_device()</code> 生成，数据来自 <code>i2c_board_info</code>（设备树平台由 <code>of_i2c_get_board_info()</code> 填充）。</p>
+<p><code>i2c_client</code> 由 <code>i2c_new_device()</code> 生成，数据来自 <code>i2c_board_info</code>（设备树平台由 <code>of_i2c_get_board_info()</code> 填充；v3.14 的 <code>struct i2c_client</code> 没有 <code>init_irq</code> 字段，只有 <code>irq</code>，上面多出来的那一行是后来内核的形态）。</p>
 <p><strong>Q2：I2C 总线上的驱动是怎么描述的？</strong></p>
 <p>用 <code>struct i2c_driver</code>，核心是内嵌的 <code>struct device_driver driver</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">i2c_driver</span> {</span>
@@ -2475,7 +2490,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 </code></pre></div></code></pre>
 <p>你在设备驱动里不直接调它，调 <code>i2c_transfer()</code>，核心层转一手。</p>
 <p><strong>Q9：<code>i2c_msg</code> 到底怎么发送出去的？</strong></p>
-<p><code>i2c_transfer()</code> 只发第一个 msg 的第一个字节——确切说是<strong>从地址字节</strong>，然后调 <code>wait_event_timeout()</code> 进入阻塞。从设备回 ACK 或回数据都会触发中断处理函数，中断里把剩下的 data 和 msg 全部推完。推完之后调 <code>s3c24xx_i2c_stop()</code> → <code>s3c24xx_i2c_master_complete()</code> → <code>wake_up()</code>，唤醒阻塞的线程，一次 <code>i2c_msg</code> 传输结束。</p>
+<p><code>i2c_transfer()</code> 这一层不直接发字节：<code>message_start()</code> 把第一个 msg 的从地址（含读写位）写进 <code>IICDS</code> 并触发 START，然后 <code>doxfer()</code> 调 <code>wait_event_timeout()</code> 进入阻塞。从设备回 ACK 或回数据都会触发中断处理函数，中断里把剩下的 data 和 msg 全部推完。推完之后调 <code>s3c24xx_i2c_stop()</code> → <code>s3c24xx_i2c_master_complete()</code> → <code>wake_up()</code>，唤醒阻塞的线程，一次 <code>i2c_msg</code> 传输结束。</p>
 <p><strong>Q10：<code>i2c_msg</code> 的数量怎么算？</strong></p>
 <p>一个 <code>i2c_msg</code> 对应一次 START 到 STOP 之间的一段（或者说，对应一次「地址 + 方向 + 一段数据」）。一条完整的 I2C 命令有几个这样的段，就有几个 <code>i2c_msg</code>。单个 <code>i2c_msg</code> 的 <code>len</code> 是这个段里除了从设备地址之外的字节数。</p>
 <p>以 MPU6050 为例：</p>
@@ -2516,7 +2531,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 <p><strong>Q14：从设备地址怎么确定？</strong></p>
 <p>看原理图上 AD0 引脚接哪：接 GND 是 <code>0x68</code>，接 VCC 是 <code>0x69</code>。<code>WHO_AM_I</code> 寄存器（地址 <code>0x75</code>）的默认内容也是 <code>0x68</code>，可以拿来交叉验证，但这两个值相等纯属巧合，别混。</p>
 <p><strong>Q15：设备树节点写成什么样？</strong></p>
-<p>MPU6050 挂 I2C5，寄存器基址 <code>0x138b0000</code>，中断接 EIF27（<code>gpx3</code> 的第 3 号），地址 <code>0x68</code>：</p>
+<p>MPU6050 挂 I2C5，寄存器基址 <code>0x138b0000</code>，中断接 GPX3 的第 3 脚（在 GPX0~GPX3 这条 wakeup EINT 序列里排 27，常被叫成 EINT27），地址 <code>0x68</code>：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-title class_">i2c@138b0000</span> <span class="hljs-punctuation">{</span>
         <span class="hljs-meta">#address-cells = &lt;1&gt;;</span>
         <span class="hljs-meta">#size-cells = &lt;0&gt;;</span>
@@ -2605,7 +2620,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 <td><code>gpx3</code> 第 3 号，类型 2</td>
 </tr>
 </tbody>
-</table></div><p><code>interrupts = &lt;3 2&gt;</code> 这个组合在素材两个版本里写法不同：一版是 <code>&lt;3 2&gt;</code>，另一版是 <code>&lt;32&gt;</code>。<code>&lt;32&gt;</code> 是把「引脚号 + 触发类型」压成了单个十进制 32，语义完全不同。<strong>哪个对要看 <code>gpx3</code> 节点在 SoC dtsi 里定义的 <code>#interrupt-cells</code> 是几个</strong>，素材没给，本文标「未验证」。素材原文另有一处写 <code>interrupt_parent=&lt;&amp;gpx3&gt;; interrupts=&lt;3 2&gt;;</code>，用的是单下划线 <code>interrupt_parent</code>，设备树标准属性是双下划线 <code>interrupt-parent</code>，单下划线版本内核不认，这一处已修正。</p>
+</table></div><p><code>interrupts = &lt;3 2&gt;</code> 这个组合在素材两个版本里写法不同：一版是 <code>&lt;3 2&gt;</code>，另一版是 <code>&lt;32&gt;</code>。exynos4x12-pinctrl.dtsi（v3.14）里 <code>gpx3</code> 的 <code>#interrupt-cells = &lt;2&gt;</code>，两个 cell 分别是该 bank 内的引脚号和触发类型，所以 <code>&lt;3 2&gt;</code> 才对：GPX3 的第 3 脚、<code>IRQ_TYPE_EDGE_FALLING</code>（2）。<code>&lt;32&gt;</code> 只给了一个 cell，不符合这个中断控制器的格式。素材原文另有一处写 <code>interrupt_parent=&lt;&amp;gpx3&gt;; interrupts=&lt;3 2&gt;;</code>，用的是单下划线 <code>interrupt_parent</code>，设备树标准属性是双下划线 <code>interrupt-parent</code>，单下划线版本内核不认，这一处已修正。</p>
 <h2 id="十八易错点速查" tabindex="-1">十八、易错点速查 <a class="header-anchor" href="#十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2686,7 +2701,7 @@ printk(<span class="hljs-string">&quot;WHO_AM_I = 0x%02x\n&quot;</span>, who);
 <td>12</td>
 <td><code>-EREMOTEIO</code> 后不复位</td>
 <td>之后每笔都拿不到总线</td>
-<td><code>rmmod</code> / <code>insmod</code>，查 <code>disable_bus</code></td>
+<td>先查总线占用（<code>IICSTAT</code> 的 <code>BUSBUSY</code>/START 位）和 STOP 是否发出，必要时复位板子或重新加载驱动</td>
 </tr>
 <tr>
 <td>13</td>

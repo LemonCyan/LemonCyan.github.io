@@ -515,7 +515,7 @@ spsr    无                ←→  spsr_irq          （banked）
 
 <span class="hljs-type">static</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">stack</span> <span class="hljs-title">stacks</span>[<span class="hljs-title">NR_CPUS</span>];</span>
 </code></pre></div></code></pre>
-<p>三个数组分别给 IRQ、ABT、UND 当栈，每个 3 个字。为什么是 3 个？因为 <code>vector_stub</code> 在跳到 SVC 之前只需要存三样：<code>r0</code>、<code>lr</code>、<code>SPSR</code>。多一个字节都是浪费。<code>____cacheline_aligned</code> 让每个 <code>struct stack</code> 按 cacheline 对齐，三个数组各自躺在独立 cacheline 里，互不踩线，也避免多核伪共享。ABT 和 UND 走同一套策略：先在自己 12 字节栈上放 3 个字，再切到 SVC 把现场搬到当前进程内核栈。</p>
+<p>三个数组分别给 IRQ、ABT、UND 当栈，每个 3 个字。为什么是 3 个？因为 <code>vector_stub</code> 在跳到 SVC 之前只需要存三样：<code>r0</code>、<code>lr</code>、<code>SPSR</code>。多一个字节都是浪费。<code>____cacheline_aligned</code> 让每个 CPU 的 <code>struct stack</code> 按 cacheline 对齐，避免多核伪共享。ABT 和 UND 走同一套策略：先在自己 12 字节栈上放 3 个字，再切到 SVC 把现场搬到当前进程内核栈。</p>
 <p>设定这三个 <code>sp</code> 的代码在 <code>cpu_init()</code> 里，每个 CPU 跑一次（3.14）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> notrace <span class="hljs-title function_">cpu_init</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -613,7 +613,7 @@ spsr    无                ←→  spsr_irq          （banked）
 <td>异常跳转的 stub（<code>vector_irq</code>、<code>vector_swi</code> 本体）</td>
 </tr>
 </tbody>
-</table></div><p>为什么非要把 stub 挪到第二页？向量表只有 32 字节，装不下 <code>vector_stub</code> 那一大坨。<code>b</code> 能跳 ±32MB，但 SVC 那一项是 <code>ldr pc, [pc, #offset]</code>，offset 只有 12 位有符号立即数、最多 ±4095。把 <code>vector_swi</code> 放在第二页开头，从 <code>0xffff0008</code> 起算偏移 4088，刚好落在 4095 内。这条约束反过来决定了 stub 区必须紧贴向量页。</p>
+</table></div><p>为什么非要把 stub 挪到第二页？向量表只有 32 字节，装不下 <code>vector_stub</code> 那一大坨。<code>b</code> 能跳 ±32MB，但 SVC 那一项是 <code>ldr pc, [pc, #offset]</code>，offset 只有 12 位立即数、最大 4095。把 <code>vector_swi</code> 放在第二页开头，从 <code>0xffff0008</code> 起算偏移 4088，刚好落在 4095 内。这条约束反过来决定了 stub 区必须紧贴向量页。</p>
 <p><code>early_trap_init()</code> 做实际填充（3.14）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> __init <span class="hljs-title function_">early_trap_init</span><span class="hljs-params">(<span class="hljs-type">void</span> *vectors_base)</span>
 {
@@ -1064,7 +1064,7 @@ CPSR.E      = SCTLR.EE     @ 大小端
 <ol start="4">
 <li>PC = <code>0xffff0008</code>（high vectors 下 SVC 向量的地址）。</li>
 </ol>
-<p>第 3 步里 <code>CPSR.I = 1</code> 值得注意：SWI 进来也关中断，所以系统调用前半段（保存现场、查表）是关中断跑的，后面 <code>enable_irq</code> 才开。模式上，SWI 直接进 SVC，<strong>没有 IRQ 模式那一跳</strong>：IRQ 是 usr/svc → irq → svc 两跳，SWI 是 usr → svc 一跳。少一跳的后果是「没有那块 12 字节过渡栈可用」，所有现场必须直接压在 <code>sp_svc</code> 上。<code>0xffff0008</code> 处的向量项是 <code>W(ldr) pc, __vectors_start + 0x1000</code>，编译成 <code>ldr pc, [pc, #4080]</code>，跳到 stub 页首，而 stub 页首第一个符号就是 <code>vector_swi</code>。</p>
+<p>第 3 步里 <code>CPSR.I = 1</code>：SWI 进来也关中断，所以系统调用前半段（保存现场、查表）是关中断跑的，后面 <code>enable_irq</code> 才开。模式上，SWI 直接进 SVC，<strong>没有 IRQ 模式那一跳</strong>：IRQ 是 usr/svc → irq → svc 两跳，SWI 是 usr → svc 一跳。少一跳的后果是「没有那块 12 字节过渡栈可用」，所有现场必须直接压在 <code>sp_svc</code> 上。<code>0xffff0008</code> 处的向量项是 <code>W(ldr) pc, __vectors_start + 0x1000</code>，编译成 <code>ldr pc, [pc, #4080]</code>，跳到 stub 页首，而 stub 页首第一个符号就是 <code>vector_swi</code>。</p>
 <p><code>sp_svc</code> 在进程切换时就设好了（切换硬件上下文时一并切换）：Task A 切到 Task B 时把 A 的硬件上下文（含 <code>sp_svc</code>）存进 A 的 <code>task_struct</code>，再从 B 的 <code>task_struct</code> 装回 B 的硬件上下文，其中就包括 <code>sp_svc</code>。所以 B 之后执行 <code>swi</code>，硬件进 SVC 模式时 <code>sp</code> 自动就是 B 的内核栈。由此「内核栈是空的」这个前提成立：刚进 <code>vector_swi</code> 时栈上没有残留帧（上一轮进出已清干净）。<code>vector_swi</code> 要做的就是把用户现场压满（4.4.6）：</p>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">ENTRY</span>(vector_swi)
 	<span class="hljs-keyword">sub</span>	<span class="hljs-built_in">sp</span>, <span class="hljs-built_in">sp</span>, <span class="hljs-symbol">#S_FRAME_SIZE</span>
@@ -1210,7 +1210,7 @@ CPSR.E      = SCTLR.EE     @ 大小端
 <td>后面所有 <code>[tsk, #TI_xxx]</code> 访问全错</td>
 </tr>
 </tbody>
-</table></div><p><code>zero_fp</code> 的原理：<code>fp</code>（<code>r11</code>）为 0 是「调用链到根」的约定标记，清零后调试器往回追栈到 <code>fp == 0</code> 就停，不会误入用户空间的帧。<code>enable_irq</code> 单独强调：SWI 进来时硬件已把 <code>I</code> 置 1，所以到这儿必须主动开门。<strong>系统调用的绝大部分执行时间是开着中断的</strong>，这和 IRQ 路径正好相反，也是「系统调用可以睡、IRQ 不能睡」的物理基础——中断开着，才有被调度出去的机会。<code>alignment_trap</code> 牵扯一段 ARM 旧账：ARMv8 硬件全支持非对齐访问，仅限 normal memory，取指访问和 device type 内存访问必须对齐；ARMv7 及更早部分核不支持，硬件不支持时内核可开 <code>CONFIG_ALIGNMENT_TRAP</code> 用软件模拟，代价极大，一次非对齐访问变成一次异常加一段软件处理，所以能不开就不开。</p>
+</table></div><p><code>zero_fp</code> 的原理：<code>fp</code>（<code>r11</code>）为 0 是「调用链到根」的约定标记，清零后调试器往回追栈到 <code>fp == 0</code> 就停，不会误入用户空间的帧。<code>enable_irq</code> 单独强调：SWI 进来时硬件已把 <code>I</code> 置 1，所以到这儿必须主动开门。<strong>系统调用的绝大部分执行时间是开着中断的</strong>，这和 IRQ 路径正好相反，也是「系统调用可以睡、IRQ 不能睡」的物理基础——中断开着，才有被调度出去的机会。<code>alignment_trap</code> 牵扯一段 ARM 旧账：ARMv8 硬件全支持非对齐访问，仅限 normal memory，取指访问和 device type 内存访问必须对齐；ARMv7 及更早部分核不支持，硬件不支持时内核可开 <code>CONFIG_ALIGNMENT_TRAP</code> 用软件模拟，代价很大，一次非对齐访问变成一次异常加一段软件处理，所以能不开就不开。</p>
 <h2 id="十六系统调用号查表sys_call_table" tabindex="-1">十六、系统调用号查表：sys_call_table <a class="header-anchor" href="#十六系统调用号查表sys_call_table"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>调用号从哪来取决于 ABI：</p>
 <div class="table-wrap"><table><thead>
@@ -1360,7 +1360,7 @@ fast_work_pending:
 <td><code>ldmdb {r0-lr}^</code> 从栈上捞回</td>
 </tr>
 </tbody>
-</table></div><p><code>fast_work_pending</code> 那句的 <code>!</code> 很关键：不仅存值，还把 <code>sp</code> 下移到 <code>ARM_r0</code> 那一格。于是接下来走 <code>restore_user_regs fast = 0, offset = 0</code> 时 <code>sp</code> 已对齐到 <code>pt_regs</code> 起点，<code>offset</code> 不用再补——<code>sp</code> 下移的 8 字节正好抵消之前压参的 8 字节。这就是为什么「有 pending work 时 <code>r0</code> 会被装进 <code>pt_regs</code>」：返回值只能在栈上等着，因为从 <code>bne fast_work_pending</code> 到真正返回之间，<code>r0</code> 还要被信号处理、调度这些代码反复借用。两个 <code>r0</code> 域的互补关系到这儿才闭合：</p>
+</table></div><p><code>fast_work_pending</code> 那句的 <code>!</code> 很关键：存值之外，还把 <code>sp</code> 下移到 <code>ARM_r0</code> 那一格。于是接下来走 <code>restore_user_regs fast = 0, offset = 0</code> 时 <code>sp</code> 已对齐到 <code>pt_regs</code> 起点，<code>offset</code> 不用再补——<code>sp</code> 下移的 8 字节正好抵消之前压参的 8 字节。这就是为什么「有 pending work 时 <code>r0</code> 会被装进 <code>pt_regs</code>」：返回值只能在栈上等着，因为从 <code>bne fast_work_pending</code> 到真正返回之间，<code>r0</code> 还要被信号处理、调度这些代码反复借用。两个 <code>r0</code> 域的互补关系到这儿才闭合：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>进内核时        r0 = 参数1  ──┬─→ ARM_r0       （会被返回值覆盖）
                               └─→ ARM_ORIG_r0  （永久保留参数1）
 
@@ -1538,7 +1538,7 @@ fast_work_pending:
 <tr>
 <td>11</td>
 <td>以为内核栈是「两个 page 各占一半」</td>
-<td>单页配置下（<code>THREAD_SIZE = 8192</code>，占 2 页连续内存）底部是 <code>thread_info</code>、顶部是栈。换成 4KB 栈配置，那个写死的 13 就是错的</td>
+<td>常见配置下（<code>THREAD_SIZE = 8192</code>，占 2 页连续内存）底部是 <code>thread_info</code>、顶部是栈。换成 4KB 栈配置，那个写死的 13 就是错的</td>
 </tr>
 <tr>
 <td>12</td>

@@ -191,11 +191,14 @@
                   
                   <div class="article-body">
                     <blockquote>
-<p>这篇只讲两个函数：<code>netif_receive_skb()</code> 与 <code>dev_queue_xmit()</code>。前者是数据包从网卡进入协议栈的唯一入口，后者是协议栈把包交给链路层的唯一出口。所有包，不管上层是 TCP、UDP、ICMP、ARP，不管底层是物理网卡、veth、bond 还是 loopback，都要从这两个闸门过一遍。</p>
+<p>这篇只讲两个函数：<code>netif_receive_skb()</code> 与 <code>dev_queue_xmit()</code>。前者是数据包从网卡进入协议栈的统一入口，后者是协议栈把包交给链路层的统一出口。所有包，不管上层是 TCP、UDP、ICMP、ARP，不管底层是物理网卡、veth、bond 还是 loopback，都要从这两个闸门过一遍。</p>
 <p>讲什么：<code>dev_queue_xmit</code> 的逐段流程、qdisc 排队与出队、<code>dev_hard_start_xmit</code> 到驱动回调、<code>netif_receive_skb</code> 的四步分发、<code>ptype_all</code> 与 <code>ptype_base</code> 两套注册表、NAPI 的调度链、<code>sk_buff</code> 在两条路径上的字段变化、一个包从发到收的完整旅程。</p>
 <p>不讲什么：socket 层与 TCP 状态机、IP 层转发与分片重组、netfilter 五条链的钩子细节、驱动里 DMA ring 的寄存器操作。这些各有专篇。</p>
 <p>跨篇指路：协议栈整体分层看《协议栈架构》；<code>sk_buff</code> 的内存布局看数据结构那篇；网桥在 <code>handle_bridge()</code> 里被调用，展开在《二层桥转发》；<code>handle_macvlan()</code> 展开在《VLAN 源码》；<code>NF_HOOK</code> 展开在《Netfilter》；<code>fib_lookup()</code> 展开在《路由表》。</p>
 <p>两个函数读完，数据流的骨架就立起来了，剩下的工作都是往骨架上挂肉。</p>
+</blockquote>
+<blockquote>
+<p><strong>版本说明</strong>：本篇代码骨架以 2.6 后期素材为准（<code>dev-&gt;hard_start_xmit</code>、<code>netif_rx_schedule(dev)</code>、<code>skb-&gt;tc_verd</code>、<code>rt_intern_hash</code> 都是那个时代的接口），文中也引了后来版本才有的 <code>netdev_budget_usecs</code>、<code>napi_complete_done</code>、<code>__netif_receive_skb_core</code>、<code>netif_receive_skb_list</code>。分层和流程没有变，具体函数名、字段名请按手上的内核版本对照；比如现代内核发送回调是 <code>netdev_ops-&gt;ndo_start_xmit</code>，路由缓存 <code>rt_hash_table</code> 在 3.6 已移除。</p>
 </blockquote>
 <h2 id="一两个总闸门" tabindex="-1">一、两个总闸门 <a class="header-anchor" href="#一两个总闸门"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先给结论，再拆细节。Linux 收包只有一条主干：网卡 DMA 把帧写进内存，驱动在中断里把帧包成 <code>sk_buff</code>，然后交给 <code>netif_receive_skb()</code>。从这个函数往下，才是 IP、ARP、网桥、抓包这些消费方。发包也只有一条主干：上层把 <code>sk_buff</code> 填好，路由查完，邻居表给出目的 MAC，然后交给 <code>dev_queue_xmit()</code>。从这个函数往下，才是 qdisc、驱动、硬件。</p>
@@ -431,7 +434,7 @@ gso:
     }
 </code></pre></div></code></pre>
 <p><code>q-&gt;enqueue</code> 非空，说明这个 qdisc 会缓存包，判断依据是函数指针在不在，不是队列长度。<code>__QDISC_STATE_DEACTIVATED</code> 置位表示 qdisc 正在被销毁，这时的包无处可去，直接 <code>kfree_skb()</code> 并返回 <code>NET_XMIT_DROP</code>。</p>
-<p>正常路径两句话：<code>qdisc_enqueue_root()</code> 入队，<code>qdisc_run()</code> 触发发送。注意这里不是「把传进来的 skb 直接发出去」，而是「先塞进队列，再由调度器决定发哪个」，这正是排队规则的意义：入队顺序不等于出队顺序。默认 qdisc 由 <code>qdisc_create_dflt()</code> 在 <code>dev_open()</code> → <code>dev_activate()</code> 里装上，驱动不需要自己建。</p>
+<p>正常路径分两步：<code>qdisc_enqueue_root()</code> 入队，<code>qdisc_run()</code> 触发发送。注意这里不是「把传进来的 skb 直接发出去」，而是「先塞进队列，再由调度器决定发哪个」，这正是排队规则的意义：入队顺序不等于出队顺序。默认 qdisc 由 <code>qdisc_create_dflt()</code> 在 <code>dev_open()</code> → <code>dev_activate()</code> 里装上，驱动不需要自己建。</p>
 <h3 id="第三段没队列直接怼硬件" tabindex="-1">第三段：没队列，直接怼硬件 <a class="header-anchor" href="#第三段没队列直接怼硬件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>有些设备压根不排队，软件设备是主力：loopback、各种隧道、veth。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-comment">/* The device has no queue. Common case for software devices:
@@ -496,7 +499,7 @@ gso:
 <td>返回 0，包进驱动</td>
 </tr>
 </tbody>
-</table></div><p>无队列分支的残酷之处：没有缓冲，发不出去就是发不出去，不存在「等等再发」。所以这条分支的行为可以一句话概括：有队列的设备循环从队列里取包发，没队列的设备只发一次，失败即丢。</p>
+</table></div><p>无队列分支的残酷之处：没有缓冲，发不出去就是发不出去，不存在「等等再发」。所以这条分支的行为：有队列的设备循环从队列里取包发，没队列的设备只发一次，失败即丢。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>out_kfree_skb:
     kfree_skb(skb);
     <span class="hljs-keyword">return</span> rc;
@@ -507,34 +510,35 @@ out:
 </code></pre></div></code></pre>
 <p>两个出口，一个负责在失败时释放 skb，一个负责成功时只解锁。</p>
 <h2 id="四qdisc排队规则" tabindex="-1">四、qdisc：排队规则 <a class="header-anchor" href="#四qdisc排队规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>qdisc 是「queue discipline」的缩写，直译排队纪律。位置很固定：<code>netdev_queue</code> 上一个指针，<code>dev-&gt;qdisc</code> 指向它。它在发送路径上的作用一句话说清：<code>dev_queue_xmit()</code> 先把包入队，再由 qdisc 出队交给驱动，<strong>流量控制、优先级、限速全挂在这一层</strong>。</p>
+<p>qdisc 是「queue discipline」的缩写，直译排队纪律。位置很固定：<code>netdev_queue</code> 上一个指针，<code>dev-&gt;qdisc</code> 指向它。它在发送路径上的作用：<code>dev_queue_xmit()</code> 先把包入队，再由 qdisc 出队交给驱动，<strong>流量控制、优先级、限速全挂在这一层</strong>。</p>
 <h3 id="默认是-pfifo_fast" tabindex="-1">默认是 pfifo_fast <a class="header-anchor" href="#默认是-pfifo_fast"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>新建队列时内核装的是 <code>pfifo_fast</code>，三个 FIFO 带（band），按 skb 的优先级字段映射到不同带，高优先级带先出。纯软件实现，没动过配置就是它。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>带</th>
-<th>优先级范围（<code>skb-&gt;priority</code>）</th>
+<th><code>skb-&gt;priority</code> 取值</th>
 <th>用途</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>0</td>
-<td>1 ~ 3</td>
-<td>交互流量、控制报文</td>
+<td>6、7</td>
+<td>交互、控制等高优先级流量（<code>TC_PRIO_INTERACTIVE</code> / <code>TC_PRIO_CONTROL</code>）</td>
 </tr>
 <tr>
 <td>1</td>
-<td>4 ~ 7</td>
-<td>普通业务流量</td>
+<td>0、4、8~15</td>
+<td>默认（priority 0，best effort）和大部分普通流量</td>
 </tr>
 <tr>
 <td>2</td>
-<td>0 或 8 以上</td>
-<td>批量、后台流量</td>
+<td>1、2、3、5</td>
+<td>低优先级（填充、批量等）</td>
 </tr>
 </tbody>
-</table></div><p><code>tc qdisc show</code> 看到 <code>pfifo_fast</code> 就是默认状态；<code>tc -s qdisc show dev eth0</code> 会给出每个带的 backlog 和丢包计数。</p>
+</table></div><p>映射来自 <code>net/sched/sch_generic.c</code> 的 <code>prio2band[] = {1, 2, 2, 2, 1, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1}</code>：默认 priority 0 的包进 band 1，优先级 6、7 才进 band 0。</p>
+<p><code>tc qdisc show</code> 看到 <code>pfifo_fast</code> 就是默认状态；<code>tc -s qdisc show dev eth0</code> 会给出每个带的 backlog 和丢包计数。</p>
 <p>qdisc 对外是三个方法：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -742,7 +746,7 @@ out_kfree_skb:
 </code></pre></div></code></pre>
 <p><code>skb-&gt;next</code> 是判据：空着走单包主干，非空说明这是一条链，属于 GSO 分段后的产物，走 <code>gso:</code> 标签的循环。</p>
 <p><code>dev_queue_xmit_nit()</code> 是抓包钩子，<code>ptype_all</code> 非空才调，空的就跳过，这是一处纯性能考虑的判断。挂在 <code>ptype_all</code> 上的 <code>AF_PACKET</code> 套接字，发送方向也能收到拷贝，这件事第八章细说。</p>
-<p><code>netif_needs_gso()</code> 为真说明硬件支持大包分片卸载，得先把大包切成硬件能接受的长度，切完如果成了链，进 <code>gso:</code> 循环逐段交出去。循环里的失败处理值得记住：任意一段发送失败，把剩下的链重新串回去，返回错误码让上层重排队；发到一半队列被停，剩下的塞不进去了，返回 <code>NETDEV_TX_BUSY</code>。</p>
+<p><code>netif_needs_gso()</code> 为真说明硬件支持大包分片卸载，得先把大包切成硬件能接受的长度，切完如果成了链，进 <code>gso:</code> 循环逐段交出去。循环里的失败处理要留意：任意一段发送失败，把剩下的链重新串回去，返回错误码让上层重排队；发到一半队列被停，剩下的塞不进去了，返回 <code>NETDEV_TX_BUSY</code>。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>条件</th>
@@ -813,7 +817,7 @@ txq_trans_update(txq);
 </code></pre></div></code></pre>
 <p>这就是 <code>ping 127.0.0.1</code> 不碰网卡的原因：包从发送路径出发，走了几十行代码就进了接收路径。</p>
 <h2 id="六接收路径的全貌" tabindex="-1">六、接收路径的全貌 <a class="header-anchor" href="#六接收路径的全貌"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>接收方向和发送方向对称，但多了两道调度。发送方向只有 qdisc，接收方向有两级：软中断调度的 <code>poll_list</code>，驱动自己的环。起点永远是硬件中断——网卡收到帧，DMA 写进内存，发中断。中断处理函数由驱动注册，往下的处理分老式和新式两条路。</p>
+<p>接收方向和发送方向对称，但多了两道调度。发送方向只有 qdisc，接收方向有两级：软中断调度的 <code>poll_list</code>，驱动自己的环。起点永远是硬件中断：网卡收到帧，DMA 写进内存，发中断。中断处理函数由驱动注册，往下的处理分老式和新式两条路。</p>
 <h3 id="老式netif_rx-加-backlog" tabindex="-1">老式：netif_rx 加 backlog <a class="header-anchor" href="#老式netif_rx-加-backlog"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>中断处理里干四件事：分配一个 <code>sk_buff</code>；操作设备，把收到的帧拷进 skb 的缓冲区；设置 <code>skb-&gt;protocol</code>，从以太头里取出来；调 <code>netif_rx(skb)</code>。</p>
 <p><code>netif_rx()</code> 给 skb 补时间戳之类的附加信息，然后把它塞进当前 CPU 的 <code>softnet_data.input_pkt_queue</code>。塞之前要看队列长度：队列太长说明收得比处理得快，上层来不及消化，设备算陷入拥塞，新包直接被丢。这就是 <code>netdev_max_backlog</code> 的作用，<code>/proc/sys/net/core/netdev_max_backlog</code> 里能改。</p>
@@ -1014,7 +1018,7 @@ list_for_each_entry_rcu(ptype,
  ^              ^
  mac_header     data
 </code></pre></div></code></pre>
-<p>挪完之后 <code>skb-&gt;data</code> 指向网络层头，所以进 <code>netif_receive_skb()</code> 的包，已经是「三层起点」的视角了。分工很清楚：驱动懂硬件，也懂以太网帧格式，剥头它来做；协议栈懂协议，按 <code>skb-&gt;protocol</code> 分发；中间交接的就是 <code>netif_receive_skb()</code>。VLAN 帧的 <code>ETH_HLEN</code> 是 18，<code>eth_type_trans()</code> 对 <code>0x8100</code> 有单独处理，会多跳 4 字节并把真实类型取出来。</p>
+<p>挪完之后 <code>skb-&gt;data</code> 指向网络层头，所以进 <code>netif_receive_skb()</code> 的包，已经是「三层起点」的视角了。分工很清楚：驱动懂硬件，也懂以太网帧格式，剥头它来做；协议栈懂协议，按 <code>skb-&gt;protocol</code> 分发；中间交接的就是 <code>netif_receive_skb()</code>。<code>ETH_HLEN</code> 是 14；带 802.1Q 标签的帧在以太头后面还有 4 字节（<code>VLAN_ETH_HLEN = 18</code>），但 <code>eth_type_trans()</code> 只跳 14 字节，把 0x8100 原样填进 <code>skb-&gt;protocol</code>，标签的解析留给后面的 VLAN 处理（老内核是 ptype 表里的 <code>vlan_skb_recv()</code>，新内核在 <code>__netif_receive_skb_core()</code> 里用 <code>skb_vlan_untag()</code> 之类提前处理）。</p>
 <h2 id="八协议分发ptype_all-与-ptype_base" tabindex="-1">八、协议分发：ptype_all 与 ptype_base <a class="header-anchor" href="#八协议分发ptype_all-与-ptype_base"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>两套注册表，分工完全不同。看代码时把这两张表混了，后面全乱。</p>
 <h3 id="ptype_base哈希表按协议号" tabindex="-1">ptype_base：哈希表，按协议号 <a class="header-anchor" href="#ptype_base哈希表按协议号"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1111,12 +1115,6 @@ list_for_each_entry_rcu(ptype,
 <td><code>ETH_P_8021Q</code></td>
 <td><code>vlan_skb_recv()</code></td>
 <td>VLAN</td>
-</tr>
-<tr>
-<td>0x88CC</td>
-<td><code>ETH_P_LLDP</code></td>
-<td><code>lldp_rcv()</code></td>
-<td>LLDP</td>
 </tr>
 <tr>
 <td>0x0003</td>
@@ -1249,7 +1247,8 @@ napi_schedule(&amp;napi-&gt;napi);
     list_splice_tail_init(&amp;sd-&gt;repoll, &amp;sd-&gt;poll_list);
 }
 </code></pre></div></code></pre>
-<p>三处细节。预算 <code>budget</code> 递减，<code>napi_poll()</code> 返回这一轮实际处理了多少个包，扣到 0 或超时就跳出，<code>sd-&gt;time_squeeze++</code> 加一。<code>time_squeeze</code> 是个诊断指标，<code>/proc/net/softnet_stat</code> 第二列就是它，这个数一直涨说明软中断时间不够用，该调 <code>netdev_budget</code>、调 RSS 队列数，或者看是不是有单核在扛全部流量。没跑完的 <code>napi_struct</code> 挂回 <code>poll_list</code>，下次接着来，这就是为什么高负载下设备可以长时间不进中断：它一直在 <code>poll_list</code> 里被轮着。</p>
+<p>（上面节选最后一行应读作 <code>list_splice_tail_init(&amp;repoll, &amp;sd-&gt;poll_list);</code>：<code>repoll</code> 是函数开头声明的局部链表，<code>napi_poll(n, &amp;repoll)</code> 把没跑完的 napi 挂到它上面，<code>softnet_data</code> 里没有 <code>repoll</code> 这个成员。）</p>
+<p>三处细节。预算 <code>budget</code> 递减，<code>napi_poll()</code> 返回这一轮实际处理了多少个包，扣到 0 或超时就跳出，<code>sd-&gt;time_squeeze++</code> 加一。<code>time_squeeze</code> 是个诊断指标，<code>/proc/net/softnet_stat</code> 第三列就是它（前两列是 processed、dropped），这个数一直涨说明软中断时间不够用，该调 <code>netdev_budget</code>、调 RSS 队列数，或者看是不是有单核在扛全部流量。没跑完的 <code>napi_struct</code> 挂回 <code>poll_list</code>，下次接着来，这就是为什么高负载下设备可以长时间不进中断：它一直在 <code>poll_list</code> 里被轮着。</p>
 <p>驱动的 <code>poll()</code> 长这样，结构很固定：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">my_poll</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> napi_struct *napi, <span class="hljs-type">int</span> budget)</span>
 {
@@ -1544,7 +1543,7 @@ napi_schedule(&amp;napi-&gt;napi);
 <td><code>/proc/interrupts</code>、<code>/proc/net/softnet_stat</code></td>
 </tr>
 <tr>
-<td><code>softnet_stat</code> 第二列猛涨</td>
+<td><code>softnet_stat</code> 第三列猛涨</td>
 <td>软中断预算不够，<code>time_squeeze</code> 在涨</td>
 <td>调 <code>netdev_budget</code>、加队列</td>
 </tr>
@@ -1575,8 +1574,8 @@ napi_schedule(&amp;napi-&gt;napi);
 </tr>
 <tr>
 <td>loopback 抓不到二层头</td>
-<td><code>loopback_xmit()</code> 里也调了 <code>eth_type_trans()</code>，但帧没有真实以太头</td>
-<td>用 <code>AF_PACKET</code> 看，别指望有真实 MAC</td>
+<td><code>loopback_xmit()</code> 也调 <code>eth_type_trans()</code> 剥 14 字节头，但 loopback 帧的源/目的 MAC 全是 00:00:00:00:00:00，驱动层面看是设备自己回环</td>
+<td>用 <code>AF_PACKET</code> 看；以太头在，别指望有真实 MAC</td>
 </tr>
 <tr>
 <td><code>kfree_skb</code> 后崩溃</td>
@@ -1584,7 +1583,7 @@ napi_schedule(&amp;napi-&gt;napi);
 <td>查 <code>deliver_skb</code> 前后的 <code>users</code></td>
 </tr>
 </tbody>
-</table></div><p>最后一条值得展开一句。<code>ptype_all</code> 上加钩子必须用 <code>dev_add_pack()</code>，让框架替你处理引用；自己手工往链表里塞节点，<code>deliver_skb()</code> 里的 <code>atomic_inc</code> 不会执行，后面必然出问题。</p>
+</table></div><p>最后一条展开一句。<code>ptype_all</code> 上加钩子必须用 <code>dev_add_pack()</code>，让框架替你处理引用；自己手工往链表里塞节点，<code>deliver_skb()</code> 里的 <code>atomic_inc</code> 不会执行，后面必然出问题。</p>
 <p>两个函数，一条收，一条发。内核网络子系统几万行代码，骨架就长在这两个函数上。看懂它们，剩下的都是枝叶。</p>
 
                   </div>

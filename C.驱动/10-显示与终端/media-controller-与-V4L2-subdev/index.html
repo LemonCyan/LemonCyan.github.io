@@ -958,7 +958,7 @@ media_create_pad_link(&amp;csi-&gt;entity, CSI_PAD_SRC, &amp;isp-&gt;entity, ISP
 };
 </code></pre></div></code></pre>
 <p>函数签名有一个大坑：<code>struct v4l2_subdev_state *state</code> 这个参数不是老内核就有的。</p>
-<p>大致在 5.14 之后，pad ops 开始带 <code>state</code>。更早的版本用 <code>struct v4l2_subdev_pad_config *cfg</code>。具体分界版本未验证。写驱动前，看当前树的 <code>include/media/v4l2-subdev.h</code>，不要照抄博客。</p>
+<p>分界在 5.14：v5.13 及以前的 <code>get_fmt</code> 用 <code>struct v4l2_subdev_pad_config *cfg</code>，v5.14 起换成 <code>struct v4l2_subdev_state *state</code>（对照两个版本的 <code>include/media/v4l2-subdev.h</code> 即可确认）。写驱动前先看当前树的头文件，不要照抄博客。</p>
 <p>老接口长这样：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> (*get_fmt)(<span class="hljs-keyword">struct</span> v4l2_subdev *sd,
                <span class="hljs-keyword">struct</span> v4l2_subdev_pad_config *cfg,
@@ -1207,7 +1207,7 @@ ret = v4l2_async_notifier_add_fwnode_subdev(&amp;priv-&gt;notifier, remote_fwnod
 };
 </code></pre></div></code></pre>
 <p><code>which</code> 两个值：<code>V4L2_SUBDEV_FORMAT_TRY</code> 是试算，不改硬件，不改 active 状态；<code>V4L2_SUBDEV_FORMAT_ACTIVE</code> 是真正生效。<code>pad</code> 是目标 pad index。</p>
-<p>用户态做 <code>media-ctl --set-v4l2</code> 时，先发 TRY，确认驱动接受，再发 ACTIVE。驱动要在 <code>set_fmt</code> 里区分这两个分支。</p>
+<p>用户态做 <code>media-ctl --set-v4l2</code> 时配置的是 ACTIVE 格式（工具是否先发一次 TRY 探路随版本而异，未验证）。驱动在 <code>set_fmt</code> 里要把 TRY 和 ACTIVE 两个分支都实现对：直接调 <code>VIDIOC_SUBDEV_S_FMT</code> 时 <code>which</code> 可以指定 <code>V4L2_SUBDEV_FORMAT_TRY</code>。</p>
 <p>TRY 格式存在 subdev state 里。老内核存在 <code>v4l2_subdev_pad_config</code> 里。不要拿一个全局变量存 TRY 格式，多个 fd 同时配置会互相踩。</p>
 <p><code>get_fmt</code>、<code>set_fmt</code>、<code>enum_mbus_code</code> 和 ops 的完整实现见「十二、sensor 骨架」，这里只保留协商规则。</p>
 <p>几个要点：</p>
@@ -1218,13 +1218,13 @@ ret = v4l2_async_notifier_add_fwnode_subdev(&amp;priv-&gt;notifier, remote_fwnod
 <li>不要在 <code>set_fmt</code> 里直接写 I2C 寄存器。格式配置等 <code>s_stream(1)</code> 时再下。</li>
 <li><code>V4L2_FIELD_NONE</code> 表示逐行。sensor 输出逐行就填这个。</li>
 </ul>
-<p><code>v4l2_subdev_get_try_format()</code> 的签名随版本变：新接口用 <code>struct v4l2_subdev_state *state</code>，老接口用 <code>struct v4l2_subdev_pad_config *cfg</code>。分界版本未验证。编译报参数类型不匹配，先查这里。</p>
+<p><code>v4l2_subdev_get_try_format()</code> 的签名随版本变：新接口用 <code>struct v4l2_subdev_state *state</code>，老接口用 <code>struct v4l2_subdev_pad_config *cfg</code>，分界同样是 v5.14（见上）。编译报参数类型不匹配，先查这里。</p>
 <p><code>v4l2_subdev_call()</code> 调用没实现的 op 返回 <code>-ENOIOCTLCMD</code>。这不是致命错误。可选的 op 可以留空，调用方要能接住这个返回值。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ret = v4l2_subdev_call(sd, pad, get_fmt, state, &amp;fmt);
 <span class="hljs-keyword">if</span> (ret &amp;&amp; ret != -ENOIOCTLCMD)
     <span class="hljs-keyword">return</span> ret;
 </code></pre></div></code></pre>
-<p><code>v4l2_subdev_call()</code> 的 <code>state</code> 参数同样有版本差异。老内核不带 <code>state</code>：</p>
+<p><code>v4l2_subdev_call()</code> 的 <code>state</code> 参数同样有版本差异：v5.14 起 pad ops 调用要在参数表里多传一个 <code>state</code>（或 <code>NULL</code> 表示用当前 state），v5.13 及以前没有这个参数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ret = v4l2_subdev_call(sd, pad, get_fmt, &amp;fmt);
 </code></pre></div></code></pre>
 <p>照抄前先对齐头文件。</p>
@@ -1384,7 +1384,7 @@ media-ctl -d /dev/media0 --set-v4l2 <span class="hljs-string">&#x27;&quot;isp&qu
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>media-ctl -d /dev/media0 -l <span class="hljs-string">&#x27;&quot;imx219 1-0010&quot;:0 -&gt; &quot;csi-receiver&quot;:0[1]&#x27;</span>
 media-ctl -d /dev/media0 -r
 </code></pre></div></code></pre>
-<p><code>[1]</code> 使能，<code>[0]</code> 关闭。固定 link 改不了会报 <code>Unable to setup link (Permission denied)</code>。先看 <code>media-ctl -p</code> 里有没有 <code>IMMUTABLE</code>。<code>-r</code> 会把可改的 link 恢复默认，生产机器上别随手跑。</p>
+<p><code>[1]</code> 使能，<code>[0]</code> 关闭。固定 link 改不了会报 <code>Unable to setup link (Permission denied)</code>。先看 <code>media-ctl -p</code> 里有没有 <code>IMMUTABLE</code>。<code>-r</code>（<code>--reset</code>）会把所有可改的 link 复位成未使能（inactive），生产机器上别随手跑。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>v4l2-ctl -d /dev/video0 --list-formats-ext
 v4l2-ctl -d /dev/video0 --get-fmt-video
 v4l2-ctl -d /dev/video0 --set-fmt-video=width=1920,height=1080,pixelformat=YUYV

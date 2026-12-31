@@ -222,7 +222,7 @@
 <tr>
 <td>brlock（Big Reader Lock）</td>
 <td>接近线性扩展</td>
-<td>读者开销低，写者开销极大</td>
+<td>读者开销低，写者开销很大</td>
 </tr>
 <tr>
 <td>RCU</td>
@@ -230,7 +230,7 @@
 <td>读侧开销与核数脱钩</td>
 </tr>
 </tbody>
-</table></div><p>brlock 由 Red Hat 的 Ingo Molnar 实现，读者开销低、写者开销极大；它只为少数几个锁预定了位置，用户没法随便定义，还要为每个 CPU 准备一份锁状态数组，所以只用在少数特定位置。</p>
+</table></div><p>brlock 由 Red Hat 的 Ingo Molnar 实现，读者开销低、写者开销很大；它只为少数几个锁预定了位置，用户没法随便定义，还要为每个 CPU 准备一份锁状态数组，所以只用在少数特定位置。</p>
 <h3 id="1.1-适用场景的四条限制" tabindex="-1">1.1 适用场景的四条限制 <a class="header-anchor" href="#1.1-适用场景的四条限制"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>RCU 不是 rwlock 的通用品，使用面窄得多。素材 1 列了四条，一条都不能省：</p>
 <div class="table-wrap"><table><thead>
@@ -276,7 +276,7 @@
 }
 </code></pre></div></code></pre>
 <p>三个调用里只有第一个干活，其余两个是给 sparse 和 lockdep 看的注解。真正的工作是关内核可抢占性：<code>__rcu_read_lock()</code> 里只有 <code>preempt_disable()</code>，<code>__rcu_read_unlock()</code> 里只有 <code>preempt_enable()</code>。中间允许中断。这就是全部。</p>
-<p>读侧不写任何全局计数，不碰写者状态，也不与其他读者争抢同一个变量。reader 之间、reader 与 writer 之间都没有缓存行交互——这是 RCU 读侧便宜的根源。</p>
+<p>读侧不写任何全局计数，不碰写者状态，也不与其他读者争抢同一个变量。reader 之间、reader 与 writer 之间都没有缓存行交互。这是 RCU 读侧便宜的根源。</p>
 <p>一个后果要记住：既然它只关抢占，就拦不住中断。读者刚取到指针 p、还没访问 p 里的成员时来了中断，ISR 要改 p 指向的数据，按 RCU 规则它会新分配 new_p、拷贝、在 new_p 上改、把 new_p 赋给 p、注册回调延迟释放旧的 p。中断返回后，被中断的进程继续用旧 p 的数据，这是 RCU 明确允许的。</p>
 <h3 id="2.2-写侧removal-与-reclamation-必须分两步" tabindex="-1">2.2 写侧：removal 与 reclamation 必须分两步 <a class="header-anchor" href="#2.2-写侧removal-与-reclamation-必须分两步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>写者的动作拆成两半，中间夹着一段等待。</p>
@@ -307,11 +307,11 @@
 <td>每个 CPU 要维护回调链表</td>
 </tr>
 </tbody>
-</table></div><p>「RCU 是免锁机制」只在 reader 与 writer 之间成立。writer 和 writer 之间不免费——多个 writer 并行改同一份数据，必须自己用 spinlock 之类互斥。素材 6 说得直白：RCU 属于「免锁机制」的说法仅限读取者与写入者之间。</p>
+</table></div><p>「RCU 是免锁机制」只在 reader 与 writer 之间成立。writer 和 writer 之间不免费：多个 writer 并行改同一份数据，必须自己用 spinlock 之类互斥。素材 6 说得直白：RCU 属于「免锁机制」的说法仅限读取者与写入者之间。</p>
 <p>对比 rwlock 还有一个隐藏差别。rwlock 的读者和写者自始至终共用同一份拷贝，读者必须确认没有写者在动它；RCU 把数据在读者和写者之间做了隔离，读者看到的是某一份不会变的版本，代价是写者要负责清理旧版本。</p>
 <h2 id="三宽限期grace-period到底是什么" tabindex="-1">三、宽限期（grace period）到底是什么 <a class="header-anchor" href="#三宽限期grace-period到底是什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>定义很朴素：从写者开始更新，到所有读者完成访问，这段时间叫宽限期（素材 2 的原话是「等待所有读者访问结束的时间称为宽限期」）。</p>
-<p>难点全在「怎么判定所有读者都完成了访问」。内核没法去问每个读者「你还在临界区里吗」——那等于在读者路径上加共享写操作，前功尽弃。RCU 换了个问法：不问读者，问 CPU。</p>
+<p>难点全在「怎么判定所有读者都完成了访问」。内核没法去问每个读者「你还在临界区里吗」，那等于在读者路径上加共享写操作，前功尽弃。RCU 换了个问法：不问读者，问 CPU。</p>
 <p>CPU 经历一次上下文切换（或进入用户态、进入 idle），说明它此刻不持有任何 RCU 读侧临界区——因为读侧不允许睡眠，能切换就说明不在临界区里。这个状态叫 quiescent state（QS）。判定条件于是变成一句话：<strong>所有 CPU 各经历至少一次 QS，一个宽限期就结束了。</strong></p>
 <h3 id="3.1-在时钟中断里判定" tabindex="-1">3.1 在时钟中断里判定 <a class="header-anchor" href="#3.1-在时钟中断里判定"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>4.x 的 tree RCU 上，每个 CPU 在时钟中断里判断自己是否度过了 QS（素材 4）：</p>
@@ -353,7 +353,7 @@ rcu_process_callbacks
 -&gt; rcu_report_qs_rdp
                 -&gt; rcu_report_qs_rnp
 </code></pre></div></code></pre>
-<p><code>rcu_report_qs_rdp</code> 报单个 CPU 的 QS；<code>rcu_report_qs_rnp</code> 从叶子往根遍历，同一节点的所有子节点都报过 QS 之后该节点也置为通过。这个树状汇报就是 «Tree RCU» 名字的由来。核数决定层数，宏定义在第十章。</p>
+<p><code>rcu_report_qs_rdp</code> 报单个 CPU 的 QS；<code>rcu_report_qs_rnp</code> 从叶子往根遍历，同一节点的所有子节点都报过 QS 之后该节点也置为通过。这个树状汇报就是「Tree RCU」名字的由来。核数决定层数，宏定义在第十章。</p>
 <h3 id="3.3-宽限期不是固定时长" tabindex="-1">3.3 宽限期不是固定时长 <a class="header-anchor" href="#3.3-宽限期不是固定时长"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>长度取决于系统里最慢的那个 CPU 什么时候过 QS。CPU 正忙着跑 softirq、正关着抢占跑一段长代码，宽限期就得等。</p>
 <p>这也解释了 RCU-bh 为什么存在。网络栈在软中断里处理报文，如果攻击者疯狂发报文，被打的设备大部分时间在跑软中断，宽限期会拉得极长，一堆延迟执行的销毁操作堵在队列里，内存持续上涨。RCU-bh 把「执行完软中断」也算成一次 QS，宽限期立刻缩短。这是分布式拒绝服务攻击能打出来的内核实测问题，不是纸面推演。</p>
@@ -403,7 +403,7 @@ read4           [=========]         新数据，不用等
 <p>前一项表示每个 CPU 都过了一次 QS，后一项表示没有卡住的读者。</p>
 <h2 id="四新老指针替换rcu-的更新模型" tabindex="-1">四、新老指针替换：RCU 的更新模型 <a class="header-anchor" href="#四新老指针替换rcu-的更新模型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>RCU 的更新模型只有一句话：<strong>改副本，换指针，等宽限期，释放旧的。</strong> 素材 5 把它压成六个字：通过新老指针替换的方式来实现免锁方式的共享保护。听上去简单，落到代码层面会撞上一堆细节。</p>
-<p>读者的所有访问都从指针出发，这意味着三件事：结构体内部的字段必须在指针发布之前写好；指针赋值本身必须单次、原子、不可拆分；发布之后不能再原地改旧对象。第三条是 RCU 与 rwlock 的分水岭——rwlock 允许原地改，代价是读者和写者不能共存；RCU 不允许原地改，换来读者和写者共存。</p>
+<p>读者的所有访问都从指针出发，这意味着三件事：结构体内部的字段必须在指针发布之前写好；指针赋值本身必须单次、原子、不可拆分；发布之后不能再原地改旧对象。第三条是 RCU 与 rwlock 的分水岭：rwlock 允许原地改，代价是读者和写者不能共存；RCU 不允许原地改，换来读者和写者共存。</p>
 <h3 id="4.1-链表删除的一个具体推演" tabindex="-1">4.1 链表删除的一个具体推演 <a class="header-anchor" href="#4.1-链表删除的一个具体推演"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>以链表中删除元素 B 为例（素材 6）。A、B、C 按序相连，写者要做：遍历拿到指向 B 的指针；改 A 的 next 指向 C；改 C 的 prev 指向 A。</p>
 <p>这期间会有读者正在遍历。<strong>改指针指向这个动作是原子的，不需要同步</strong>；但 B 自己的 next/prev 不能动，因为读者还在用 B 去拿它的前驱或后继。写者做完这两步，注册一个回调，在宽限期之后删除 B，然后返回。垃圾收集器检测到所有 CPU 都不再引用该链表（都经历过 QS，宽限期已过），才去调回调释放 B。</p>
@@ -443,7 +443,7 @@ read4           [=========]         新数据，不用等
 <h2 id="五读侧原语rcu_read_lock-与-rcu_read_unlock" tabindex="-1">五、读侧原语：rcu_read_lock 与 rcu_read_unlock <a class="header-anchor" href="#五读侧原语rcu_read_lock-与-rcu_read_unlock"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>读侧原语不长，但每个变体各有一套，混用是新手最容易踩的坑。</p>
 <h3 id="5.1-经典-rcu" tabindex="-1">5.1 经典 RCU <a class="header-anchor" href="#5.1-经典-rcu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>如果不关心底层用的是不可抢占 RCU 还是可抢占 RCU，就用经典 RCU 的编程接口。素材 2 交代了这套接口的来历：最初的经典 RCU 是不可抢占 RCU，后来实现了可抢占 RCU，经典 RCU 的含义就变了——内核编译了可抢占 RCU，经典 RCU 的接口就被实现为可抢占 RCU，否则实现为不可抢占 RCU。</p>
+<p>如果不关心底层用的是不可抢占 RCU 还是可抢占 RCU，就用经典 RCU 的编程接口。素材 2 交代了这套接口的来历：最初的经典 RCU 是不可抢占 RCU，后来实现了可抢占 RCU，经典 RCU 的含义就变了：内核编译了可抢占 RCU，经典 RCU 的接口就被实现为可抢占 RCU，否则实现为不可抢占 RCU。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>rcu_read_lock();          <span class="hljs-comment">/* 标记进入读侧临界区 */</span>
 <span class="hljs-comment">/* 通过 rcu_dereference 拿指针，再访问数据 */</span>
 rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界区 */</span>
@@ -474,7 +474,7 @@ rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界
         }
 }
 </code></pre></div></code></pre>
-<p>两个细节值得盯住。退出时先把计数写成 <code>INT_MIN</code> 而不是直接减到 0，这样即便此刻被抢占，宽限期也不会认定它已离开临界区，避免误释放；处理完 <code>rcu_read_unlock_special</code> 再归零。三处 <code>barrier()</code> 都不是给 CPU 看的，是给编译器看的——防止编译器把临界区内的访存挪到计数加减之外。</p>
+<p>两个细节值得盯住。退出时先把计数写成 <code>INT_MIN</code> 而不是直接减到 0，这样即便此刻被抢占，宽限期也不会认定它已离开临界区，避免误释放；处理完 <code>rcu_read_unlock_special</code> 再归零。三处 <code>barrier()</code> 都不是给 CPU 看的，是给编译器看的，防止编译器把临界区内的访存挪到计数加减之外。</p>
 <p>可抢占 RCU 允许读者在临界区里被抢占。发生抢占时 <code>__schedule</code> 调 <code>rcu_note_context_switch</code> 通知 RCU 更新状态；如果当前 CPU 处于 <code>rcu_read_lock</code> 状态，当前进程会被挂进 <code>rnp-&gt;blkd_tasks</code>。</p>
 <h3 id="5.3-三个变体的读侧原语" tabindex="-1">5.3 三个变体的读侧原语 <a class="header-anchor" href="#5.3-三个变体的读侧原语"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -509,7 +509,7 @@ rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界
 <td><code>synchronize_rcu_bh()</code></td>
 </tr>
 </tbody>
-</table></div><p>三者的读侧临界区都能嵌套。<code>rcu_read_lock_bh()</code> 与 <code>local_bh_disable()</code> 等价，<code>rcu_read_lock_sched()</code> 与 <code>preempt_disable()</code> 等价——素材 6 给的是宏形式：</p>
+</table></div><p>三者的读侧临界区都能嵌套。<code>rcu_read_lock_bh()</code> 与 <code>local_bh_disable()</code> 等价，<code>rcu_read_lock_sched()</code> 与 <code>preempt_disable()</code> 等价。素材 6 给的是宏形式：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> rcu_read_lock()        preempt_disable()</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> rcu_read_unlock()      preempt_enable()</span>
 
@@ -603,8 +603,8 @@ rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界
 </code></pre></div></code></pre>
 <p><code>link</code> 是链表结构的一部分，<code>rcu</code> 只在对象被摘下来之后才用，两个钩子互不干扰。分开的理由在于：<code>link</code> 在整个生命周期里都在链表中被改写，而 <code>rcu</code> 一旦挂进回调链，它的 <code>next</code> 就被 RCU 自己接管了。共用一个字段会立刻冲突。</p>
 <h3 id="6.4-四种写操作" tabindex="-1">6.4 四种写操作 <a class="header-anchor" href="#6.4-四种写操作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>添加、修改、删除的完整可用代码在 14.3，这里只点出与原地修改的差别。</p>
-<p>修改必须走「拷贝—改副本—替换—延迟释放」：<code>kmalloc</code> 一块新的、<code>*new_entry = *entry</code> 拷过去、在副本上改、<code>list_replace_rcu</code> 发布、<code>call_rcu</code> 登记旧节点的回收。删掉任何一步都不行——不拷贝就直接改是 rwlock 的写法，在 RCU 下会让正在读的读者看到半更新的数据。</p>
+<p>添加、修改、删除的完整可用代码在 14.2，这里只点出与原地修改的差别。</p>
+<p>修改必须走「拷贝—改副本—替换—延迟释放」：<code>kmalloc</code> 一块新的、<code>*new_entry = *entry</code> 拷过去、在副本上改、<code>list_replace_rcu</code> 发布、<code>call_rcu</code> 登记旧节点的回收。删掉任何一步都不行：不拷贝就直接改是 rwlock 的写法，在 RCU 下会让正在读的读者看到半更新的数据。</p>
 <p>删除是 <code>list_del_rcu</code> 加回收，回收走 <code>call_rcu</code> 或 <code>synchronize_rcu</code> 两条路。多写者时三种操作外层各加一把 spinlock，锁保护写者之间的互斥，读者完全不受影响。</p>
 <h3 id="6.5-每个变体的四个写侧函数" tabindex="-1">6.5 每个变体的四个写侧函数 <a class="header-anchor" href="#6.5-每个变体的四个写侧函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -686,9 +686,9 @@ rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界
 <td>数据面删除、中断上下文、不能睡眠处</td>
 </tr>
 </tbody>
-</table></div><p>素材 5 把这条决策规则说得很干脆：<code>call_rcu</code> 返回后其注册的回调函数未必已被调用，老指针还没被释放；而 <code>synchronize_rcu</code> 返回后老指针一定被释放了。选哪个要看具体需求与当前上下文——中断处理的上下文肯定不能用 <code>synchronize_rcu</code>。</p>
+</table></div><p>素材 5 把这条决策规则说得很干脆：<code>call_rcu</code> 返回后其注册的回调函数未必已被调用，老指针还没被释放；而 <code>synchronize_rcu</code> 返回后老指针一定被释放了。选哪个要看具体需求与当前上下文；中断处理的上下文肯定不能用 <code>synchronize_rcu</code>。</p>
 <h3 id="6.7-名字的来历与兼容包袱" tabindex="-1">6.7 名字的来历与兼容包袱 <a class="header-anchor" href="#6.7-名字的来历与兼容包袱"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>素材 6 记了一段容易踩坑的历史：<code>synchronize_rcu</code> 在 2.6.11 及以前的 2.6 内核里叫 <code>synchronize_kernel</code>，到 2.6.12 才更名，同一次改动还提供了 <code>synchronize_kernel</code> 和一个新函数 <code>synchronize_sched</code>。</p>
+<p>素材 6 记了一段容易踩坑的历史：<code>synchronize_rcu</code> 在 2.6.11 及以前的 2.6 内核里叫 <code>synchronize_kernel</code>，到 2.6.12 才更名，同一次改动还保留了 <code>synchronize_kernel</code> 并新增了 <code>synchronize_sched</code>。</p>
 <p>为什么要拆？很多内核开发者用 <code>synchronize_kernel</code> 的本意是「等所有 CPU 都退出不可抢占区」，而 RCU 设计里这个函数只用来「等所有 CPU 都退出读侧临界区」。两个语义会随着 RCU 实现的修改而分岔，为了预先防住这种情况，新代码把两者拆开：非 RCU 的内核代码用 <code>synchronize_sched</code>，RCU 代码用 <code>synchronize_rcu</code>，<code>synchronize_kernel</code> 留着只为源码兼容。</p>
 <p>在 2.6.12 这个具体版本里，<code>synchronize_kernel</code> 和 <code>synchronize_sched</code> 都实际调用 <code>synchronize_rcu</code>，所以三者功能当时完全等同；但语义分岔已经埋好，名字该怎么用就怎么用，不要依赖「当前实现恰好一样」。</p>
 <h2 id="七为什么需要-rcu_dereference编译器与-cpu-的乱序" tabindex="-1">七、为什么需要 rcu_dereference：编译器与 CPU 的乱序 <a class="header-anchor" href="#七为什么需要-rcu_dereference编译器与-cpu-的乱序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -706,7 +706,7 @@ rcu_read_unlock();        <span class="hljs-comment">/* 标记退出读侧临界
 new-&gt;b = <span class="hljs-number">2</span>;
 rcu_assign_pointer(gp, new);
 </code></pre></div></code></pre>
-<p>编译器看到的是一串与「可观察行为」无关的赋值，它有权把 <code>rcu_assign_pointer(gp, new)</code> 挪到前面——这些写指向不同对象，谁先谁后不影响单线程语义。CPU 也会做同样的事：重排写缓存的顺序。</p>
+<p>编译器看到的是一串与「可观察行为」无关的赋值，它有权把 <code>rcu_assign_pointer(gp, new)</code> 挪到前面：这些写指向不同对象，谁先谁后不影响单线程语义。CPU 也会做同样的事：重排写缓存的顺序。</p>
 <p>一旦重排发生，读者会先看到 <code>gp</code> 指向新节点，再去读 <code>new-&gt;a</code>，此时 <code>a</code> 还没写进去，读到垃圾。<code>rcu_assign_pointer</code> 内部带一道 store-store 屏障，把「初始化完成」和「发布指针」之间的顺序钉死。</p>
 <h3 id="7.2-读侧的数据依赖" tabindex="-1">7.2 读侧的数据依赖 <a class="header-anchor" href="#7.2-读侧的数据依赖"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>读者这边的问题形态不同。读者先拿指针再取值：</p>
@@ -807,7 +807,7 @@ kfree(entry);
 <p>素材 5 描述得足够精确：<code>synchronize_rcu</code> 的实现利用了等待队列。它也会像 <code>call_rcu</code> 那样往当前处理器的本地回调链表中加入一个节点，区别在于这个节点里的回调函数是 <code>wakeme_after_rcu</code>。加完节点，<code>synchronize_rcu</code> 在等待队列里睡眠，直到系统里所有处理器都发生过一次进程切换，<code>rcu_process_callbacks</code> 调起 <code>wakeme_after_rcu</code> 把它唤醒。醒来之后它知道自己可以放行后续操作了。</p>
 <p>这顺带回答了一个问题：<code>synchronize_rcu</code> 内部就是 <code>call_rcu</code> 加一层睡眠等待。素材 6 有一句话印证：函数 <code>synchronize_rcu</code> 的实现实际上使用函数 <code>call_rcu</code>。两者不是两套机制，是一个机制的两种用法。</p>
 <h3 id="8.2-为什么它必须能睡眠" tabindex="-1">8.2 为什么它必须能睡眠 <a class="header-anchor" href="#8.2-为什么它必须能睡眠"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>synchronize_rcu</code> 要等宽限期。宽限期长度不可预知，短则几微秒，长则毫秒级甚至更久（取决于最慢的那个 CPU）。用自旋等待会关抢占、烧 CPU，还会把宽限期本身拖长——等的人越多，被等的 CPU 越难安心过 QS。</p>
+<p><code>synchronize_rcu</code> 要等宽限期。宽限期长度不可预知，短则几微秒，长则毫秒级甚至更久（取决于最慢的那个 CPU）。用自旋等待会关抢占、烧 CPU，还会把宽限期本身拖长：等的人越多，被等的 CPU 越难安心过 QS。</p>
 <p>所以它是睡眠等待。随之而来的硬限制：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -968,7 +968,7 @@ kfree_rcu(p, rcu);
   -&gt; *nxttail[RCU_NEXT_READY_TAIL]
   -&gt; *nxttail[RCU_NEXT_TAIL]
 </code></pre></div></code></pre>
-<p><code>nxtlist</code> 是链表头，四个 <code>nxttail[]</code> 指针把链表切成四段。<code>rcu_do_batch</code> 只处理 <code>nxtlist</code> 到 <code>*nxttail[RCU_DONE_TAIL]</code> 之间的回调——这一段的宽限期已经结束，可以安全执行。</p>
+<p><code>nxtlist</code> 是链表头，四个 <code>nxttail[]</code> 指针把链表切成四段。<code>rcu_do_batch</code> 只处理 <code>nxtlist</code> 到 <code>*nxttail[RCU_DONE_TAIL]</code> 之间的回调，这一段的宽限期已经结束，可以安全执行。</p>
 <p>每结束一个 GP，段位重新调整：原本 <code>WAIT</code> 段的回调挪进 <code>DONE</code> 段。新注册的回调一律追加到 <code>*nxttail[RCU_NEXT_TAIL]</code>。</p>
 <p>分段的意义：注册回调的时刻不确定，回调该由哪个宽限期兜底也不确定。分段把「等哪个 GP」这个判断从执行时刻挪到了注册时刻，执行时只需看段位。</p>
 <h3 id="11.3-回调执行路径" tabindex="-1">11.3 回调执行路径 <a class="header-anchor" href="#11.3-回调执行路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1002,7 +1002,7 @@ rcu_do_batch 执行到该节点
 <p><code>synchronize_rcu</code> 和 <code>call_rcu</code> 的区别因此可以精确表述成一句话：<strong>注入的回调函数不同</strong>。一个是 <code>wakeme_after_rcu</code>，一个是用户自己写的 <code>test_free_node</code>。</p>
 <h3 id="11.6-排队与内存压力的实测问题" tabindex="-1">11.6 排队与内存压力的实测问题 <a class="header-anchor" href="#11.6-排队与内存压力的实测问题"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>回调堆积不是理论问题。RCU-bh 的引入动机就来自堆积：软中断长期占满 CPU 时，普通 RCU 的宽限期无限拉长，写者注册的回调却源源不断，内存只增不减。把「软中断执行完」也算作 QS 之后，宽限期能收敛，堆积才被止住。</p>
-<p>这也是理解「宽限期为什么不能太短也不能太长」的关键：太短会误判（读者还在用旧数据），太长会积压。RCU 的所有变体本质上都在调整 QS 的判据，去适配不同上下文的读者。</p>
+<p>这也是理解「宽限期为什么不能太短也不能太长」的关键：太短会误判（读者还在用旧数据），太长会积压。RCU 的所有变体都在调整 QS 的判据，去适配不同上下文的读者。</p>
 <h2 id="十二rcu-的几种变体rcu-bh--rcu-sched--srcu--tasks-rcu" tabindex="-1">十二、RCU 的几种变体：RCU-bh / RCU-sched / SRCU / Tasks RCU <a class="header-anchor" href="#十二rcu-的几种变体rcu-bh--rcu-sched--srcu--tasks-rcu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>变体的存在理由只有一个：读者的上下文不同，QS 的判据就得跟着不同。</p>
 <h3 id="12.1-三种基础变体" tabindex="-1">12.1 三种基础变体 <a class="header-anchor" href="#12.1-三种基础变体"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1039,7 +1039,7 @@ rcu_do_batch 执行到该节点
 <td>能</td>
 </tr>
 </tbody>
-</table></div><p>RCU-sched 那行的时间含义要说清：不可抢占 RCU 本身更早（最初的经典 RCU 就是它），2.6.12 做的是配一套专用接口把语义显式化，见 6.7。RCU-preempt 也叫实时 RCU，编译时要开 <code>CONFIG_PREEMPT_RCU</code>；素材 4 里出现的 <code>CONFIG_TREE_PREEMPT_RCU</code> 是 tree 实现下的配置名，两者在不同版本里指同一类东西——哪个版本用哪个名字，素材没有系统梳理，<strong>不逐版本断言</strong>。</p>
+</table></div><p>RCU-sched 那行的时间含义要说清：不可抢占 RCU 本身更早（最初的经典 RCU 就是它），2.6.12 做的是配一套专用接口把语义显式化，见 6.7。RCU-preempt 也叫实时 RCU，编译时要开 <code>CONFIG_PREEMPT_RCU</code>；素材 4 里出现的 <code>CONFIG_TREE_PREEMPT_RCU</code> 是 tree 实现下的配置名，两者在不同版本里指同一类东西，哪个版本用哪个名字，素材没有系统梳理，<strong>不逐版本断言</strong>。</p>
 <p>按实现结构还分两种：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1062,7 +1062,7 @@ rcu_do_batch 执行到该节点
 </tbody>
 </table></div><p>素材 4 补了现实分布：tiny rcu 更简洁，常用在小型嵌入式系统；tree rcu 广泛用在 server、desktop 以及 Android。tiny RCU 的宽限期判定退化成「上下文切换一次」，不需要汇报树。</p>
 <h3 id="12.2-sleepable-rcusrcu" tabindex="-1">12.2 sleepable RCU（SRCU） <a class="header-anchor" href="#12.2-sleepable-rcusrcu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>前面所有 RCU 的共同限制是读侧不能睡眠。SRCU 拆掉了这个限制，2.6.23 引入：</p>
+<p>前面所有 RCU 的共同限制是读侧不能睡眠。SRCU 拆掉了这个限制，2.6.19 引入：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>维度</th>
@@ -1110,7 +1110,7 @@ rcu_do_batch 执行到该节点
 <p>那版刻意不提供异步接口（不给 <code>call_srcu</code> 这类 API），只留同步接口。理由很实际：给了异步接口，每个线程就能提交任意多个回调请求；而 <code>synchronize_srcu</code> 会阻塞当前线程，一个线程一次只能挂一个请求，数量被自然压住。<code>call_srcu</code> 是后来才有的，具体版本<strong>未验证</strong>。</p>
 <p>SRCU 的宽限期按实例独立计算，省不掉开销。它适合读侧确实要睡眠、又想避开互斥锁的场景。源码实现见《RCU：实现演进》。</p>
 <h3 id="12.3-tasks-rcu" tabindex="-1">12.3 Tasks RCU <a class="header-anchor" href="#12.3-tasks-rcu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>tasks RCU 保护的是「任务返回用户态之前不会被释放」这类语义，典型用途是可执行代码区域的延迟释放和 BPF 相关路径。引入版本素材没有涉及，<strong>未验证</strong>；接口名随版本变过，也<strong>未验证</strong>。用之前查当前内核的 <code>Documentation/RCU/</code>。</p>
+<p>tasks RCU 保护的是「任务返回用户态之前不会被释放」这类语义，典型用途是可执行代码区域的延迟释放和 BPF 相关路径。引入版本素材没有涉及，<strong>未验证</strong>；接口名随版本变过，也未验证。用之前查当前内核的 <code>Documentation/RCU/</code>。</p>
 <h3 id="12.4-变体对照总表" tabindex="-1">12.4 变体对照总表 <a class="header-anchor" href="#12.4-变体对照总表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1197,11 +1197,11 @@ rcu_do_batch 执行到该节点
 <h2 id="十三使用-rcu-的五条铁律" tabindex="-1">十三、使用 RCU 的五条铁律 <a class="header-anchor" href="#十三使用-rcu-的五条铁律"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>五条从前面所有推演里抽出来。违反任何一条，症状都是「偶发、难复现、栈上看不出原因」的那类崩溃。</p>
 <h3 id="铁律一读侧临界区内不许睡眠" tabindex="-1">铁律一：读侧临界区内不许睡眠 <a class="header-anchor" href="#铁律一读侧临界区内不许睡眠"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>rcu_read_lock</code> 在 classic RCU 下就是 <code>preempt_disable()</code>。里面调任何会睡眠的函数，要么立刻触发调度器告警，要么把 QS 判定的前提破坏掉——抢占发生了，RCU 认为该 CPU 已过 QS，宽限期收尾，旧数据被释放，醒来的读者踩到已释放内存。</p>
+<p><code>rcu_read_lock</code> 在 classic RCU 下就是 <code>preempt_disable()</code>。里面调任何会睡眠的函数，要么立刻触发调度器告警，要么把 QS 判定的前提破坏掉。抢占发生了，RCU 认为该 CPU 已过 QS，宽限期收尾，旧数据被释放，醒来的读者踩到已释放内存。</p>
 <p>素材 5 把这句写得很重：如果在内核的临界区中调用了一个函数，该函数会睡眠，那么 RCU 的设计规则就遭到了破坏，系统将进入一种不稳定的状态。要睡眠就用 SRCU，或把睡眠操作挪到临界区之外。</p>
 <h3 id="铁律二出了临界区不许再碰那个指针" tabindex="-1">铁律二：出了临界区不许再碰那个指针 <a class="header-anchor" href="#铁律二出了临界区不许再碰那个指针"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>synchronize_rcu</code> 返回后写者就敢 free，凭的是「没有读者还握着指针」。你如果偷偷把指针存进全局变量或 <code>task_struct</code>，出了临界区再用，那个保证立刻失效。</p>
-<p>需要长期持有就加引用计数（<code>atomic_inc_not_zero</code> + 二次校验），那是另一套机制，别指望 RCU 帮你保。14.5 有完整形态。</p>
+<p>需要长期持有就加引用计数（<code>atomic_inc_not_zero</code> + 二次校验），那是另一套机制，别指望 RCU 帮你保。14.4 有完整形态。</p>
 <h3 id="铁律三写侧必须延迟释放不能直接-kfree" tabindex="-1">铁律三：写侧必须延迟释放，不能直接 kfree <a class="header-anchor" href="#铁律三写侧必须延迟释放不能直接-kfree"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>从链表上摘掉节点之后，那个节点的内存还被在临界区里的读者用着。<code>list_del_rcu()</code> 之后直接 <code>kfree()</code> 是最高频的 RCU bug。正确姿势二选一：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 方式一：同步 */</span>
@@ -1214,7 +1214,7 @@ list_del_rcu(&amp;entry-&gt;link);
 call_rcu(&amp;entry-&gt;rcu, test_free_node);
 </code></pre></div></code></pre>
 <h3 id="铁律四多个写者之间必须自己加锁" tabindex="-1">铁律四：多个写者之间必须自己加锁 <a class="header-anchor" href="#铁律四多个写者之间必须自己加锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>RCU 的免锁只覆盖读者与写者之间。两个写者同时改同一条链表，照样会把 <code>next</code> 改坏。素材 6 的写法是给每个写操作外层套一把 spinlock，读者不受影响。只有一个写者时才可以省掉——前提是你能证明真的只有一个。</p>
+<p>RCU 的免锁只覆盖读者与写者之间。两个写者同时改同一条链表，照样会把 <code>next</code> 改坏。素材 6 的写法是给每个写操作外层套一把 spinlock，读者不受影响。只有一个写者时才可以省掉，前提是你能证明真的只有一个。</p>
 <h3 id="铁律五变体必须配对" tabindex="-1">铁律五：变体必须配对 <a class="header-anchor" href="#铁律五变体必须配对"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1311,7 +1311,7 @@ call_rcu(&amp;entry-&gt;rcu, test_free_node);
     <span class="hljs-keyword">return</span> found;
 }
 </code></pre></div></code></pre>
-<p>读者没拿任何锁，没碰任何全局计数器，也不阻塞写者。它唯一的假设是：遍历期间拿到的每个节点，内存都还可用——这个假设由写侧的延迟释放保证。必须用 <code>list_for_each_entry_rcu</code> 而非 <code>list_for_each_entry</code>，因为前者封装了数据依赖屏障，且在被删节点上仍能安全取 <code>next</code>。</p>
+<p>读者没拿任何锁，没碰任何全局计数器，也不阻塞写者。它唯一的假设是：遍历期间拿到的每个节点，内存都还可用，这个假设由写侧的延迟释放保证。必须用 <code>list_for_each_entry_rcu</code> 而非 <code>list_for_each_entry</code>，因为前者封装了数据依赖屏障，且在被删节点上仍能安全取 <code>next</code>。</p>
 <h3 id="14.2-写侧增删改" tabindex="-1">14.2 写侧：增删改 <a class="header-anchor" href="#14.2-写侧增删改"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>添加。单写者直接调；多写者外面包一层 spinlock：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">test_add_node</span><span class="hljs-params">(test_entry *entry)</span>
@@ -1321,7 +1321,7 @@ call_rcu(&amp;entry-&gt;rcu, test_free_node);
     spin_unlock(&amp;test_lock);
 }
 </code></pre></div></code></pre>
-<p>修改走「拷贝—改副本—替换—延迟释放」，<code>list_replace_rcu</code> 的第二个参数用 <code>&amp;new_entry-&gt;link</code>（素材原文写作 <code>&amp;new_entry-&gt;list</code>，字段名是错的，见附录）：</p>
+<p>修改走「拷贝—改副本—替换—延迟释放」，<code>list_replace_rcu</code> 的第二个参数用 <code>&amp;new_entry-&gt;link</code>（素材原文写作 <code>&amp;new_entry-&gt;list</code>，字段名是错的）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title function_">test_free_node</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> rcu_head *head)</span>
 {
     test_entry *entry = container_of(head, test_entry, rcu);
@@ -1376,7 +1376,7 @@ call_rcu(&amp;entry-&gt;rcu, test_free_node);
     <span class="hljs-keyword">return</span> found;
 }
 </code></pre></div></code></pre>
-<p>同一场景也可以写成 <code>list_del_rcu()</code> 后跟 <code>synchronize_rcu()</code> 再 <code>kfree()</code>——代码更短，但只能在单写者或外层已有互斥时用，因为 <code>synchronize_rcu()</code> 会睡眠，而写侧遍历链表本身不受 RCU 保护。</p>
+<p>同一场景也可以写成 <code>list_del_rcu()</code> 后跟 <code>synchronize_rcu()</code> 再 <code>kfree()</code>。代码更短，但只能在单写者或外层已有互斥时用，因为 <code>synchronize_rcu()</code> 会睡眠，而写侧遍历链表本身不受 RCU 保护。</p>
 <h3 id="14.3-退出别漏掉-rcu_barrier" tabindex="-1">14.3 退出：别漏掉 rcu_barrier <a class="header-anchor" href="#14.3-退出别漏掉-rcu_barrier"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> __exit <span class="hljs-title function_">test_exit</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -1420,7 +1420,7 @@ rcu_read_unlock();
 <p>三个 <code>goto begin</code> 对应三种竞态：引用计数已归零（对象在释放）、加计数后 <code>key</code> 变了（内存被复用）、链表结束符里的桶索引变了（有对象迁桶）。</p>
 <p>这段代码敢在引用计数归零后立刻 <code>kmem_cache_free()</code>，是因为缓存带 <code>SLAB_TYPESAFE_BY_RCU</code> 标志（旧名 <code>SLAB_DESTROY_BY_RCU</code>）。这个标志只延迟释放 slab 页到宽限期结束，<strong>不延迟对象释放</strong>：<code>kmem_cache_free()</code> 之后对象内存立刻可被分配给下一个对象。所以读者手里的指针永远指向合法内存（页还在），不会 UAF；但内容已是另一个对象，必须二次校验 <code>key</code>；对象还会被分到不同散列桶，必须校验桶索引。这就是「类型安全的 RCU」的含义：保证内存可用，不保证内容还是原来那个。</p>
 <h3 id="14.5-一个真实的迁移案例" tabindex="-1">14.5 一个真实的迁移案例 <a class="header-anchor" href="#14.5-一个真实的迁移案例"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>素材 6 完整保留了系统调用审计代码从 rwlock 迁到 RCU 的过程：读侧 <code>read_lock</code> 换 <code>rcu_read_lock</code>、<code>list_for_each_entry</code> 换 <code>list_for_each_entry_rcu</code>，写侧 <code>write_lock</code> 直接消失——因为 <code>audit_netlink_sem</code> 已由调用者持有，写者互斥有人兜底。增删分别换成 <code>list_add_rcu</code> / <code>list_add_tail_rcu</code> 与 <code>list_del_rcu</code> + <code>call_rcu</code>。</p>
+<p>素材 6 完整保留了系统调用审计代码从 rwlock 迁到 RCU 的过程：读侧 <code>read_lock</code> 换 <code>rcu_read_lock</code>、<code>list_for_each_entry</code> 换 <code>list_for_each_entry_rcu</code>，写侧 <code>write_lock</code> 直接消失，因为 <code>audit_netlink_sem</code> 已由调用者持有，写者互斥有人兜底。增删分别换成 <code>list_add_rcu</code> / <code>list_add_tail_rcu</code> 与 <code>list_del_rcu</code> + <code>call_rcu</code>。</p>
 <p>删除路径上有个细节值得抄：那条遍历<strong>故意用非 <code>_rcu</code> 版本</strong>，并留了注释：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* Do not use the _rcu iterator here, since this is the only
  * deletion routine. */</span>

@@ -506,7 +506,7 @@ ret = poll(&amp;pfd, <span class="hljs-number">1</span>, <span class="hljs-numbe
 <ul>
 <li><code>alarm</code> 又叫闹钟函数，在进程里设一个定时器，时间到了向进程发送 <code>SIGALRM</code> 信号。</li>
 <li><strong>一个进程只有一个定时器。</strong> 后设的覆盖前设的，不是排队。</li>
-<li>子进程继承父进程的报警时钟值，但实际的时钟并不共享。父子各自计时，互不干扰。</li>
+<li>fork 出来的子进程<strong>不继承</strong>父进程的报警时钟（man alarm(2) 写得明确），父子互不干扰。</li>
 <li>执行 <code>exec</code> 之后，报警时钟仍然保持其设置。换了程序映像，定时器还在，这一点容易吓人。</li>
 <li><code>seconds</code> 传 0 表示关闭报警时钟。</li>
 </ul>
@@ -632,7 +632,7 @@ alarm(<span class="hljs-number">3</span>);                            <span clas
   -&gt; B 还在原地等，永远等不到自己的超时
 </code></pre></div></code></pre>
 <p>结果就是超时设置错乱：谁的调用被打断，谁就误判超时；真正的超时方一直挂着。线程越多、越复杂，错乱越随机，复现越难。</p>
-<p>多进程里有另一份麻烦。子进程继承父进程的报警时钟值，父进程在 fork 前设了 5 秒，子进程落地时也带着这 5 秒的倒计时，<code>exec</code> 之后还在。父子的时钟不共享，但那个值被继承了，子进程会在毫无预期的时候收到一声 <code>SIGALRM</code>，而它根本没调过 <code>alarm</code>。</p>
+<p>多进程里 alarm 的坑在另一处：报警时钟跨 <code>exec</code> 保留。父进程在 fork 前设了 5 秒，子进程随后 exec 了别的程序，这 5 秒的倒计时会原样带进新的程序映像——新程序根本没调过 <code>alarm</code>，也可能没装 <code>SIGALRM</code> 处理函数，默认动作是终止进程，一声迟到的 <code>SIGALRM</code> 就能把它带走。fork 本身不继承报警时钟，这一条 man alarm(2) 写得明确，别跟 exec 的行为记混。</p>
 <p>所以那条铁律是：<strong><code>alarm</code> + 信号的方式在单线程程序里能用，在多线程、多进程程序里不能用。</strong> 现代做法是 <code>SO_RCVTIMEO</code> 或者 <code>select</code> / <code>poll</code>，超时状态挂在 fd 上，天然是每个 fd 独立的。</p>
 <p>推论：库代码里绝对不能调 <code>alarm</code>。你调一次，就把调用者进程的定时器改掉了，还顺手给调用者塞了一个 <code>SIGALRM</code> 处理器。</p>
 <h3 id="问题二和-sa_restart-打架超时静默失效" tabindex="-1">问题二：和 SA_RESTART 打架，超时静默失效 <a class="header-anchor" href="#问题二和-sa_restart-打架超时静默失效"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>

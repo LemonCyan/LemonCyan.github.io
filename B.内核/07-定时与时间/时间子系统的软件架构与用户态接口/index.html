@@ -292,7 +292,7 @@
 </tbody>
 </table></div><p>几个要点按原文说清楚：</p>
 <p><code>clocksource</code> 对应硬件的 system free running counter，提供一条基础 timeline。真实的 timeline 是一条无限延伸的直线，对内核而言 timeline 构建在 counter 之上，所以 clocksource 的 timeline 必然有溢出问题。这是数学上的必然，不是实现缺陷。如果选 64bit 的硬件 counter、输入频率又不那么高，溢出时间能长达 50 年甚至更多。从应用角度看，一条能维持 50 年的 timeline 可以接受。</p>
-<p>如果 clocksource 是「一条 timeline」，clock event 就是「在这条 timeline 上的指定点产生事件的设备」。它能产生异步事件，靠的是中断子系统。所以 clock source chip driver 要申请中断，中断来了再调用通用 clock event 模块的 callback，把这个异步事件通知上去。</p>
+<p>如果 clocksource 是「一条 timeline」，clock event 就是「在这条 timeline 上的指定点产生事件的设备」。它能产生异步事件，靠的是中断子系统。所以 clock event chip driver 要申请中断，中断来了再调用通用 clock event 模块的 callback，把这个异步事件通知上去。</p>
 <p>tick device layer 建在 clock event 设备之上。每个 CPU 形成自己的一个小系统，有自己的调度、自己的进程统计，这个小系统需要自己的 tick 设备，而且是唯一的。clock event 设备不是这样，硬件有多少个 timer 就注册多少个 clock event device，每个 CPU 的 tick device 从里面挑最适合自己的那个。tick device 可以跑 periodic mode 也可以跑 one shot mode，具体哪种跟系统配置有关。所以 tick device layer 里，有多少 CPU 就有多少 tick device，我们叫它 local tick device。有些事不适合在 local tick 下做，比如整个系统的负荷计算，于是所有 local tick device 里会选一个当 global tick device，由它维护整个系统的 jiffies、更新 wall clock、算全局负荷。</p>
 <p>高精度 timer 需要高精度的 clock event，工作在 one shot 模式的 tick device 就能提供高精度 clock event。所以高精度 timer 建在 oneshot 模式的 tick device 之上，内核各个模块调高精度 timer 的接口就能拿到 ns 级的定时服务。</p>
 <p>第2节说过高精度和低精度并存。具体怎么并存的：系统跑在高精度模式时（tick device 处于 one shot 模式），内核会 setup 一个特别的高精度 timer，可以叫它 <code>sched timer</code>，让它周期性触发，从而模拟出传统的 periodic tick，靠它推动低精度 timer 的运转。于是那些还抱着经典低精度 timer 接口不放的模块，照样能用。</p>
@@ -383,7 +383,7 @@
 </tr>
 <tr>
 <td><code>posix-clock.c</code></td>
-<td>POSIX clock 调优，<code>clock_adjtime</code> 走这里</td>
+<td>动态 POSIX clock（PTP 等，fd 形式）的 <code>clock_gettime</code>/<code>clock_settime</code>/<code>clock_adjtime</code> 回调</td>
 <td>待核对</td>
 </tr>
 <tr>
@@ -428,7 +428,7 @@
 </tr>
 <tr>
 <td><code>alarmtimer.c</code></td>
-<td><code>alarm</code> / <code>setitimer(ITIMER_REAL)</code> 与 RTC 唤醒的桥</td>
+<td><code>alarm()</code>、<code>timerfd</code> 的 <code>CLOCK_REALTIME_ALARM</code> / <code>CLOCK_BOOTTIME_ALARM</code> 等 alarm clock 与 RTC 唤醒的桥；<code>setitimer(ITIMER_REAL)</code> 在 <code>itimer.c</code></td>
 <td>待核对</td>
 </tr>
 <tr>
@@ -538,8 +538,8 @@
 <tr>
 <td>高精度 timer + 周期 tick</td>
 <td><code>CONFIG_HZ_PERIODIC</code> + <code>CONFIG_HIGH_RES_TIMERS</code></td>
-<td>ns</td>
-<td>少见，多半是硬件不支持 one shot</td>
+<td>ns（tick 仍按 HZ 周期推进）</td>
+<td>有效组合：关掉 dynamic tick 但保留高精度 timer</td>
 </tr>
 <tr>
 <td>高精度 timer + dynamic tick</td>
@@ -548,7 +548,7 @@
 <td>现代通用发行版的常见形态</td>
 </tr>
 </tbody>
-</table></div><p>第三种组合要单独解释。为什么高精度 timer 配周期 tick 会少见？因为高精度 timer 要的是「在任意时刻点设一个触发点」，这需要能随意 reprogram 的 one shot clock event。硬件只能周期性触发，就没有任意触发点的能力，系统只能退回周期 tick，高精度能力发挥不出来。所以这种组合出现的原因多是硬件限制，不是软件选择。</p>
+</table></div><p>第三种组合要单独解释。<code>CONFIG_HZ_PERIODIC</code> 只关掉 dynamic tick（idle 时也不停 tick），并不关高精度 timer。只要 <code>CONFIG_HIGH_RES_TIMERS=y</code> 且硬件有支持 one shot 的 clock event，内核照样会调 <code>hrtimer_switch_to_hres()</code>：tick device 切到 oneshot，再用一个按 HZ 周期触发的 sched timer 模拟出周期 tick（见第9.3节）。所以这个组合里 tick 的节拍仍是 1/HZ，但 hrtimer 能按 ns 精度触发。真正让高精度发挥不出来的是硬件没有 one shot：这时 <code>tick_is_oneshot_available()</code> 为假，<code>hrtimer_switch_to_hres()</code> 进不去，系统退回周期 tick，hrtimer 只在每个 tick 扫一次。</p>
 <p><code>CONFIG_NO_HZ_FULL</code> 这条路（full dynticks system）本篇不展开，它和实时应用相关，细节去看《tick 机制》那一篇。</p>
 <h2 id="九数据流从硬件中断到-timekeeping-更新" tabindex="-1">九、数据流：从硬件中断到 timekeeping 更新 <a class="header-anchor" href="#九数据流从硬件中断到-timekeeping-更新"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>四种配置下，数据流的差别集中在「谁去 reprogram 硬件」以及「tick 从哪儿来」。逐条走。</p>
@@ -591,7 +591,7 @@ clockevents_register_device(dev);
 <h3 id="9.2-低精度-timer--dynamic-tick" tabindex="-1">9.2 低精度 timer + dynamic tick <a class="header-anchor" href="#9.2-低精度-timer--dynamic-tick"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>系统不是一启动就进 dynamic tick 模式的，中间有个切换过程。</p>
 <p>第一阶段，系统跑在周期 tick 模式，每个 CPU 的 tick device 对应的 clock event device 的 event handler 是 <code>tick_handle_periodic</code>。</p>
-<p>第二阶段，在 timer 的软中断上下文里会调 <code>tick_check_oneshot_change()</code> 做检查，判断要不要切到 one shot 模式。切换的条件是：系统里有支持 one-shot 的 clock event device，<strong>并且</strong>没有配高精度 timer。两个条件都满足，就发生 tick mode 切换，调 <code>tick_nohz_switch_to_nohz()</code>。</p>
+<p>第二阶段，在周期 tick 的中断处理里（<code>update_process_times</code> → <code>run_local_timers</code> → <code>hrtimer_run_queues</code>）会调 <code>tick_check_oneshot_change()</code> 做检查，判断要不要切到 one shot 模式。切换的条件是：系统里有支持 one-shot 的 clock event device，<strong>并且</strong>没有配高精度 timer。两个条件都满足，就发生 tick mode 切换，调 <code>tick_nohz_switch_to_nohz()</code>。</p>
 <p>切换之后：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code> tick device 模式：periodic ──► oneshot
  event_handler：tick_handle_periodic ──► tick_nohz_handler
@@ -600,7 +600,7 @@ clockevents_register_device(dev);
 <p>这个模式下高精度 timer 和低精度 timer 的工作原理和第9.1节相同，因为它们本来就没进 hrtimer 的高精度路径。</p>
 <h3 id="9.3-高精度-timer--dynamic-tick" tabindex="-1">9.3 高精度 timer + dynamic tick <a class="header-anchor" href="#9.3-高精度-timer--dynamic-tick"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>同样有个切换过程。起点一样：系统跑在周期 tick 模式，event handler 是 <code>tick_handle_periodic</code>。</p>
-<p>在周期 tick 的软中断上下文里（参考 <code>run_timer_softirq</code>），满足条件就调 <code>hrtimer_switch_to_hres()</code>，把 hrtimer 从低精度模式切到高精度模式。这一步做三件事：</p>
+<p>在周期 tick 的中断处理里（<code>update_process_times</code> → <code>run_local_timers</code> → <code>hrtimer_run_queues</code>），满足条件就调 <code>hrtimer_switch_to_hres()</code>，把 hrtimer 从低精度模式切到高精度模式。这一步做三件事：</p>
 <ol>
 <li>tick device 的 clock event 设备切到 oneshot mode，参考 <code>tick_init_highres()</code>。</li>
 <li>tick device 的 clock event 设备的 event handler 更新成 <code>hrtimer_interrupt</code>，参考 <code>tick_init_highres()</code>。</li>
@@ -622,7 +622,7 @@ clockevents_register_device(dev);
 </code></pre></div></code></pre>
 <p>注意 <code>hrtimer_interrupt</code> 这个名字：它挂在了 clock event 设备上，但它不处理业务，它负责分派 expired hrtimer，其中就包含 sched timer 自己。这条自举链是理解高精度模式的关键。</p>
 <h3 id="9.4-高精度-timer--周期-tick" tabindex="-1">9.4 高精度 timer + 周期 tick <a class="header-anchor" href="#9.4-高精度-timer--周期-tick"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>这种配置不多见，原因第8节说过，多半因为硬件无法支持 one shot 的 clock event device。这种情况下整个系统仍然跑在周期 tick 模式，第9.1节的流程原样生效，高精度能力被硬件封死。</p>
+<p>这种配置下只要硬件支持 one shot，高精度 timer 仍然生效：<code>hrtimer_run_queues()</code> 在 <code>CONFIG_HIGH_RES_TIMERS=y</code> 时会尝试 <code>hrtimer_switch_to_hres()</code>，tick device 进 oneshot，sched timer 按 <code>TICK_NSEC</code> 周期触发，模拟出周期 tick。它和第9.3节的差别只在 idle 时不停 sched timer（nohz 没开），tick 频率还是 HZ。只有硬件没有 one shot 时，才退回第9.1节：系统跑在周期 tick 模式，hrtimer 只在每个 tick 扫一次，高精度能力被硬件封死。</p>
 <h3 id="9.5-四种配置一览" tabindex="-1">9.5 四种配置一览 <a class="header-anchor" href="#9.5-四种配置一览"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -653,9 +653,9 @@ clockevents_register_device(dev);
 </tr>
 <tr>
 <td>高精度 + 周期 tick</td>
-<td>periodic</td>
-<td><code>tick_handle_periodic</code></td>
-<td>硬件周期中断</td>
+<td>oneshot（sched timer 按 HZ 周期触发）</td>
+<td><code>hrtimer_interrupt</code></td>
+<td>sched timer（<code>tick_sched_timer</code>），idle 时不停</td>
 </tr>
 </tbody>
 </table></div><h2 id="十控制流一条从申请到注销的时序" tabindex="-1">十、控制流：一条从申请到注销的时序 <a class="header-anchor" href="#十控制流一条从申请到注销的时序"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -732,7 +732,7 @@ clockevents_register_device(dev);
 <td><code>timer_create()</code> 系列</td>
 </tr>
 </tbody>
-</table></div><p>这张表有个规律：精度越高的那一档，功能也越全。秒和微秒那两档全部被标注为被取代（<code>gettimeofday</code> / <code>settimeofday</code> 和 interval timer 在新 POSIX 标准里标为 obsolescent），纳秒这一档是现在的正确选择。原因不复杂：秒和微秒两档的语义被硬编码成了 <code>CLOCK_REALTIME</code>，你想基于别的 clock 干活就没接口了。</p>
+</table></div><p>这张表有个规律：精度越高的那一档，功能也越全。微秒档和定时那一档基本都被标注为被取代（<code>gettimeofday</code> / <code>settimeofday</code> 和 interval timer 在新 POSIX 标准里标为 obsolescent，<code>stime</code> 在 POSIX.1-2008 里被删掉），纳秒这一档是现在的正确选择。原因不复杂：秒和微秒两档的语义被硬编码成了 <code>CLOCK_REALTIME</code>，你想基于别的 clock 干活就没接口了。</p>
 <h2 id="十二秒级微秒级纳秒级的时间函数" tabindex="-1">十二、秒级、微秒级、纳秒级的时间函数 <a class="header-anchor" href="#十二秒级微秒级纳秒级的时间函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="12.1-秒级time-和-stime" tabindex="-1">12.1 秒级：time 和 stime <a class="header-anchor" href="#12.1-秒级time-和-stime"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;time.h&gt;</span></span>
@@ -751,7 +751,7 @@ clockevents_register_device(dev);
 <span class="hljs-type">int</span> <span class="hljs-title function_">settimeofday</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> timeval *tv, <span class="hljs-type">const</span> <span class="hljs-keyword">struct</span> timezone *tz)</span>;
 </code></pre></div></code></pre>
 <p>和上一小节类似，只是精度到微秒。<code>gettimeofday()</code> 拿到从 epoch 到当前时间点的秒数加微秒数。</p>
-<p>内核态的实现值得一提：这个值仍然由 <code>timekeeper</code> 提供，具体接口是 <code>getnstimeofday64()</code>，它给的是<strong>纳秒</strong>精度。微秒级的接口只是把你拿到的纳秒值除以 1000 而已。也就是说，底层精度比接口宣称的高一个数量级，除以 1000 不损失任何精度。</p>
+<p>内核态的实现值得一提：这个值仍然由 <code>timekeeper</code> 提供，具体接口是 <code>ktime_get_real_ts64()</code>（早期内核里叫 <code>getnstimeofday64()</code>），它给的是<strong>纳秒</strong>精度。微秒级的接口只是把你拿到的纳秒值除以 1000 而已（<code>gettimeofday</code> 里就是 <code>ts.tv_nsec / 1000</code> 写进 <code>tv_usec</code>）。底层精度比接口宣称的高一个数量级没错，但除以 1000 会截断：损失的是那不到 1µs 的余数。</p>
 <p><code>settimeofday()</code> 设定从 epoch 到当前时间点的秒数和微秒数，同样要 <code>CAP_SYS_TIME</code>。</p>
 <p><code>tz</code> 参数纯属历史遗留，内核实际并没有对 timezone 做支持。传 <code>NULL</code> 就行。</p>
 <p><code>sys_gettimeofday</code> 和 <code>sys_settimeofday</code> 这两个系统调用支撑上面两个函数。但新 POSIX 标准把 <code>gettimeofday</code> 和 <code>settimeofday</code> 标为 obsolescent，取而代之的是 <code>clock_gettime</code> 和 <code>clock_settime</code>。</p>
@@ -789,14 +789,14 @@ CLOCK_THREAD_CPUTIME_ID
 </tr>
 <tr>
 <td><code>CLOCK_MONOTONIC</code></td>
-<td>是，但基准点不一定是 epoch，多半是系统启动</td>
+<td>否，只是流逝时间，基准点多半是开机</td>
 <td>只有 NTP，其他程序不允许设</td>
 <td>有</td>
 <td>测量时间间隔</td>
 </tr>
 <tr>
 <td><code>CLOCK_MONOTONIC_RAW</code></td>
-<td>是，纯本地晶振</td>
+<td>否，纯本地晶振的流逝时间</td>
 <td>谁都不能设，连频率都不能调</td>
 <td>无</td>
 <td>自己实现时间调整</td>
@@ -817,8 +817,8 @@ CLOCK_THREAD_CPUTIME_ID
 </tr>
 </tbody>
 </table></div><p>逐条补几句。</p>
-<p><code>CLOCK_REALTIME</code> 是大家最熟悉的系统时钟，因为它表示真实世界的墙上时钟。前面两节的接口函数都没有指定 clock ID，实际拿到的就是它的值。它允许用户设定（当然要有 <code>CAP_SYS_TIME</code>），这也就意味着用户空间能把它改出<strong>不连续的时间间断点</strong>。除此之外，它也能被 NTP 调整，NTP 那条路径不产生间断点，它调的是本地振荡器和上游服务器之间的频率误差而已。</p>
-<p><code>CLOCK_MONOTONIC</code> 从名字看就是单调递增的。它也是真实世界的墙上时钟，只是基准点不一定是 epoch（当然也可以是），一般把系统启动的时间点设成基准点，然后一直往上增。除了 NTP，任何程序都不允许设定它，这样就保证了单调性。</p>
+<p><code>CLOCK_REALTIME</code> 是大家最熟悉的系统时钟，因为它表示真实世界的墙上时钟。前面两节的接口函数都没有指定 clock ID，实际拿到的就是它的值。它允许用户设定（当然要有 <code>CAP_SYS_TIME</code>），这也就意味着用户空间能把它改出<strong>不连续的时间间断点</strong>。除此之外，它也能被 NTP 调整：NTP 正常运行时走 slewed 调整，只微调本地振荡器的频率，不产生间断点；但启动时偏差超过阈值（ntpd 默认 128ms）也会 step 一次（<code>-x</code> 可禁用），chronyd 也有类似的 makestep 配置。所以「NTP 一定不跳」不成立。</p>
+<p><code>CLOCK_MONOTONIC</code> 从名字看就是单调递增的。它不是墙上时钟，量的是从某个基准点起流逝的时间，不能拿来对日期；基准点一般是开机时刻，然后一直往上增。除了 NTP 的频率微调，任何程序都不允许设定它，这样就保证了单调性。</p>
 <p>为什么要有 <code>CLOCK_MONOTONIC</code>？举个具体的：你设定「事件 A 之后 5 秒执行动作 B」。用 MONOTONIC 就没问题。用 REALTIME，用户在这 5 秒里插一次设时间，B 就永远等不到。这是个纯逻辑的洞，不是实现缺陷。</p>
 <p>MONOTONIC 类型的时钟不是绝对时间的概念，多半是算两个采样点之间的时间，并保证采样点之间时间的单调性。另一个常见需求是知道系统启动时间，也需要 MONOTONIC 类型的时钟。</p>
 <p><code>CLOCK_MONOTONIC_RAW</code> 具备 <code>CLOCK_MONOTONIC</code> 的全部特性，<strong>除了 NTP 调整</strong>。它是一个完全基于本地晶振的时钟，不能设，也不能调晶振频率。它是个底层工具，程序员多半不会直接操作它，用 MONOTONIC 就够。高级场合除外，比如你想用 NTP 以外的方法来调整时间，那就用它。</p>
@@ -859,7 +859,7 @@ CLOCK_THREAD_CPUTIME_ID
 <tr>
 <td>内核取值接口</td>
 <td><code>timekeeper-&gt;xtime_sec</code></td>
-<td><code>getnstimeofday64()</code> 后除以 1000</td>
+<td><code>ktime_get_real_ts64()</code> 后除以 1000</td>
 <td>直接纳秒</td>
 </tr>
 <tr>
@@ -899,7 +899,7 @@ CLOCK_THREAD_CPUTIME_ID
 <span class="hljs-type">int</span> <span class="hljs-title function_">adjtimex</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> timex *buf)</span>;
 </code></pre></div></code></pre>
 <p>RFC 1305 定义了更复杂更完备的时间调整算法，Linux kernel 通过 <code>sys_adjtimex</code> 支持这套算法，用户空间的接口函数就是 <code>adjtimex</code>。这套算法本身是另一个话题，素材在这里明确留了白，本篇不替它补内容。</p>
-<p>内核提供 <code>sys_adjtimex</code> 支持上面两个接口函数。同一个方向上还有 <code>sys_clock_adjtime</code>，用来支持 POSIX clock tunning，实现走 <code>posix-clock.c</code>，细节见《POSIX timer 与 ARM Generic Timer 驱动》那一篇里 timer 相关的部分。</p>
+<p>内核提供 <code>sys_adjtimex</code> 支持上面两个接口函数。同一个方向上还有 <code>sys_clock_adjtime</code>（在 <code>posix-timers.c</code> 里按 clock id 分发）：<code>CLOCK_REALTIME</code> 落到 <code>do_adjtimex()</code>，动态 POSIX clock（PTP 等，fd 形式）才走 <code>posix-clock.c</code> 的 <code>pc_clock_adjtime()</code>。</p>
 <h2 id="十四进程睡眠sleep--usleep--nanosleep--clock_nanosleep" tabindex="-1">十四、进程睡眠：sleep / usleep / nanosleep / clock_nanosleep <a class="header-anchor" href="#十四进程睡眠sleep--usleep--nanosleep--clock_nanosleep"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>四个睡眠接口，按精度和责任划分。</p>
 <h3 id="14.1-秒级sleep" tabindex="-1">14.1 秒级：sleep <a class="header-anchor" href="#14.1-秒级sleep"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -907,7 +907,7 @@ CLOCK_THREAD_CPUTIME_ID
 
 <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> <span class="hljs-title function_">sleep</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> seconds)</span>;
 </code></pre></div></code></pre>
-<p>让当前进程睡眠，<code>seconds</code> 之后（基于 <code>CLOCK_REALTIME</code>）返回继续执行。</p>
+<p>让当前进程睡眠，<code>seconds</code> 秒后返回继续执行。glibc 用基于 <code>CLOCK_REALTIME</code> 的相对睡眠实现它，但相对 REALTIME 的 hrtimer 在内核里走单调 base，改系统时间不影响睡眠长度，见 §14.3 末。</p>
 <p>返回值有含义：它告诉你进程<strong>没睡够的那部分时间</strong>。想睡 8 秒，被 signal 打断只睡了 5 秒，返回值就是 3，表示还有 3 秒没睡。所以正确用法是检查返回值，非零就再睡一轮。</p>
 <h3 id="14.2-微秒级usleep" tabindex="-1">14.2 微秒级：usleep <a class="header-anchor" href="#14.2-微秒级usleep"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;unistd.h&gt;</span></span>
@@ -922,14 +922,14 @@ CLOCK_THREAD_CPUTIME_ID
 </code></pre></div></code></pre>
 <p><code>usleep</code> 已经是过去式，不建议使用，取而代之的是 <code>nanosleep</code>。<code>req</code> 里设你要睡的秒和纳秒，然后调它让当前进程睡。</p>
 <p>返回值：0 成功，-1 失败，错误码在 <code>errno</code>。<code>EINTR</code> 表示被 signal 打断。<code>rem</code> 是 remaining time，告诉你还有多少没睡完。这就把 <code>sleep</code> 的「剩余时间靠返回值」和 <code>usleep</code> 的「errno 报错」两种风格合到一处了。</p>
-<p>一个重要事实：内核<strong>没有</strong>提供 <code>sleep</code> 和 <code>usleep</code> 对应的系统调用，这两个函数的实现位于 C 库。有的系统里这些实现依赖信号，也有的系统用 timer 实现。对 GNU 系统而言，<code>sleep</code> 和 <code>usleep</code> 跟 <code>nanosleep</code> 一样，最终都通过内核的 <code>sys_nanosleep</code> 系统调用实现，底层基于 <code>hrtimer</code>。</p>
+<p>一个重要事实：内核<strong>没有</strong>提供 <code>sleep</code> 和 <code>usleep</code> 对应的系统调用，这两个函数的实现位于 C 库。有的系统里这些实现依赖信号，也有的系统用 timer 实现。对 GNU 系统而言（glibc 2.32 起），<code>sleep</code>、<code>usleep</code>、<code>nanosleep</code> 三个函数最终都落到 <code>__nanosleep</code> → <code>clock_nanosleep(CLOCK_REALTIME, 0, ...)</code>，进内核的 <code>sys_clock_nanosleep</code>，而不是直接调 <code>sys_nanosleep</code>；裸的 <code>sys_nanosleep</code> 系统调用用的是 <code>CLOCK_MONOTONIC</code>。两条路最终都建 <code>hrtimer</code>。</p>
 <p>这条链路值得追一遍，因为它把本篇上下两半缝到了一起：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code> sleep(8)          usleep(usec)        nanosleep(req, rem)
     │                   │                    │
     └─────── glibc 封装，最终归一 ────────────┘
                         │
                         ▼
-              sys_nanosleep（系统调用）
+              clock_nanosleep(CLOCK_REALTIME, 0, …)（系统调用）
                         │
                         ▼
                  基于 hrtimer
@@ -940,7 +940,7 @@ CLOCK_THREAD_CPUTIME_ID
                         ▼
               回到第9节的高精度 data flow
 </code></pre></div></code></pre>
-<p>所以 <code>sleep</code> 的真实精度不由 <code>sleep</code> 这个接口决定，而由第9节里 tick 能不能进 oneshot 决定。跑在 <code>CONFIG_HZ_PERIODIC</code> 的内核上，<code>nanosleep</code> 喊的是纳秒，实际落地精度是一个 tick。</p>
+<p>所以 <code>sleep</code> 的真实精度不由 <code>sleep</code> 这个接口决定，而由第9节里 tick 能不能进 oneshot 决定。只有没配 <code>CONFIG_HIGH_RES_TIMERS</code>（或硬件没有 one shot 的 clock event，hrtimer 进不了高精度模式）时，<code>nanosleep</code> 喊的是纳秒，实际落地精度才是一个 tick；配了高精度 timer 的 <code>CONFIG_HZ_PERIODIC</code> 内核照样按 ns 触发，只是 tick 仍按 HZ 周期走。</p>
 <h3 id="14.4-更高级的clock_nanosleep" tabindex="-1">14.4 更高级的：clock_nanosleep <a class="header-anchor" href="#14.4-更高级的clock_nanosleep"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;time.h&gt;</span></span>
 
@@ -953,7 +953,7 @@ CLOCK_THREAD_CPUTIME_ID
 <li><code>clock_id</code>：这个接口不仅能基于 real time clock 睡眠，还能基于其他系统时钟睡。想睡一个「绝对时刻」且不受用户改时间影响，就用 <code>CLOCK_MONOTONIC</code>。</li>
 <li><code>flags</code>：等于 0 或 <code>TIMER_ABSTIME</code>，分别指明 <code>request</code> 里给的是相对时间还是绝对时间。素材里的表述是「flag 等于 0 或者 1」，这里的 1 即 <code>TIMER_ABSTIME</code>。</li>
 </ul>
-<p><code>sleep</code> 和 <code>clock_nanosleep</code> 的差别是实质性的：<code>sleep</code> 永远基于 <code>CLOCK_REALTIME</code>，用户一改时间，你的睡眠时长就不可控。要写不受时间调整影响的代码，只能用 <code>clock_nanosleep</code> 配 <code>CLOCK_MONOTONIC</code>。</p>
+<p><code>sleep</code> 和 <code>clock_nanosleep</code> 的差别是实质性的：<code>sleep</code> 只能睡相对秒数，底层用 <code>CLOCK_REALTIME</code> 的相对睡眠；内核把相对 REALTIME 的 hrtimer 放在单调 base 上，所以用户改系统时间并不会改变睡眠长度（相对定时本来就是按「过了多久」算的）。<code>clock_nanosleep</code> 的强处是能选 <code>CLOCK_MONOTONIC</code>、能用 <code>TIMER_ABSTIME</code> 睡到某个绝对时刻。</p>
 <h2 id="十五用户态-timer-服务的三种形态" tabindex="-1">十五、用户态 timer 服务的三种形态 <a class="header-anchor" href="#十五用户态-timer-服务的三种形态"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>定时器接口有三代，功能一代比一代全。</p>
 <h3 id="15.1-alarm最简单的一代" tabindex="-1">15.1 alarm：最简单的一代 <a class="header-anchor" href="#15.1-alarm最简单的一代"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -981,7 +981,7 @@ CLOCK_THREAD_CPUTIME_ID
 <tbody>
 <tr>
 <td><code>ITIMER_REAL</code></td>
-<td>基于 <code>CLOCK_REALTIME</code></td>
+<td>真实流逝的时间（Linux 用 <code>CLOCK_MONOTONIC</code> 的 hrtimer 实现，不受改系统时间影响）</td>
 <td><code>SIGALRM</code>，同 <code>alarm</code></td>
 </tr>
 <tr>
@@ -1132,7 +1132,7 @@ CLOCK_THREAD_CPUTIME_ID
 </tr>
 <tr>
 <td>精度</td>
-<td>ms 级，实际按 tick</td>
+<td>秒级（参数只到秒）</td>
 <td>微秒</td>
 <td>ns 接口</td>
 </tr>
@@ -1169,7 +1169,7 @@ CLOCK_THREAD_CPUTIME_ID
 <tr>
 <td><code>gettimeofday()</code></td>
 <td><code>sys_gettimeofday</code></td>
-<td><code>getnstimeofday64()</code></td>
+<td><code>ktime_get_real_ts64()</code>（旧名 <code>getnstimeofday64()</code>）</td>
 <td><code>timekeeper</code></td>
 </tr>
 <tr>
@@ -1210,7 +1210,7 @@ CLOCK_THREAD_CPUTIME_ID
 </tr>
 <tr>
 <td><code>sleep()</code> / <code>usleep()</code></td>
-<td>无（glibc 转 <code>sys_nanosleep</code>）</td>
+<td>无（glibc 转 <code>clock_nanosleep</code>）</td>
 <td>glibc + <code>hrtimer.c</code></td>
 <td>同上</td>
 </tr>
@@ -1218,7 +1218,7 @@ CLOCK_THREAD_CPUTIME_ID
 <td><code>alarm()</code></td>
 <td><code>sys_alarm</code></td>
 <td><code>alarmtimer.c</code></td>
-<td>要 <code>CONFIG_RTC_CLASS</code> 才能唤醒（未验证）</td>
+<td>挂 <code>CLOCK_REALTIME</code> 的 alarm clock，挂起时靠 RTC 唤醒（需 <code>CONFIG_RTC_CLASS</code>）</td>
 </tr>
 <tr>
 <td><code>setitimer()</code></td>
@@ -1241,7 +1241,7 @@ CLOCK_THREAD_CPUTIME_ID
 <tr>
 <td><code>clock_adjtime()</code></td>
 <td><code>sys_clock_adjtime</code></td>
-<td><code>posix-clock.c</code></td>
+<td><code>posix-timers.c</code> 分发；动态 clock 走 <code>posix-clock.c</code></td>
 <td>POSIX clock tunning</td>
 </tr>
 </tbody>
@@ -1258,12 +1258,12 @@ CLOCK_THREAD_CPUTIME_ID
 <li>拿 <code>gettimeofday</code> 的 <code>tz</code> 参数当真的用。内核没做 timezone 支持，这个参数是历史遗留，传 <code>NULL</code>。</li>
 <li>用 <code>CLOCK_REALTIME</code> 测时间间隔。用户改一次时间，你的间隔就废了。测间隔用 <code>CLOCK_MONOTONIC</code>。</li>
 <li>用 <code>CLOCK_MONOTONIC</code> 记事件发生时刻。它的基准点多半是系统启动，不是 epoch，和数据库里的 timestamp 对不上。记时刻用 <code>CLOCK_REALTIME</code>。</li>
-<li>用 <code>sleep()</code> 做精确延时。它基于 <code>CLOCK_REALTIME</code>，受设时间影响，而且被信号打断时只返回剩余秒数。要精确用 <code>clock_nanosleep()</code> 配 <code>CLOCK_MONOTONIC</code>。</li>
+<li>用 <code>sleep()</code> 做精确延时。它只到秒级、被信号打断时只返回剩余秒数；底层虽是相对 <code>CLOCK_REALTIME</code> 睡眠，但不受改系统时间影响。要精确用 <code>clock_nanosleep()</code> 配 <code>CLOCK_MONOTONIC</code>。</li>
 <li>忽略 <code>nanosleep</code> 的 <code>rem</code>。被 <code>EINTR</code> 打断时不知道还剩多少，只能从头再睡一遍，累计误差越滚越大。</li>
 <li>连续调用 <code>setitimer(ITIMER_REAL, ...)</code> 以为自己有两个 timer。同一种 <code>which</code> 只有一份，第二次覆盖第一次。</li>
 <li>信号被 mask 时指望 interval timer 多触发几次。信号不会排队，handler 只被调一次。需要排队语义得上 POSIX timer 的 realtime signal。</li>
 <li>调 <code>stime</code> / <code>settimeofday</code> / <code>clock_settime</code> 没给 <code>CAP_SYS_TIME</code>，然后怀疑内核有 bug。先查权限。</li>
-<li>以为 <code>time()</code> 和 <code>stime()</code> 一定是系统调用。只有定义了 <code>__ARCH_WANT_SYS_TIME</code> 的架构才提供，其他架构上是 libc 用新系统调用拼出来的。</li>
+<li>以为 <code>time()</code> 和 <code>stime()</code> 一定是系统调用。只有定义了 <code>__ARCH_WANT_SYS_TIME</code> 的架构才提供这两个系统调用，其他架构上是 libc 用新系统调用拼出来的；<code>stime()</code> 在 POSIX.1-2008 里已被删除。</li>
 <li>拿 <code>clock_gettime</code> 的返回精度当实际精度。接口精度是 ns，实际精度用 <code>clock_getres()</code> 问。</li>
 <li>改系统时间期望所有进程无感。step 式调整（<code>settimeofday</code> / <code>clock_settime</code>）一定有间断点，要无感只能用 <code>adjtime</code> / <code>adjtimex</code> 做 slewed 调整。</li>
 </ul>

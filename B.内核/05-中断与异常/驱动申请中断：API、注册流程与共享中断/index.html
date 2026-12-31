@@ -244,7 +244,7 @@
 </code></pre></div></code></pre>
 <p>三个字段单独记：<code>thread_flags</code> 存 <code>IRQTF_RUNTHREAD</code>、<code>IRQTF_FORCED_THREAD</code>、<code>IRQTF_AFFINITY</code>；<code>thread_mask</code> 只在 <code>IRQF_ONESHOT</code> 时有意义，非 oneshot 保持 0，<code>irq_wake_thread</code> 里省一次条件判断；<code>secondary</code> 是 4.x 形态，3.x 的 <code>irq_setup_forced_threading</code> 里没有它，引入版本未验证。</p>
 <h2 id="二request_irq-与-request_threaded_irq-的关系" tabindex="-1">二、request_irq 与 request_threaded_irq 的关系 <a class="header-anchor" href="#二request_irq-与-request_threaded_irq-的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>一句话：<code>request_irq</code> 就是 <code>request_threaded_irq</code> 把 <code>thread_fn</code> 写死成 <code>NULL</code> 的包装。内核里成千上万的旧驱动按老接口写，全改不现实，于是留这个壳。3.x 是 <code>static inline</code>，较新内核换成语句表达式宏，调用点写法不变：</p>
+<p>一句话：<code>request_irq</code> 就是 <code>request_threaded_irq</code> 把 <code>thread_fn</code> 写死成 <code>NULL</code> 的包装。内核里成千上万的旧驱动按老接口写，全改不现实，于是留这个壳。主线里它一直是 <code>static inline</code>，调用点写法不变：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 3.x */</span>
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">int</span> __must_check
 <span class="hljs-title function_">request_irq</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> irq, <span class="hljs-type">irq_handler_t</span> handler, <span class="hljs-type">unsigned</span> <span class="hljs-type">long</span> flags,
@@ -260,7 +260,7 @@
     __ret;                                                         \
 })</span>
 </code></pre></div></code></pre>
-<p>宏化对驱动没影响，传参顺序、语义都一样。哪种形态从哪个 tag 开始，未验证。</p>
+<p>上面那段语句表达式宏不是主线代码：v6.12 的 <code>include/linux/interrupt.h</code> 里 <code>request_irq</code> 仍是 <code>static inline</code>，并把 <code>flags</code> 或上 <code>IRQF_COND_ONESHOT</code> 再转给 <code>request_threaded_irq()</code>（这个标志 6.x 才有）。不管哪种写法，传参顺序和语义都一样。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>对比项</th>
@@ -341,7 +341,7 @@
 <p>从 CPU 开始处理中断到具体服务程序被执行，中间还有分发过程：确定 HW interrupt ID、确定 IRQ Number、ack 或 mask 中断、调用中断服务程序。T0 到 T2 这段 delay 叫中断延迟（Interrupt Latency），两部分构成：硬件侧（中断系统识别外部事件并 signal 到 CPU）、软件侧（内核代码为保护临界区而关中断）。</p>
 <p>T2 到 T3 是服务程序执行。执行中（T3）它唤醒高优先级任务，让后者从 sleep 进 runnable，然后返回低优先级任务的系统调用现场。关键：这时没有抢占点。低优先级任务必须把系统调用做完，在返回用户空间那一刻才有抢占点。漫长的等待之后，T4 时刻调度器才调度高优先级任务。T3 到 T4 的 delay 叫任务响应时间（Task Response Time）。原文两张时序图在抓取时丢了，这里照文字复原。</p>
 <h2 id="五抢占式内核的实时性" tabindex="-1">五、抢占式内核的实时性 <a class="header-anchor" href="#五抢占式内核的实时性"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>2.6 与 2.4 的显著差别是多一个 <code>CONFIG_PREEMPT</code>。打开后内核代码可被抢占——临界区里不行。T0 到 T3 行为完全一样，差别全在 T4：2.4 只有返回用户空间时才有抢占点；抢占式内核从中断上下文返回内核空间的进程上下文时，只要不在临界区，就可以调度，让最高优先级任务立刻跑。</p>
+<p>2.6 与 2.4 最大的差别是多一个 <code>CONFIG_PREEMPT</code>。打开后内核代码可被抢占——临界区里不行。T0 到 T3 行为完全一样，差别全在 T4：2.4 只有返回用户空间时才有抢占点；抢占式内核从中断上下文返回内核空间的进程上下文时，只要不在临界区，就可以调度，让最高优先级任务立刻跑。</p>
 <p>说准一点：非抢占式内核里「任务内核态不可被其他进程抢占」，指的是进程通过系统调用陷入内核时不能被别的进程抢。内核空间本身当然可被抢——中断上下文能抢占进程上下文（不管进程在用户态还是内核态），而且中断上下文权限最高，它甚至能抢占其他中断上下文。</p>
 <p>引入抢占后平均任务响应时间缩短了。但实时性关心的不是平均，是「任何负载下响应时间都确定」，所以要盯 worst-case。两个因素在拖后腿：一是为同步，内核里总有些代码要持自旋锁或显式 <code>preempt_disable()</code>，这些区间不许抢；二是中断上下文（不只是 handler，还包括 softirq、timer、tasklet）永远能抢占进程上下文。</p>
 <p>结论：即使开了 <code>PREEMPT</code>，任务响应时间依然不确定。一方面内核临界区太多，得找出「持锁或禁抢占」的最长时间片；另一方面 T4 那一刻能顺利调度高优先级任务并不容易，这时候有触发的软中断、有新来的中断、有某个驱动的 tasklet 要跑，只有全部 bottom half 清空了，调度器才启动调度。</p>
@@ -350,7 +350,7 @@
 <p>第一条，<code>CONFIG_IRQ_FORCED_THREADING</code>。打开这个配置，系统支持把能线程化的中断全部线程化——哪怕你只给了 primary handler。真正生效还要启动参数 <code>threadirqs</code>，bootloader 不传，<code>force_irqthreads</code> 就是 0，强制线程化什么也不做。</p>
 <p>第二条，显式线程化，<code>request_threaded_irq</code> 传 <code>thread_fn</code>。这条路驱动自己选，可控。</p>
 <p>线程化之后中断变成内核线程，可以被赋予不同的实时优先级。实时任务可以有比中断线程更高的优先级，于是即便重负载，最高优先级的实时任务依然能优先处理。但不是所有中断都能线程化。时钟中断是典型：它维护系统时间、驱动定时器，定时器是操作系统的脉搏，一旦被线程化就有可能被挂起，后果不堪设想。这类中断用 <code>IRQF_NO_THREAD</code> 标出来。</p>
-<p>素材 4 说 <code>request_threaded_irq</code> 是 2.6.30 之后新增的 API。照实记录这个节点，未独立验证。</p>
+<p><code>request_threaded_irq</code> 是 2.6.30 之后新增的 API（这条未独立验证）。</p>
 <h2 id="七request_threaded_irq-的接口规格" tabindex="-1">七、request_threaded_irq 的接口规格 <a class="header-anchor" href="#七request_threaded_irq-的接口规格"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>原型（<code>kernel/irq/manage.c</code>）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">request_threaded_irq</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> irq, <span class="hljs-type">irq_handler_t</span> handler,
@@ -416,7 +416,7 @@
 </tr>
 </tbody>
 </table></div><h2 id="八输入参数逐个说" tabindex="-1">八、输入参数逐个说 <a class="header-anchor" href="#八输入参数逐个说"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>handler</code> 和 <code>thread_fn</code> 的组合只有四种（素材 2 的表格抓取时被截断，这里补全）：</p>
+<p><code>handler</code> 和 <code>thread_fn</code> 的组合只有四种：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>primary</th>
@@ -577,6 +577,7 @@
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> IRQF_COND_SUSPEND       0x00040000  <span class="hljs-comment">/* 与 NO_SUSPEND 用户共存时的特殊处理 */</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> IRQF_TIMER              (__IRQF_TIMER | IRQF_NO_SUSPEND | IRQF_NO_THREAD)</span>
 </code></pre></div></code></pre>
+<p>6.x 的 <code>interrupt.h</code> 里还多了三个：<code>IRQF_NO_AUTOEN</code>（0x00080000，申请时不自动 enable，要自己 <code>enable_irq()</code>）、<code>IRQF_NO_DEBUG</code>（0x00100000，排除 runaway 检测，依赖 <code>IRQF_PERCPU</code>）、<code>IRQF_COND_ONESHOT</code>（0x00200000，共享线上已有 oneshot 时同意跟随，<code>request_irq()</code> 内部会自动加上）。</p>
 <p>逐个说人话。</p>
 <p><strong><code>IRQF_DISABLED</code> 已废弃</strong>，新内核里没有任何作用。旧内核（2.6.35 之前）分 fast handler 和 slow handler：fast 注册时传它，保证处理期间关 CPU 中断，因为跑得快；外设中断不都那么快（磁盘典型），于是有 slow handler 一说，处理期间不关 CPU 中断，否则拖累 performance。新内核不再区分，全是 fast handler，全都关 CPU 中断，需要后续处理的活推到 threaded handler。素材列了它一整段，结论只有一句：别再用。</p>
 <p><strong><code>IRQF_SHARED</code></strong> 表示这根 line 允许多设备共享。前提是控制器支持足够多的 interrupt source——不够才不得不共享。共享有额外开销：中断来了要逐个 action 问过去，软件上就是遍历链表，所以 handler 开头必须判断「是不是我」，不是就返回 <code>IRQ_NONE</code>。早期 PC 用 8259，级联最多 15 个外部中断，外设那么多只能共享。ARM 平台很少这么干，SOC 的有中断功能的 GPIO 够多。真要让两个外设共享一根线，硬件上也不能把两个 interrupt request line 直接并到控制器的一个 source 引脚——低电平触发的情况，得用与门把控制器和外设隔开。</p>
@@ -642,7 +643,7 @@
     <span class="hljs-keyword">return</span> retval;
 }
 </code></pre></div></code></pre>
-<p>3.x 骨架一样，差别在两处：开头只有 <code>(irqflags &amp; IRQF_SHARED) &amp;&amp; !dev_id</code> 一道检查；收尾用 <code>chip_bus_lock</code> / <code>chip_bus_sync_unlock</code> 包住 <code>__setup_irq</code>，没有 <code>irq_chip_pm_get/put</code>，失败路径也不 <code>kfree</code>——那版 <code>__setup_irq</code> 自己负责释放。</p>
+<p>3.x 骨架一样，差别在两处：开头只有 <code>(irqflags &amp; IRQF_SHARED) &amp;&amp; !dev_id</code> 一道检查；收尾用 <code>chip_bus_lock</code> / <code>chip_bus_sync_unlock</code> 包住 <code>__setup_irq</code>，没有 <code>irq_chip_pm_get/put</code>，失败路径上自己 <code>kfree(action)</code>（4.x 还要多 <code>kfree(action-&gt;secondary)</code>）。</p>
 <p><strong>（1）共享中断必须给 <code>dev_id</code>。</strong> 共享时一个 IRQ number 对应若干 irqaction，操作 action 时只给 IRQ number 不够，<code>free_irq</code> 就得两个参数：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">void</span> <span class="hljs-title function_">free_irq</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
 </code></pre></div></code></pre>
@@ -658,6 +659,7 @@
     ...
 }
 </code></pre></div></code></pre>
+<p>代码块里这个 <code>handle_irq_event_percpu()</code> 的签名是拼的：4.x 里遍历 action 链的是 <code>__handle_irq_event_percpu(struct irq_desc *desc, unsigned int *flags)</code>，<code>handle_irq_event_percpu(struct irq_desc *desc)</code> 只是它的外层包装，参数里没有 <code>struct irqaction *</code>。</p>
 <p><code>dev_id</code> 只是被原样喂给 handler，不决定调哪个 handler。整条链会被全部走一遍——哪怕只有一个外设真产生了中断。这是共享的固有成本。</p>
 <p><strong>（2）按 IRQ number 取描述符。</strong> 引入 <code>CONFIG_SPARSE_IRQ</code> 之后这步不简单了。过去以 IRQ number 为下标从全局 <code>irq_desc</code> 数组直接取；配了 sparse 就得从 radix tree 里搜。<code>irq_to_desc</code> 把两种实现藏在后面。</p>
 <p><strong>（3）不是所有 IRQ 都能申请。</strong> 有些描述符标了 <code>IRQ_NOREQUEST</code>，不允许驱动申请。这类 IRQ 通常有特殊用途——用于级联的那个 IRQ number 就是典型，它只能当通道，不能挂 specific handler。<code>irq_settings_is_per_cpu_devid</code> 判断是否要传 per-CPU 的 device ID，这类中断得用 <code>request_percpu_irq</code>。</p>
@@ -982,7 +984,8 @@ out_mput:
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>三个细节：线程名 <code>irq/%d-%s</code>，secondary 多一个 <code>s</code> 且优先级降 1，调度策略 <code>SCHED_FIFO</code>；<code>get_task_struct</code> 加引用计数，线程异常退出也不会释放 <code>task_struct</code>；<code>IRQTF_AFFINITY</code> 让线程自己设亲和性，共享中断的 secondary handler 不走 <code>setup_affinity()</code>，这步不能省。线程主体是 <code>irq_thread</code>，循环等 <code>action-&gt;thread_flags</code> 里的 <code>IRQTF_RUNTHREAD</code>，置位后调初始化时绑好的 <code>handler_fn</code>：</p>
+<p>上面是 4.x 的写法。6.x 的 <code>setup_irq_thread()</code> 里不设调度参数，改成在 <code>irq_thread()</code> 开头 <code>sched_set_fifo(current)</code>，secondary 也不再降优先级。</p>
+<p>三个细节：线程名 <code>irq/%d-%s</code>，secondary 多一个 <code>s</code>，调度策略 <code>SCHED_FIFO</code>（4.x 在 <code>setup_irq_thread()</code> 里设优先级为 <code>MAX_USER_RT_PRIO/2</code> 并给 secondary 降 1）；<code>get_task_struct</code> 加引用计数，线程异常退出也不会释放 <code>task_struct</code>；<code>IRQTF_AFFINITY</code> 让线程自己设亲和性，共享中断的 secondary handler 不走 <code>setup_affinity()</code>，这步不能省。线程主体是 <code>irq_thread</code>，循环等 <code>action-&gt;thread_flags</code> 里的 <code>IRQTF_RUNTHREAD</code>，置位后调初始化时绑好的 <code>handler_fn</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">irq_thread</span><span class="hljs-params">(<span class="hljs-type">void</span> *data)</span>
 {
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irqaction</span> *<span class="hljs-title">action</span> =</span> data;
@@ -1089,8 +1092,8 @@ out_mput:
 <td>遍历整条链，逐个调用</td>
 </tr>
 <tr>
-<td>调度行为</td>
-<td>可用 <code>IRQ_NORESEND</code> 等精细控制</td>
+<td>使能控制</td>
+<td>可单独设触发类型和自动使能</td>
 <td>不能与「禁用自动使能」共存</td>
 </tr>
 <tr>
@@ -1303,7 +1306,7 @@ out_mput:
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>三个地方值得抠。<strong>第一，<code>IRQF_ONESHOT</code> 是必须的</strong>：它同时设了 <code>IRQF_TRIGGER_FALLING</code> 和 <code>IRQF_TRIGGER_RISING</code>，也就是双边沿；<code>IRQF_TRIGGER_MASK</code> 是四个触发位的或，两个边沿位同时置上，掩码校验能过。<strong>第二，<code>handler</code> 给 <code>NULL</code> 时中断段是关着的</strong>：这里用的是 <code>handler = NULL</code> 的版本，所以 threaded handler 执行期间该中断被 mask；换成注释掉那版（两个都给），处理 <code>thread_fn</code> 时中断是打开的——primary 已把设备侧中断确认并关掉，<code>IRQF_ONESHOT</code> 的语义是「线程做完再 unmask」。<strong>第三，<code>msleep(3000)</code> 是这段代码的重点</strong>：在 primary 里这么干是灾难，在 threaded handler 里可以——它跑在进程上下文。这正说明了线程化的价值：慢活有了合法去处。</p>
+<p>三个地方值得抠。<strong>第一，<code>IRQF_ONESHOT</code> 是必须的</strong>：这个例子里 <code>handler</code> 传的是 <code>NULL</code>，内核要求这种用法必须配 <code>IRQF_ONESHOT</code>，否则直接 <code>-EINVAL</code>。它同时设了 <code>IRQF_TRIGGER_FALLING</code> 和 <code>IRQF_TRIGGER_RISING</code>（双边沿），<code>IRQF_TRIGGER_MASK</code> 是四个触发位的或，两个边沿位同时置上不影响掩码校验。<strong>第二，<code>handler</code> 给 <code>NULL</code> 时中断段是关着的</strong>：这里用的是 <code>handler = NULL</code> 的版本，所以 threaded handler 执行期间该中断被 mask；换成注释掉那版（两个都给），处理 <code>thread_fn</code> 时中断是打开的——primary 已把设备侧中断确认并关掉，<code>IRQF_ONESHOT</code> 的语义是「线程做完再 unmask」。<strong>第三，<code>msleep(3000)</code> 是这段代码的重点</strong>：在 primary 里这么干是灾难，在 threaded handler 里可以——它跑在进程上下文。这正说明了线程化的价值：慢活有了合法去处。</p>
 <p>可直接套用的两个回调：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">my_hardirq</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
 {
@@ -1321,7 +1324,7 @@ out_mput:
     <span class="hljs-keyword">return</span> IRQ_HANDLED;
 }
 </code></pre></div></code></pre>
-<p>注册用 <code>devm_request_threaded_irq(dev, irq, my_hardirq, my_threaded_fn, IRQF_TRIGGER_FALLING | IRQF_ONESHOT, name, dev)</code>。<code>IRQF_ONESHOT</code> 是这套骨架的必需品：primary 只关设备侧中断，没有 mask 中断线，靠 oneshot 保证线程做完之前线不再触发。</p>
+<p>注册用 <code>devm_request_threaded_irq(dev, irq, my_hardirq, my_threaded_fn, IRQF_TRIGGER_FALLING | IRQF_ONESHOT, name, dev)</code>。这里加 <code>IRQF_ONESHOT</code> 是因为 primary 只关设备侧中断、没 mask 中断线，靠 oneshot 保证线程做完之前线不再触发；两个 handler 都给了时内核不强制要求 oneshot，不加就得自己保证线不会重入。</p>
 <h2 id="十八易错点速查" tabindex="-1">十八、易错点速查 <a class="header-anchor" href="#十八易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>按踩坑频率排。</p>
 <ol>

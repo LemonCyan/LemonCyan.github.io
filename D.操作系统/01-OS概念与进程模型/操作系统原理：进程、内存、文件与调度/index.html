@@ -266,7 +266,7 @@ clone(CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD, ...);
 <li>内存：<code>mm_struct</code> 指针（线程共享）、页表根</li>
 <li>文件：<code>files_struct</code> 指针</li>
 <li>信号：待处理信号、阻塞掩码</li>
-<li>状态：<code>TASK_RUNNING</code>、<code>TASK_INTERRUPTIBLE</code>、<code>TASK_UNINTERRUPTIBLE</code>、<code>TASK_ZOMBIE</code></li>
+<li>状态：<code>TASK_RUNNING</code>、<code>TASK_INTERRUPTIBLE</code>、<code>TASK_UNINTERRUPTIBLE</code>；退出态 <code>EXIT_ZOMBIE</code> 在 <code>exit_state</code> 字段里</li>
 <li>父子关系：<code>parent</code>、<code>children</code>、<code>exit_state</code></li>
 </ul>
 <p>线程的 TCB 和 PCB 是同一个结构，只是 <code>mm</code> 和 <code>files</code> 指向共享对象。所以「线程更轻」不是因为它没有 PCB，是因为它不复制地址空间和页表。</p>
@@ -401,6 +401,7 @@ chrt -p $$                     <span class="hljs-comment"># 看当前策略</spa
 <li>任务数超过 <code>sched_latency / min_granularity</code> 时，按 <code>min_granularity</code> 分配</li>
 </ul>
 <p>实现上用红黑树，key 是 <code>vruntime</code>，取最左节点。<code>O(log n)</code> 插入，<code>O(1)</code> 取最小。新任务 <code>vruntime</code> 取当前最小值，避免一上来就抢跑。</p>
+<p>一个版本注记：6.6 起内核用 EEVDF 替换了 CFS，<code>sched_latency_ns</code>、<code>min_granularity_ns</code> 这两个 sysctl 和「取最左节点」的规则都变了，但「按权重分 CPU」的核心思想没变。老内核源码和 6.6 之后的实现读起来是两套，别混着看。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 看 CFS 参数</span>
 sysctl kernel.sched_latency_ns kernel.sched_min_granularity_ns
 <span class="hljs-comment"># 看任务的 vruntime（需要 root 或内核调试接口）</span>
@@ -783,7 +784,7 @@ p = 0.1：≈ 1 ms
 <p>缺页率从千分之一涨到十分之一，有效访问时间涨一百倍。这就是抖动为什么是悬崖，不是斜坡。</p>
 <p>解法：降低多道程序度（杀进程）、加内存、改进局部性。Linux 的 OOM killer 就是最后一条路。</p>
 <h3 id="7.6-linux-的实现" tabindex="-1">7.6 Linux 的实现 <a class="header-anchor" href="#7.6-linux-的实现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>Linux 没有独立的交换守护进程（老版本有 <code>kswapd</code>，现在仍在）。回收分两条路：</p>
+<p>Linux 没有教材里那种全局统筹的交换调度器，回收分两条路：</p>
 <ul>
 <li>后台回收：<code>kswapd</code> 在内存低于水位时醒来，慢慢回收</li>
 <li>直接回收：分配内存时没空闲页，当前进程自己回收，会卡</li>
@@ -971,7 +972,7 @@ perf trace -s ./program
 <h3 id="10.4-减少切换的手段" tabindex="-1">10.4 减少切换的手段 <a class="header-anchor" href="#10.4-减少切换的手段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ul>
 <li><code>mmap</code> 代替 <code>read</code>：省掉一次拷贝，但缺页照样进内核</li>
-<li>vDSO：<code>gettimeofday</code>、<code>clock_gettime</code> 不進内核，直接读共享内存</li>
+<li>vDSO：<code>gettimeofday</code>、<code>clock_gettime</code> 不进内核，直接读共享内存</li>
 <li>批处理：一次 <code>readv</code> 读多个缓冲区</li>
 <li><code>io_uring</code>：共享内存环形队列，提交和完成都不一定进内核</li>
 <li>用户态协议栈：DPDK、io_uring + AF_XDP</li>
@@ -1105,7 +1106,7 @@ strace -T -e trace=openat,<span class="hljs-built_in">read</span>,write <span cl
 4. 分配 struct file，返回 fd 3
 5. cat 调 read(3, buf, 4096)
 6. 查 page cache，命中直接拷贝到用户缓冲区
-7. 未命中触发缺页，走块层，发 IO 请求
+7. 未命中则分配 page cache 页，向块层发 IO 请求（read() 不走缺页，缺页是 mmap 路径的事）
 8. 块层合并、排序，交给驱动
 9. 驱动设 DMA，设备读盘，完成后中断
 10. 数据进 page cache，唤醒 cat

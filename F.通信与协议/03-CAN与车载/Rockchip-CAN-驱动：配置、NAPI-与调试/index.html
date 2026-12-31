@@ -203,7 +203,7 @@
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>drivers/net/can/rockchip/rockchip_canfd.c
 </code></pre></div></code></pre>
 <p>Rockchip 的 CAN 支持走的是内核标准 CAN 子系统，不是自己另起一套字符设备。也就是说，驱动最终注册出来的是一个网络设备，用 <code>ip link</code> 看得到，用 <code>can-utils</code> 打得到。这一点决定了后面所有工具的用法。</p>
-<p>内核版本基线是 5.10.110。不同版本的函数签名会变，比如 <code>netif_napi_add</code> 在 6.x 多了几个参数，<code>napi_complete</code> 和 <code>napi_complete_done</code> 的用法也有差异。移植前先确认版本。</p>
+<p>内核版本基线是 5.10.110。不同版本的函数签名会变，比如 <code>netif_napi_add()</code> 在 6.1 去掉了 weight 参数、变成三个参数，要自定义权重得改用 <code>netif_napi_add_weight()</code>。移植前先确认版本。</p>
 <h3 id="设备树匹配表" tabindex="-1">设备树匹配表 <a class="header-anchor" href="#设备树匹配表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>驱动的入口是这张表：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">const</span> <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">of_device_id</span> <span class="hljs-title">rockchip_canfd_of_match</span>[] =</span> {
@@ -295,7 +295,7 @@ addr = devm_ioremap_resource(&amp;pdev-&gt;dev, res);
     <span class="hljs-keyword">return</span> -ENOMEM;
 }
 </code></pre></div></code></pre>
-<p><code>alloc_candev</code> 是 CAN 子系统的分配函数，内部会调 <code>alloc_netdev</code>，再挂上 CAN 私有的 <code>can_priv</code> 结构。第二个参数是报文对象（message object）的数量，这里给 1。这个值决定硬件能并行挂多少个收发邮箱，和后面的 NAPI 权重、FIFO 深度相关。</p>
+<p><code>alloc_candev</code> 是 CAN 子系统的分配函数，内部会调 <code>alloc_netdev_mqs</code>，再挂上 CAN 私有的 <code>can_priv</code> 结构。第二个参数是 <code>echo_skb_max</code>，即这块设备要留多少个 TX 完成回显（echo skb）槽位，这里给 1；它跟硬件收发邮箱、NAPI 权重和 FIFO 深度都没关系。</p>
 <p><strong>第四步，注册中断处理函数。</strong></p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>err = devm_request_irq(&amp;pdev-&gt;dev, irq, rockchip_canfd_interrupt, <span class="hljs-number">0</span>, ndev-&gt;name, ndev);
 </code></pre></div></code></pre>
@@ -631,7 +631,7 @@ CONFIG_CANFD_ROCKCHIP=y
 <p>只验证设备树语法的话可以不编译，用 <code>make ARCH=arm64 dtbs_check</code> 过一遍。这个命令会报设备树绑定错误，比如属性名拼错、必需属性缺失。比烧进去再猜快得多。</p>
 <h3 id="编译期常见报错" tabindex="-1">编译期常见报错 <a class="header-anchor" href="#编译期常见报错"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>undefined reference to 'rockchip_canfd_...'</code>：符号没编进来，检查 <code>CONFIG_CAN_ROCKCHIP</code> 是否为 <code>y</code>。</p>
-<p><code>netif_napi_add</code> 参数不匹配：内核版本不对。5.10 的签名是三个参数加权重，6.x 多了 <code>napi_budget</code> 之类。按实际内核版本的头文件改。</p>
+<p><code>netif_napi_add</code> 参数不匹配：内核版本不对。5.10 的签名是四个参数（<code>dev, napi, poll, weight</code>），6.1 起 <code>netif_napi_add()</code> 只收前三个、权重默认 <code>NAPI_POLL_WEIGHT</code>，要自定义权重用 <code>netif_napi_add_weight()</code>。按实际内核版本的头文件改。</p>
 <p><code>implicit declaration of function 'napi_complete_done'</code>：缺 <code>#include &lt;linux/netdevice.h&gt;</code>，或者内核版本太老没有这个函数，改用 <code>napi_complete</code>。</p>
 <p>编译过了但设备树报 <code>Failed to find node</code>：dtsi 的 include 链没接上，板级 dts 里没 <code>#include</code> 对应的 SoC dtsi。</p>
 <h2 id="四使能与自收测试" tabindex="-1">四、使能与自收测试 <a class="header-anchor" href="#四使能与自收测试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -843,9 +843,9 @@ ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span
 <h3 id="混合机制中断--轮询" tabindex="-1">混合机制：中断 + 轮询 <a class="header-anchor" href="#混合机制中断--轮询"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>NAPI 的思路是拆掉「每包一中断」，改成两级：</p>
 <ul>
-<li><strong>第一级</strong>：中断只负责唤醒。第一个包到达，硬件中断触发，驱动在中断处理函数里做一件很轻的事——把设备挂到待轮询队列上，然后马上返回。这里会<strong>关闭该设备的接收中断</strong>。</li>
+<li><strong>第一级</strong>：中断只负责唤醒。第一个包到达，硬件中断触发，驱动在中断处理函数里做一件很轻的事：把设备挂到待轮询队列上，然后马上返回。接收中断由驱动在 <code>napi_schedule()</code> 前后<strong>用寄存器屏蔽掉</strong>，NAPI 本身不动硬件。</li>
 <li><strong>第二级</strong>：软中断上下文里轮询。内核在软中断（<code>NET_RX_SOFTIRQ</code>）里遍历待轮询队列，调用驱动的 <code>poll</code> 函数，一次读走一批包。</li>
-<li><strong>收尾</strong>：这一批读完了，<code>poll</code> 返回的处理数量小于预算值，就调用 <code>napi_complete</code>，<strong>重新打开接收中断</strong>，等下一个人来叫。</li>
+<li><strong>收尾</strong>：这一批读完了，<code>poll</code> 返回的处理数量小于预算值，就调用 <code>napi_complete_done()</code> 把自己从待轮询队列摘掉（清掉 SCHED 位）；<strong>重新打开接收中断</strong>是驱动接着做的事，<code>napi_complete()</code> 本身只清调度状态，不写任何中断使能寄存器。</li>
 </ul>
 <p>所以完整的循环是：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>数据来 → 中断（只唤醒） → 关中断 → 轮询收一批 → 收完 → 开中断 → 等下次中断
@@ -854,7 +854,7 @@ ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span
 <h3 id="三个核心动作" tabindex="-1">三个核心动作 <a class="header-anchor" href="#三个核心动作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>napi_schedule</code>：在中断处理函数里调用，把 <code>napi_struct</code> 挂进当前 CPU 的软中断待处理列表，然后触发 <code>NET_RX_SOFTIRQ</code>。它不搬数据，只登记「这个设备有活要干」。</p>
 <p><code>poll</code> 函数：由内核软中断回调，签名固定是 <code>int (*poll)(struct napi_struct *napi, int budget)</code>。它在预算范围内尽量多读包，返回实际处理的包数。</p>
-<p><code>napi_complete</code>：<code>poll</code> 发现活干完了（处理数小于预算），调用它把自己从待轮询列表摘掉，并重新打开设备中断。</p>
+<p><code>napi_complete</code>：<code>poll</code> 发现活干完了（处理数小于预算），调用它把自己从待轮询列表摘掉。重新打开设备中断要驱动自己再写中断使能寄存器，它不是 <code>napi_complete()</code> 干的。</p>
 <p>这三个动作咬合成一条链。缺任何一个，机制就断了：不调 <code>napi_schedule</code> 就没人轮询；<code>poll</code> 不返回真实数量内核无法判断是否收完；不调 <code>napi_complete</code> 中断永远关着，下一批数据来了没人叫。</p>
 <h3 id="napi_struct-里有什么" tabindex="-1">napi_struct 里有什么 <a class="header-anchor" href="#napi_struct-里有什么"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>netif_napi_add</code> 的旧版原型，把字段一个个列出来看：</p>
@@ -965,7 +965,7 @@ ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span
 <p>CAN 帧的数据段最多 8 字节（经典 CAN），整帧加上仲裁段、控制段、CRC、ACK 也就一百多位。在 1Mbps 总线上，一帧最短几十微秒就能传完。</p>
 <p>算一下：1Mbps 总线跑满，每帧按 130 位算（含帧间隔），理论上一秒能传约 7700 帧。如果每个帧都触发一次中断，那就是一秒 7700 次中断。这个数量级已经足够把一颗 Cortex-A 核的中断处理能力吃掉相当一部分。</p>
 <p>而 CAN 的典型用法恰恰是高频率小数据：车身控制里几十个节点周期性上报状态，10ms 一轮，每轮几十帧。这种流量模式就是为「密集短帧」量身定做的，也正是纯中断模型最吃亏的场景。</p>
-<p>所以 CAN 引入 NAPI 的动机和网卡完全一样：<strong>把中断次数从「每帧一次」降到「每次唤醒收一批」</strong>。CAN 的 FIFO 天然适合批量读——一次进中断，把 FIFO 里攒的 6 条、32 条全读出来，只付一次中断的钱。</p>
+<p>所以 CAN 引入 NAPI 的动机和网卡完全一样：<strong>把中断次数从「每帧一次」降到「每次唤醒收一批」</strong>。CAN 的 FIFO 天然适合批量读，一次进中断，把 FIFO 里攒的 6 条、32 条全读出来，只付一次中断的钱。</p>
 <h3 id="改造前的样子" tabindex="-1">改造前的样子 <a class="header-anchor" href="#改造前的样子"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Rockchip 的 CAN 驱动最初是每个接收中断里直接把帧读出来、直接送给协议栈：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">rockchip_can_interrupt</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
@@ -1061,7 +1061,7 @@ ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span
 <p><code>container_of(napi, struct rockchip_can, napi)</code> 从 NAPI 结构反推回驱动私有结构，这是内核里最常见的取父结构手法。</p>
 <p><code>while</code> 循环里先查 <code>CAN_STATE</code> 的 <code>RX_BUF_FULL</code> 位，FIFO 空了就 <code>break</code>。这个判断顺序很重要：先查后读，避免读到空 FIFO 拿到垃圾数据。<code>work_done &lt; budget</code> 是循环的上界，防止无限制读。</p>
 <p>收尾那段是核心判定：<code>work_done &lt; budget</code> 说明 FIFO 已经掏空了（或者只剩不到预算的量），可以收工。<code>napi_complete_done</code> 把 NAPI 从待轮询队列摘掉，然后清 <code>RX_FINISH</code> 的屏蔽位，重新打开接收中断。</p>
-<p><strong>如果 <code>work_done == budget</code>，说明预算用完了但 FIFO 里还有数据</strong>。这时候既不能 <code>napi_complete</code>，也不能开中断——内核看到返回值和预算相等，会自动重新调度这一轮 <code>poll</code> 继续读。这个约定必须严格遵守，返回值和预算的关系就是驱动和内核之间的通信协议。</p>
+<p><strong>如果 <code>work_done == budget</code>，说明预算用完了但 FIFO 里还有数据</strong>。这时候既不能 <code>napi_complete</code>，也不能开中断；内核看到返回值和预算相等，会自动重新调度这一轮 <code>poll</code> 继续读。这个约定必须严格遵守，返回值和预算的关系就是驱动和内核之间的通信协议。</p>
 <p><code>napi_complete_done</code> 比 <code>napi_complete</code> 多传一个 <code>work_done</code>，它会把处理数量记进统计，供 <code>netdev</code> 的 <code>gro_stats</code> 和 busy poll 判断用。新内核优先用它。</p>
 <p><strong>第五件，open/stop 里开关 NAPI。</strong></p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">rockchip_can_open</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> net_device *ndev)</span>
@@ -1145,6 +1145,7 @@ ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span
 </table></div><p>六步做完，用 <code>cangen</code> 压一遍，中断计数应该明显下降。这一条是改动是否真的生效的判据，不看代码，看 <code>/proc/interrupts</code>。</p>
 <h2 id="八中断与轮询的配合" tabindex="-1">八、中断与轮询的配合 <a class="header-anchor" href="#八中断与轮询的配合"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>第七节讲的是骨架。这一节看一个更完整的实例，<code>d_can</code> 驱动，它把状态中断、收发中断、错误处理都揉进了 NAPI 框架里。这个例子最能说明中断和轮询如何分工。</p>
+<p>这个例子的函数前缀用的是 TI 老名 <code>d_can_</code>/<code>D_CAN_</code>；上游 <code>drivers/net/can/c_can/c_can.c</code> 里现在叫 <code>c_can_isr()</code> / <code>c_can_poll()</code>，而且 5.10 的版本已经把 irqstatus 单值分派改成了「ISR 读 <code>C_CAN_INT_REG</code> 并记 <code>sie_pending</code>，poll 里读 <code>C_CAN_STS_REG</code> 后统一处理状态、RX、TX」。结构没变，仍是「ISR 只关中断并调度、poll 收尾时 <code>napi_complete_done()</code> 后再开中断」。</p>
 <h3 id="中断处理只读状态关中断调度" tabindex="-1">中断处理：只读状态、关中断、调度 <a class="header-anchor" href="#中断处理只读状态关中断调度"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">d_can_isr</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span> {
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">net_device</span> *<span class="hljs-title">dev</span> =</span> (<span class="hljs-keyword">struct</span> net_device *)dev_id;
@@ -1209,7 +1210,7 @@ end:
 <li><strong>接收中断其次</strong>。落到 <code>D_CAN_MSG_OBJ_RX_FIRST</code> 到 <code>_LAST</code> 这个区间，说明某个接收邮箱满了，调 <code>d_can_do_rx_poll</code> 批量读。</li>
 <li><strong>发送中断最后</strong>。发送完成通知，调 <code>d_can_do_tx</code> 释放 skb、唤醒队列。</li>
 </ul>
-<p><code>d_can_do_rx_poll(dev, (quota - work_done))</code> 里传的预算是剩余量，不是原始预算。前面状态处理如果已经花掉了一些 <code>work_done</code>，收包能用的就少了。这个细节保证总量不超预算。<code>d_can_do_tx(dev)</code> 不增加 <code>work_done</code>——预算约束的是收包，发送是另一条路。</p>
+<p><code>d_can_do_rx_poll(dev, (quota - work_done))</code> 里传的预算是剩余量，不是原始预算。前面状态处理如果已经花掉了一些 <code>work_done</code>，收包能用的就少了。这个细节保证总量不超预算。<code>d_can_do_tx(dev)</code> 不增加 <code>work_done</code>，预算约束的是收包，发送是另一条路。</p>
 <h3 id="状态分支里的处理" tabindex="-1">状态分支里的处理 <a class="header-anchor" href="#状态分支里的处理"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>状态中断那条分支内容最多，值得展开：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>priv-&gt;current_status = d_can_read(priv, D_CAN_ES);
@@ -1221,7 +1222,7 @@ end:
 <span class="hljs-keyword">if</span> (priv-&gt;current_status &amp; D_CAN_ES_RXOK)
     d_can_write(priv, D_CAN_ES, priv-&gt;current_status &amp; ~D_CAN_ES_RXOK);
 </code></pre></div></code></pre>
-<p>读错误状态寄存器 <code>D_CAN_ES</code>，然后把 <code>TXOK</code>/<code>RXOK</code> 两个位<strong>写回去清零</strong>。这是典型的「写 1 清零」语义：写入 1 的位被清掉，写 0 的位不变。所以要用 <code>&amp; ~位</code> 构造写值。</p>
+<p>读错误状态寄存器 <code>D_CAN_ES</code>，然后把 <code>TXOK</code>/<code>RXOK</code> 两个位<strong>写 0 清零</strong>。这个寄存器是普通读写：写回时把对应位清 0、其它位保持原值，所以要用 <code>current_status &amp; ~位</code> 构造写值；要是写 1 清零的寄存器，就该反过来用 <code>| 位</code>。</p>
 <p><code>current_status</code> 和 <code>last_status</code> 对比是状态机的核心：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> ((priv-&gt;current_status &amp; D_CAN_ES_EWARN) &amp;&amp;
     (!(priv-&gt;last_status &amp; D_CAN_ES_EWARN))) {
@@ -1237,13 +1238,13 @@ end:
 }
 </code></pre></div></code></pre>
 <p>CAN 的四个错误状态：error-active（正常）、error-warning（错误计数过 96）、error-passive（过 128）、bus-off（TEC 过 255，控制器自动脱离总线）。状态迁移必须是边沿触发的，每次 <code>poll</code> 都无条件上报会造成上层收到重复通知。</p>
-<p><code>d_can_handle_state_change</code> 的返回值加进了 <code>work_done</code>。这看起来奇怪——状态处理为什么算进收包预算？原因是这些处理也在 <code>poll</code> 上下文里消耗时间，计入预算才能保证单次 <code>poll</code> 的总工作量有界。</p>
+<p><code>d_can_handle_state_change</code> 的返回值加进了 <code>work_done</code>。这看起来奇怪：状态处理为什么算进收包预算？原因是这些处理也在 <code>poll</code> 上下文里消耗时间，计入预算才能保证单次 <code>poll</code> 的总工作量有界。</p>
 <p>最后一段处理 LEC（Last Error Code）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>lec_type = d_can_has_handle_berr(priv);
 <span class="hljs-keyword">if</span> (lec_type)
     work_done += d_can_handle_bus_err(dev, lec_type);
 </code></pre></div></code></pre>
-<p>LEC 记录了最近一次总线错误的具体类型：位错误、填充错误、CRC 错误、格式错误、ACK 错误。这些信息最终通过 <code>can_get_berr_counter</code> 上报给用户态，<code>ip -details link show</code> 里的 <code>berr-counter</code> 就是从这里来的。</p>
+<p>LEC 记录了最近一次总线错误的具体类型：位错误、填充错误、CRC 错误、格式错误、ACK 错误。这些信息由 <code>d_can_handle_bus_err()</code> 组装成 <code>CAN_ERR_PROT</code> 错误帧交给 CAN 协议栈，不是 berr-counter 的来源；<code>ip -details link show</code> 里的 <code>berr-counter</code> 来自 <code>do_get_berr_counter</code>/<code>can_get_berr_counter()</code> 读错误计数寄存器。</p>
 <h3 id="收尾顺序为什么-napi_complete-必须在开中断之前" tabindex="-1">收尾顺序：为什么 napi_complete 必须在开中断之前 <a class="header-anchor" href="#收尾顺序为什么-napi_complete-必须在开中断之前"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-keyword">if</span> (work_done &lt; quota) {
     napi_complete(napi);
@@ -1446,7 +1447,7 @@ ip -s <span class="hljs-built_in">link</span> show can0
 <ol>
 <li>设备树中原节点配置为 CANFD，修改为 CAN。目标是走经典 CAN 2.0 路径，和老节点互通。</li>
 <li>设备树中修改节点接收缓冲区，由原来的 6 改为 32。给软件留出批量处理的窗口。</li>
-<li>修改驱动中的中断处理机制，原来是进中断直接处理，修改为 NAPI 的方式进入中断进行轮询处理。</li>
+<li>修改驱动中的中断处理机制，原来是进中断直接处理，改成进中断后用 NAPI 轮询处理。</li>
 </ol>
 <p>第 1 条和第 3 条是配套的：切成经典 CAN 之后帧更短、更密，NAPI 的收益才明显。如果继续跑 CAN FD，帧长一点，中断频率低一些，改 NAPI 的紧迫性反而没那么高。</p>
 <h3 id="改前的基线" tabindex="-1">改前的基线 <a class="header-anchor" href="#改前的基线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -1523,7 +1524,7 @@ rockchip_can_led_toggle(rcan);
 <p>实际做的时候限制一下频率，不然高负载下 LED 闪得看不出规律。按「收到 N 帧翻转一次」或者「100ms 内有过收发就亮」都行。后者更实用，<code>poll</code> 里记一个时间戳，用定时器或者 workqueue 在 100ms 后熄灯。</p>
 <p><code>ndo_start_xmit</code> 里也可以同样加一份，收发分开用两个灯，收一个发一个。这是排查手段，不是必须功能。现场没有分析仪的时候，一个会闪的灯能省很多时间。</p>
 <h2 id="十一常见故障与排查" tabindex="-1">十一、常见故障与排查 <a class="header-anchor" href="#十一常见故障与排查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>按现象分。每条给排查顺序，不给结论——同一个现象有好几个原因。</p>
+<p>按现象分。每条给排查顺序，不给结论：同一个现象有好几个原因。</p>
 <h3 id="接口根本不出现" tabindex="-1">接口根本不出现 <a class="header-anchor" href="#接口根本不出现"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>ip link</code> 里没有 <code>can0</code>，<code>/sys/bus/platform/devices/</code> 里也找不到节点。按顺序查：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 设备树里节点到底编进去没有</span>
@@ -1536,7 +1537,7 @@ dmesg | grep -i can
 <span class="hljs-built_in">ls</span> /sys/bus/platform/drivers/ | grep can
 </code></pre></div></code></pre>
 <p><code>/proc/device-tree/</code> 是运行时的设备树，能看到就说明 dtb 编进去了。看不到就是 dtsi 没改对或者烧错了 boot.img。</p>
-<p><code>dmesg</code> 干净得像什么都没发生，说明连 probe 都没进——<code>status</code> 还是 <code>&quot;disabled&quot;</code>。有 probe 记录但失败，看错误码：<code>-ENODEV</code> 查 <code>clocks</code>，<code>-EBUSY</code> 查 <code>reg</code>，<code>-ENXIO</code> 查 <code>interrupts</code>，<code>-EPROBE_DEFER</code> 是依赖没就绪不算错。</p>
+<p><code>dmesg</code> 干净得像什么都没发生，说明连 probe 都没进：<code>status</code> 还是 <code>&quot;disabled&quot;</code>。有 probe 记录但失败，看错误码：<code>-ENODEV</code> 查 <code>clocks</code>，<code>-EBUSY</code> 查 <code>reg</code>，<code>-ENXIO</code> 查 <code>interrupts</code>，<code>-EPROBE_DEFER</code> 是依赖没就绪不算错。</p>
 <h3 id="有接口但-up-不起来" tabindex="-1">有接口但 up 不起来 <a class="header-anchor" href="#有接口但-up-不起来"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ip <span class="hljs-built_in">link</span> <span class="hljs-built_in">set</span> can0 up
 <span class="hljs-comment"># RTNETLINK answers: Invalid argument</span>

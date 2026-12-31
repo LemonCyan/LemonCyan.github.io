@@ -341,8 +341,8 @@ libusb_exit(ctx);
 </tr>
 <tr>
 <td><code>usb_bulk_write/read</code></td>
-<td><code>libusb_bulk_transfer(..., 方向, &amp;n, t)</code></td>
-<td>写读合一，方向靠标志</td>
+<td><code>libusb_bulk_transfer(..., &amp;n, t)</code></td>
+<td>写读合一，端点地址的 bit7 定方向</td>
 </tr>
 <tr>
 <td><code>usb_interrupt_write/read</code></td>
@@ -408,7 +408,7 @@ libusb_exit(ctx);
 <p><code>cnt</code> 是设备个数，<code>list</code> 是以 <code>NULL</code> 结尾的指针数组。数组里每个 <code>libusb_device*</code> 的引用计数都被加过，用完必须这样收：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>libusb_free_device_list(<span class="hljs-built_in">list</span>, <span class="hljs-number">1</span>);   <span class="hljs-comment">/* unref_devices=1：连设备引用一起放 */</span>
 </code></pre></div></code></pre>
-<p>第二个参数填 <code>1</code>，等于对数组里每个设备都做一次 <code>libusb_unref_device</code>。填 <code>0</code> 的话，你打算留着的设备得自己 <code>libusb_ref_device</code>，否则数组一释放指针就悬空。</p>
+<p>第二个参数填 <code>1</code>，等于对数组里每个设备都做一次 <code>libusb_unref_device</code>；填 <code>0</code> 时只释放数组本身，设备引用不释放、设备仍然有效，之后要自己逐个 <code>libusb_unref_device</code>，否则泄漏。</p>
 <h3 id="2.3-按-vidpid-挑设备" tabindex="-1">2.3 按 VID/PID 挑设备 <a class="header-anchor" href="#2.3-按-vidpid-挑设备"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> VENDOR_ID   0x1234</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> PRODUCT_ID  0x5678</span>
@@ -523,7 +523,7 @@ libusb_open(target, &amp;h);
 <tr>
 <td><code>1</code></td>
 <td>同步（isochronous）</td>
-<td><code>libusb_alloc_transfer(LIBUSB_TRANSFER_TYPE_ISOCHRONOUS)</code></td>
+<td><code>libusb_alloc_transfer(n)</code> + <code>libusb_fill_iso_transfer(...)</code>（n 是 iso 包数）</td>
 </tr>
 <tr>
 <td><code>2</code></td>
@@ -648,7 +648,7 @@ libusb_claim_interface(h, <span class="hljs-number">0</span>);
 </code></pre></div></code></pre>
 <ul>
 <li>参数 <code>0</code> 是 <code>bInterfaceNumber</code>，不是接口下标，也不是端点号。复合设备里这个号是 0、1、2 中的一个，从配置描述符里读。</li>
-<li>同一个 handle 对同一个接口 claim 两次，有的实现返回成功（引用计数），有的返回 busy，别这么写。一个接口 claim 一次。</li>
+<li>同一个 handle 重复 claim 同一接口，libusb 直接返回 0 且什么都不做（不是引用计数），release 一次就释放；别依赖重复 claim。</li>
 <li>一个 handle 可以 claim 多个接口，每个都配对 release。</li>
 <li>claim 是<strong>按接口</strong>独占，不是按设备独占。一个进程聊接口 0，另一个进程聊接口 1，可以共存。</li>
 </ul>
@@ -775,7 +775,7 @@ libusb_control_transfer(h, <span class="hljs-number">0x40</span>, <span class="h
 libusb_control_transfer(h, <span class="hljs-number">0xC0</span>, <span class="hljs-number">0x06</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, rbuf, <span class="hljs-number">64</span>, <span class="hljs-number">1000</span>);
 </code></pre></div></code></pre>
 <p><code>wValue</code> 和 <code>wIndex</code> 是 16 位字段，含义完全由设备固件定义。做自定义协议时我们习惯把 <code>wValue</code> 当命令码、<code>wIndex</code> 当寄存器地址，这只是约定。</p>
-<p>返回值是实际传输的字节数，负数是错误。方向位和长度写矛盾（比如 IN 请求但长度填 0）会在主机侧就被拒，返回 <code>LIBUSB_ERROR_INVALID_PARAM</code>。</p>
+<p>返回值是实际传输的字节数，负数是错误。IN 请求 <code>wLength=0</code> 合法（请求不带数据的操作）；<code>LIBUSB_ERROR_INVALID_PARAM</code> 主要在传输长度超过操作系统/硬件上限时出现。<code>data</code> 为 NULL 而 <code>wLength</code> 非 0 属于调用方违规（OUT 方向会直接 <code>memcpy</code> 空指针），别这么填。</p>
 <h3 id="4.3-同步的坑" tabindex="-1">4.3 同步的坑 <a class="header-anchor" href="#4.3-同步的坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <ul>
 <li><strong>超时设 0</strong>。<code>timeout</code> 传 0 表示无限等待。设备拔掉之后某些平台上这个调用会一直挂着不返回。跑自己机器上无所谓，做产品必须给有限值。</li>
@@ -891,7 +891,7 @@ libusb_control_transfer(h, <span class="hljs-number">0xC0</span>, <span class="h
 <p>问题在于当年的教程在「批传输接口」和「中断传输接口」两节里抄了同样的内容，两节都写成 <code>usb_bulk_write</code> + <code>usb_interrupt_read</code>。按那份文档写代码，你会得到一个批写加一个中断读的怪组合。正确的四个函数是 <code>usb_bulk_read</code>、<code>usb_bulk_write</code>、<code>usb_interrupt_read</code>、<code>usb_interrupt_write</code>。</p>
 <h2 id="六异步传输libusb_transfer" tabindex="-1">六、异步传输：libusb_transfer <a class="header-anchor" href="#六异步传输libusb_transfer"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>同步 API 的边界很清楚：一次只能有一个传输在飞，线程被占死。要做到高吞吐或低延迟，就得上异步。</p>
-<p>异步的模型只有一句话：<strong>提交后立刻返回，完成后走回调</strong>。</p>
+<p>异步的模型就两点：<strong>提交后立刻返回，完成后走回调</strong>。</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>libusb_alloc_transfer()      分配一个 transfer 对象
 libusb_fill_bulk_transfer()  填参数，把 buffer 和回调挂上去
 libusb_submit_transfer()     扔给库，立刻返回
@@ -1000,20 +1000,22 @@ libusb_submit_transfer()     扔给库，立刻返回
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>libusb_fill_bulk_transfer</code> 的签名（1.0.16 之后带 timeout）：<code>fill(transfer, dev_handle, endpoint, buffer, length, callback, user_data, timeout)</code>。更老的版本没有 timeout 参数，得自己写 <code>transfer-&gt;timeout = 1000;</code>。看编译报错就知道是哪个版本。</p>
+<p><code>libusb_fill_bulk_transfer</code> 的签名是 8 个参数：<code>fill(transfer, dev_handle, endpoint, buffer, length, callback, user_data, timeout)</code>。v1.0.9 就已经带 timeout 参数了；0.1 那套 API 才没有这一套。</p>
 <h3 id="6.3-中断与控制异步" tabindex="-1">6.3 中断与控制异步 <a class="header-anchor" href="#6.3-中断与控制异步"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>中断异步只是换个 fill 函数：<code>libusb_fill_interrupt_transfer(t, h, 0x82, buf, sizeof(buf), intr_cb, user_data, 0);</code></p>
 <p>中断端点用 timeout 0 有道理：让它一直躺着，设备一有数据立刻回调，不用反复超时重提交。代价是设备拔掉时收到的是 <code>LIBUSB_TRANSFER_NO_DEVICE</code> 而不是超时，回调里得处理。</p>
 <p>控制异步要把 8 字节 setup 包自己拼好：</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> setup[<span class="hljs-number">8</span>];
+<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> *ctrl_buf = <span class="hljs-built_in">malloc</span>(<span class="hljs-number">8</span> + <span class="hljs-number">64</span>);   <span class="hljs-comment">/* 堆上分配，要活到回调 */</span>
+<span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> *setup = ctrl_buf;
+<span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> *buf = ctrl_buf + <span class="hljs-number">8</span>;
 setup[<span class="hljs-number">0</span>] = <span class="hljs-number">0xC0</span>;                  <span class="hljs-comment">/* bmRequestType */</span>
 setup[<span class="hljs-number">1</span>] = <span class="hljs-number">0x06</span>;                  <span class="hljs-comment">/* bRequest */</span>
 setup[<span class="hljs-number">2</span>] = <span class="hljs-number">0x00</span>; setup[<span class="hljs-number">3</span>] = <span class="hljs-number">0x03</span>; <span class="hljs-comment">/* wValue，小端 */</span>
 setup[<span class="hljs-number">4</span>] = <span class="hljs-number">0x00</span>; setup[<span class="hljs-number">5</span>] = <span class="hljs-number">0x00</span>; <span class="hljs-comment">/* wIndex */</span>
 setup[<span class="hljs-number">6</span>] = <span class="hljs-number">0x40</span>; setup[<span class="hljs-number">7</span>] = <span class="hljs-number">0x00</span>; <span class="hljs-comment">/* wLength，小端 */</span>
-libusb_fill_control_transfer(t, h, setup, buf, ctrl_cb, user_data, <span class="hljs-number">1000</span>);
+libusb_fill_control_transfer(t, h, ctrl_buf, ctrl_cb, user_data, <span class="hljs-number">1000</span>);
 </code></pre></div></code></pre>
-<p><code>buffer</code> 对应 <code>wLength</code> 那段数据区，<code>length</code> 要和 <code>wLength</code> 一致。填错这一处返回 <code>LIBUSB_ERROR_INVALID_PARAM</code>，很难查。</p>
+<p>异步控制传输的 <code>buffer</code> 要放「8 字节 setup + 数据区」一整块连续内存，不能把 setup 和 data 分成两个数组传。<code>libusb_fill_control_transfer()</code> 没有 length 参数，它按 setup 里的 <code>wLength</code> 自动算出 <code>transfer-&gt;length</code>（8 + wLength）；buffer 不够长就是越界读。</p>
 <h3 id="6.4-同步-vs-异步对照" tabindex="-1">6.4 同步 vs 异步对照 <a class="header-anchor" href="#6.4-同步-vs-异步对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1074,7 +1076,7 @@ libusb_fill_control_transfer(t, h, setup, buf, ctrl_cb, user_data, <span class="
 <td>高速采集、音频流、持续上报</td>
 </tr>
 </tbody>
-</table></div><p>决策一句话：<strong>一秒钟只发几条命令，用同步；设备一直往外吐数据，用异步。</strong></p>
+</table></div><p>决策就一条：<strong>一秒钟只发几条命令，用同步；设备一直往外吐数据，用异步。</strong></p>
 <h3 id="6.5-用多个-transfer-填满流水线" tabindex="-1">6.5 用多个 transfer 填满流水线 <a class="header-anchor" href="#6.5-用多个-transfer-填满流水线"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>异步值钱的地方在这。同步一次读 4KB，读完再提交下一次，中间的往返延迟是浪费的。开 8 个 4KB 的 transfer 同时在飞，主机侧的 URB 队列始终是满的，吞吐就上去了。异步快的不是单个传输，而是<strong>永远不空窗</strong>。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> LIBUSB_CALL <span class="hljs-title function_">stream_cb</span><span class="hljs-params">(libusb_transfer *t)</span>
@@ -1148,6 +1150,7 @@ libusb_fill_control_transfer(t, h, setup, buf, ctrl_cb, user_data, <span class="
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; fds[i]; i++)
     <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;fd %d events %x\n&quot;</span>, fds[i]-&gt;fd, fds[i]-&gt;events);
 </code></pre></div></code></pre>
+<p>这个数组是库分配的，用完要用 <code>libusb_free_pollfds(fds)</code> 释放。</p>
 <p>拿到 fd 和关心的事件（<code>POLLIN</code>/<code>POLLOUT</code>），注册进你的 poll 集合。检测到事件发生时，调一次 <code>libusb_handle_events_completed</code> 让库去读完成队列。</p>
 <p>设备接入/移除会让 fd 列表变化，所以还得注册通知器：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">void</span> LIBUSB_CALL <span class="hljs-title function_">pollfd_added</span><span class="hljs-params">(<span class="hljs-type">int</span> fd, <span class="hljs-type">short</span> events, <span class="hljs-type">void</span> *user_data)</span>
@@ -1193,7 +1196,7 @@ libusb_hotplug_register_callback(ctx,
 移除：hotplug 回调 → 取消在飞的 transfer，等回调
                   → release_interface → close → 释放 buffer
 </code></pre></div></code></pre>
-<p><code>libusb_reset_device</code> 可选，用来把设备恢复到干净状态（上次异常断开时端点还挂着 halt）。它会让设备重新枚举，地址变了、旧 handle 失效，所以要在 open 之后、claim 之前做。</p>
+<p><code>libusb_reset_device</code> 可选，用来把设备恢复到干净状态（上次异常断开时端点还挂着 halt）。成功时系统会尝试恢复原来的配置和 alt setting，handle 仍可用；只有 reset 失败、描述符变化或状态无法恢复（返回 <code>LIBUSB_ERROR_NOT_FOUND</code>）时，设备才表现为重新插拔，旧 handle 失效，需要重新枚举并 close 旧句柄。通常在 open 之后、claim 之前调用。</p>
 <h3 id="7.4-事件循环与线程" tabindex="-1">7.4 事件循环与线程 <a class="header-anchor" href="#7.4-事件循环与线程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><strong>单线程全异步</strong>：一个循环，所有设备的所有 transfer 都挂在里面，回调里只做搬运。没锁，时序可控。</p>
 <p>一线程一设备：每设备一个线程各跑 <code>libusb_handle_events</code>，代码直白，但线程多了麻烦，并发效率不如单线程。一两个设备随便选，十几个设备一律单线程。</p>
@@ -1230,7 +1233,7 @@ libusb_hotplug_register_callback(ctx,
 </tr>
 <tr>
 <td>句柄已关</td>
-<td><code>LIBUSB_ERROR_NO_DEVICE</code></td>
+<td>未定义行为（不能再用该 handle）</td>
 <td>——</td>
 </tr>
 <tr>
@@ -1589,6 +1592,7 @@ device_descript g_list[DEVICE_MINOR];
     <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
+<p>回调是在 <code>libusb_handle_events*</code> 里跑的。<code>libusb_clear_halt()</code> 是阻塞调用，在部分平台上内部走同步控制传输，会在事件处理上下文里直接返回 <code>LIBUSB_ERROR_BUSY</code>（Linux 的 usbfs 后端用 ioctl 清 halt，能成功）；稳妥做法是在回调里置标志，回到主循环、事件处理之外再清 halt 并重新提交 transfer。</p>
 <h3 id="11.4-主循环与收尾" tabindex="-1">11.4 主循环与收尾 <a class="header-anchor" href="#11.4-主循环与收尾"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">main</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {

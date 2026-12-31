@@ -190,10 +190,10 @@
                   </header>
                   
                   <div class="article-body">
-                    <p>版本与架构：ARM 部分的代码出自 3.14 内核（原稿自述）；high level handler 部分的代码是 <code>handle_xxx_irq(unsigned int irq, struct irq_desc *desc)</code> 两参数签名的时代，比 3.14 更早。无法从代码直接确认的地方，文中标「未验证」。</p>
+                    <p>版本与架构：ARM 部分的代码出自 3.14 内核（原稿自述）；generic irq 侧按 3.14 核对，本文贴的 flow handler 仍用 <code>handle_xxx_irq(unsigned int irq, struct irq_desc *desc)</code> 两参数签名——3.14 到 4.2 都是这个签名，v4.3 起才改成单参数 <code>(struct irq_desc *desc)</code>。无法从代码直接确认的地方，文中标「未验证」。</p>
 <h2 id="一为什么驱动工程师必须懂中断子系统" tabindex="-1">一、为什么驱动工程师必须懂中断子系统 <a class="header-anchor" href="#一为什么驱动工程师必须懂中断子系统"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>写驱动不是调 API。中断这条线上 API 只是最后一米，往前有流控、有硬件手册没写清的边角、有 SMP 下的并发。不搞清楚会怎样，三个具体后果：<strong>API 用错</strong>——<code>request_threaded_irq</code> 的 <code>handler</code> 在硬中断上下文跑，只能做「确认是我的中断 + 关掉设备侧中断 + 返回 <code>IRQ_WAKE_THREAD</code>」，<code>thread_fn</code> 才在 irq thread 里跑，<code>IRQF_ONESHOT</code>、<code>IRQF_SHARED</code>、<code>IRQF_TRIGGER_*</code> 各管一件事，混着填就是给自己埋雷；<strong>临界区保护错</strong>——你以为关中断就够了，代码在 SMP 上被另一个 CPU 并行进来，<code>desc-&gt;lock</code> 保护的是中断描述符不是你的设备状态，你的锁得自己拿；<strong>下半部选错</strong>——softirq、tasklet、workqueue 的上下文、并发度、能否睡眠完全不同，而它们全部由中断退出路径驱动，不懂退出路径就不知道它们什么时候跑。</p>
-<p>还有一个很现实的理由：线上看到 <code>irq 47: nobody cared (try booting with the &quot;irqfixup&quot; kernel parameter)</code>，如果你不知道 <code>note_interrupt</code> 的判定条件就只能瞎猜；知道 10 万次触发 / 99900 次未处理这个阈值和 10 个 jiffies 的重置窗口，你就知道该去查谁没返回 <code>IRQ_HANDLED</code>。</p>
+<p>还有一个很现实的理由：线上看到 <code>irq 47: nobody cared (try booting with the &quot;irqfixup&quot; kernel parameter)</code>，如果你不知道 <code>note_interrupt</code> 的判定条件就只能瞎猜；知道 10 万次触发 / 99900 次未处理这个阈值和 <code>HZ/10</code>（100ms）的重置窗口，你就知道该去查谁没返回 <code>IRQ_HANDLED</code>。</p>
 <h2 id="二一个中断从外设到-handler-的完整路径" tabindex="-1">二、一个中断从外设到 handler 的完整路径 <a class="header-anchor" href="#二一个中断从外设到-handler-的完整路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先把骨架立起来。一次中断的处理分四步，四步分属四个不同的代码层：</p>
 <div class="table-wrap"><table><thead>
@@ -246,7 +246,7 @@
                         -&gt; handle_irq_event
                           -&gt; action 链表里你的 handler
 </code></pre></div></code></pre>
-<p>记住一句话：中断处理跨不过中断控制器这一层。CPU 只知道有人拉了它的 nIRQ，剩下的信息全在控制器寄存器里，得靠控制器驱动去读。</p>
+<p>中断处理跨不过中断控制器这一层。CPU 只知道有人拉了它的 nIRQ，剩下的信息全在控制器寄存器里，得靠控制器驱动去读。</p>
 <h2 id="三中断号hw-interrupt-idirq-number-与它们的关系" tabindex="-1">三、中断号：HW interrupt ID、IRQ number 与它们的关系 <a class="header-anchor" href="#三中断号hw-interrupt-idirq-number-与它们的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这是最容易糊掉的一节。一个中断在系统里至少有三个名字，用途完全不同：</p>
 <div class="table-wrap"><table><thead>
@@ -397,7 +397,7 @@ handle_IRQ(irqnr, regs);
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">irqaction</span> *<span class="hljs-title">next</span>;</span>       <span class="hljs-comment">/* 共享中断靠这条链串起来 */</span>
 };
 </code></pre></div></code></pre>
-<p>三层的关系一句话讲完：flow handler 只碰 <code>irq_data.chip</code>，绝不碰外设寄存器；外设寄存器只有你挂在 action 链表上的 handler 才碰。这条界线被打破，代码就再也理不清。</p>
+<p>三层的关系：flow handler 只碰 <code>irq_data.chip</code>，绝不碰外设寄存器；外设寄存器只有你挂在 action 链表上的 handler 才碰。这条界线被打破，代码就再也理不清。</p>
 <h2 id="五进入-high-level-handler-的路径" tabindex="-1">五、进入 high level handler 的路径 <a class="header-anchor" href="#五进入-high-level-handler-的路径"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1从-arm-异常向量到-machine-层" tabindex="-1">1、从 ARM 异常向量到 machine 层 <a class="header-anchor" href="#1从-arm-异常向量到-machine-层"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>irq_handler</code> 宏只有两种形态，取决于 <code>CONFIG_MULTI_IRQ_HANDLER</code>：配了就直接跳 <code>handle_arch_irq</code> 这个函数指针（<code>ldr r1, =handle_arch_irq</code>；<code>mov r0, sp</code> 传 <code>pt_regs</code>；<code>adr lr, BSYM(9997f)</code> 设返回地址；<code>ldr pc, [r1]</code> 跳过去），没配就走 <code>arch_irq_handler_default</code>（完整汇编在第十二章第 6 小节再贴一次，两处是同一段代码）。运行期决定去哪的理由：一份 kernel image 要支持多个硬件平台，启动时认清平台再装 handler。原稿说这是「猜想」，我也照实标为理解，不是定论。函数指针不是 per-CPU 的，全局一份，初始化一次就够。单类型控制器（比如两个级联 GIC）在控制器初始化时设：</p>
@@ -552,7 +552,7 @@ handle_IRQ(irqnr, regs);
     desc-&gt;irqs_unhandled = <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p>(1) 时间窗口为什么必要：硬件抽风时会在极短时间内疯狂触发，如果一次 unhandled 距离上次已经超过 10 个 jiffies（HZ=100 时是 100ms），就得清零重算，否则计数随时间长跑，迟早把一条正常中断送上审判台。(2) <code>try_misrouted_irq</code> 是「IRQ 路由接错」的补救，把所有 handler 都试一遍看谁能认领。(3) 每 10 万次为一个检查周期，到期清零重新统计。(4) 关掉之后还不放心，起个 timer 定期轮询（<code>poll_spurious_irqs</code>），它只碰挂了 <code>IRQS_SPURIOUS_DISABLED</code> 的描述符，遇到 0 号（x86 上是 timer）跳过，靠 <code>irq_poll_active</code> 保证全局只有一个 poller，一旦起来就靠 <code>mod_timer</code> 自我续命。命令行参数 <code>noirqdebug</code> 可以整体关掉这套机制，生产环境调性能时偶尔会用到。</p>
+<p>(1) 时间窗口为什么必要：硬件抽风时会在极短时间内疯狂触发，如果一次 unhandled 距离上次已经超过 <code>HZ/10</code>（100ms），就得清零重算，否则计数随时间长跑，迟早把一条正常中断送上审判台。(2) <code>try_misrouted_irq</code> 是「IRQ 路由接错」的补救，把所有 handler 都试一遍看谁能认领。(3) 每 10 万次为一个检查周期，到期清零重新统计。(4) 关掉之后还不放心，起个 timer 定期轮询（<code>poll_spurious_irqs</code>），它只碰挂了 <code>IRQS_SPURIOUS_DISABLED</code> 的描述符，遇到 0 号（x86 上是 timer）跳过，靠 <code>irq_poll_active</code> 保证全局只有一个 poller，一旦起来就靠 <code>mod_timer</code> 自我续命。命令行参数 <code>noirqdebug</code> 可以整体关掉这套机制，生产环境调性能时偶尔会用到。</p>
 <h2 id="七中断控制器的硬件模型" tabindex="-1">七、中断控制器的硬件模型 <a class="header-anchor" href="#七中断控制器的硬件模型"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1三种角色与四个接口" tabindex="-1">1、三种角色与四个接口 <a class="header-anchor" href="#1三种角色与四个接口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>中断硬件系统只有三种器件：外设、中断控制器、CPU。外设提供 irq request line，靠电气信号请求服务；中断控制器是两者的桥，外设线太多 CPU 需要中间人，线不够就级联；CPU 只管算数，不排优先级——那是控制器的事，它只认中断请求线：ARM 是 nIRQ 和 nFIQ，x86 是可屏蔽/不可屏蔽中断。</p>
@@ -754,7 +754,7 @@ out_unlock:
 <h3 id="3handle_fasteoi_irq" tabindex="-1">3、handle_fasteoi_irq <a class="header-anchor" href="#3handle_fasteoi_irq"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>原稿这里是 <code>TODO</code>，只有一行小标题，我按内核文档补出流控，代码实现未逐行核对，标「未验证」。这类控制器的流控全在硬件里做完，软件只需在 handler 跑完之后说一声处理完了：不 mask、不 ack（进来前硬件已 ack 或不需要），跑 action list，然后 <code>irq_eoi</code>。判据是 <code>irq_chip</code> 的 <code>irq_eoi</code> 必须实现。GIC 用得上——读 IAR 时已经 ack，处理完写 EOIR 就行，这也解释了为什么 GIC 的 chip 上没有可用的 <code>irq_ack</code>。顺带说一个内核文档里的老坑：<code>handle_edge_eoi_irq</code> 是给 powerpc/cell 上一个残废控制器打的补丁，文档原话是「abnomination」（拼写错误，原文如此），只在那一处用。</p>
 <h3 id="4handle_simple_irq--handle_percpu_irq--handle_bad_irq" tabindex="-1">4、handle_simple_irq / handle_percpu_irq / handle_bad_irq <a class="header-anchor" href="#4handle_simple_irq--handle_percpu_irq--handle_bad_irq"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>handle_simple_irq</code> 不碰芯片，适用于软件解复用的子中断——上层控制器报了中断，软件再细分给哪个子源，调用者自己负责 ack、clear、mask、unmask，内核文档对此有一句明确提示。<code>handle_percpu_irq</code> 只存在于 SMP，因为每个核有自己的那份，不存在跨核竞争，所以省掉锁：有 <code>irq_ack</code> 就先 ack，跑 action list，有 <code>irq_eoi</code> 就 EOI。<code>handle_bad_irq</code> 是兜底，没装 handler 的中断落到这里只报 spurious，不是给你用的。flow handler 靠 <code>irq_set_handler()</code> 一类接口在启动或设备初始化时装到 <code>desc-&gt;handle_irq</code> 上，装它的人是架构代码或控制器驱动；装错了症状是「中断能进但行为怪」，比如电平中断用 edge handler，会看到中断风暴或者偶发丢中断。</p>
+<p><code>handle_simple_irq</code> 不碰芯片，适用于软件解复用的子中断——上层控制器报了中断，软件再细分给哪个子源，调用者自己负责 ack、clear、mask、unmask，内核文档对此有一句明确提示。<code>handle_percpu_irq</code> 用于 per-CPU 中断，每个核处理自己那份、不存在跨核竞争，所以不加 <code>desc-&gt;lock</code>：有 <code>irq_ack</code> 就先 ack，跑 action list，有 <code>irq_eoi</code> 就 EOI。<code>handle_bad_irq</code> 是兜底，没装 handler 的中断落到这里只报 spurious，不是给你用的。flow handler 靠 <code>irq_set_handler()</code> 一类接口在启动或设备初始化时装到 <code>desc-&gt;handle_irq</code> 上，装它的人是架构代码或控制器驱动；装错了症状是「中断能进但行为怪」，比如电平中断用 edge handler，会看到中断风暴或者偶发丢中断。</p>
 <h2 id="九handle_irq_event-与-action-链表" tabindex="-1">九、handle_irq_event 与 action 链表 <a class="header-anchor" href="#九handle_irq_event-与-action-链表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>flow handler 把流控做完，最后一件事是把活儿交给具体设备，这一段就是遍历链表。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">handle_irq_event</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> irq_desc *desc)</span>
@@ -1039,17 +1039,14 @@ out_unlock:
 <p>为什么两个 page？第一个放向量表和 kuser helper（内核提供、用户空间调用的函数），第二个放异常处理的 stub。拷贝一旦发生，就要面对链接地址和运行地址不一致的问题：向量表被拷到 0xffff0000，链接时算的是另一个地址，所以这段代码必须位置无关。<code>b</code> 指令天生位置无关，跳的是相对偏移；但不是所有向量都用 <code>b</code>——软中断那条用的是 <code>W(ldr) pc, __vectors_start + 0x1000</code>，编译成 <code>ldr pc, [pc, #4080]</code>，也是位置无关的，但偏移必须在 4K 内。这就是 stub section 存在的原因：把处理函数放到 4K 能勾到的范围内，再让它跳到远处。中断控制器的初始化原稿只有一句「参考 GIC 代码分析」，本文不展开。</p>
 <h2 id="十一arm-硬件对中断事件的响应" tabindex="-1">十一、ARM 硬件对中断事件的响应 <a class="header-anchor" href="#十一arm-硬件对中断事件的响应"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>前提是全局中断已开。外设检测到事件，通过 request line 的电平或边沿通知它连着的控制器，控制器在多核里挑一个，通过 IRQ（FIQ 本文不谈）送给该核。ARM 硬件接着干四件事，软件一行都没参与：改 <code>CPSR.M[4:0]</code> 切到 IRQ mode；把中断那一刻的 CPSR 存进 SPSR_irq、把返回地址存进 lr_irq；置 <code>CPSR.I = 1</code> mask 掉 IRQ；把 PC 设成 IRQ 异常向量地址跳过去。到这里硬件收工，后面全是软件。</p>
-<p>第 2 步值得多说。ARM 的通用寄存器 R0~R15 在 9 种 mode 下看到的并不一样，每种 mode 从一整套 banked register 里挑。IRQ mode 下 R0~R12、PC、CPSR 和 usr/svc 是同一份，独有的是 R13（SP）、R14（LR）和 SPSR。CPSR 共用，中断发生在 usr 还是 svc 靠它区分，硬件把它存进 SPSR_irq。PC 也共用，而且马上要被改成向量地址，所以必须保存——存的不是 PC 值本身，而是返回地址：</p>
-<pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>thumb state:  lr_irq = PC
-ARM   state:  lr_irq = PC - 4
-</code></pre></div></code></pre>
-<p>为什么减 4？ARM 是流水线，执行某条指令时取指已经跑到前面，PC = 正在执行的指令地址 + 8：</p>
+<p>第 2 步要单独说。ARM 的通用寄存器 R0~R15 在 9 种 mode 下看到的并不一样，每种 mode 从一整套 banked register 里挑。IRQ mode 下 R0~R12、PC、CPSR 和 usr/svc 是同一份，独有的是 R13（SP）、R14（LR）和 SPSR。CPSR 共用，中断发生在 usr 还是 svc 靠它区分，硬件把它存进 SPSR_irq。PC 也共用，而且马上要被改成向量地址，所以必须保存——存的是返回地址，不是 PC 值本身：</p>
+<p>ARM 状态下，IRQ 异常发生时硬件保存的 <code>lr_irq</code> 是「发生中断的指令 + 8」。为什么？ARM 是流水线，执行某条指令时 PC（读出来的值）已经指向「当前指令 + 8」：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        -&gt; 发生中断的指令
            发生中断的指令 + 4
    PC  -&gt;  发生中断的指令 + 8
            发生中断的指令 + 12
 </code></pre></div></code></pre>
-<p>中断来了，当前指令执行完，已经取指译码的后续指令作废；当前指令执行完后，原本指向「+8」的 PC 会再加 4，所以硬件接手那一刻，PC 实际比「发生中断的指令」超前 12。减 4 之后，lr_irq 里存的是「发生中断的指令 + 8」，正是返回点。为什么硬件不干脆减 8，让软件省掉那个减法？因为 ARM 的异常硬件逻辑不只服务 IRQ，还要服务各种异常，而不同异常期望的返回地址并不统一，硬件只做一份公共的减 4，剩下的差异交给软件各自调整，IRQ 的 <code>correction=4</code> 就是这么来的。</p>
+<p>中断来了，当前指令执行完，已经取指译码的后续指令作废。硬件把 <code>lr_irq</code> 设成「下一条要执行的指令地址 + 4」，也就是「发生中断的指令 + 8」；随后 <code>vector_stub</code> 里的 <code>sub lr, lr, #4</code> 把它修正成「发生中断的指令 + 4」，这才是下一条指令的返回点（<code>correction=4</code>）。不同异常期望的返回地址不统一，硬件按异常类型给基础偏移，具体修正交给软件，IRQ 这个 4 就是这么来的。</p>
 <h2 id="十二进入-arm-中断处理的三条路径用户态--内核态--irq-模式" tabindex="-1">十二、进入 ARM 中断处理的三条路径（用户态 / 内核态 / IRQ 模式） <a class="header-anchor" href="#十二进入-arm-中断处理的三条路径用户态--内核态--irq-模式"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="1irq-mode-里的过路动作vector_stub" tabindex="-1">1、IRQ mode 里的过路动作：vector_stub <a class="header-anchor" href="#1irq-mode-里的过路动作vector_stub"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-asm"><div class="code-block" data-lang="armasm"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">armasm</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>    <span class="hljs-meta">.macro</span>  vector_stub, name, mode, correction<span class="hljs-number">=0</span>

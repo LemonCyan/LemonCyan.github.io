@@ -951,7 +951,7 @@ mount -t tmpfs none /mnt
 <span class="hljs-built_in">exit</span>
 <span class="hljs-comment"># 父 shell 里 /mnt 没变</span>
 </code></pre></div></code></pre>
-<p>挂载传播是容易忽略的部分。默认情况下，新建的 mount namespace 从父 namespace 继承挂载点，并且标记为 <code>shared</code>，在子 namespace 里挂载会传播回父 namespace。</p>
+<p>挂载传播是容易忽略的部分。内核新建 mount namespace 时会复制父 namespace 的挂载表并保留各挂载点原有的传播类型；systemd 系统上根挂载常是 <code>shared</code>，这时直接 <code>unshare(CLONE_NEWNS)</code> 之后挂载会传回父 namespace。util-linux 的 <code>unshare --mount</code> 从 2.27 起默认把新命名空间的传播设成 <code>private</code>，所以上面的例子父 shell 看不到变化；要保留继承的传播类型得加 <code>--propagation unchanged</code>。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment"># 查看传播标记</span>
 <span class="hljs-built_in">cat</span> /proc/self/mountinfo | grep -E <span class="hljs-string">&#x27;shared|master&#x27;</span>
 <span class="hljs-comment"># 118 90 0:32 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw</span>
@@ -1012,7 +1012,7 @@ ip netns <span class="hljs-built_in">exec</span> blue ping -c 2 10.0.0.1
 </code></pre></div></code></pre>
 <p><code>ip netns add</code> 在 <code>/var/run/netns/</code> 下建一个文件，绑定 mount namespace 和 network namespace。<code>ip netns exec</code> 先 <code>setns()</code> 进那个 mount namespace，再进 network namespace，然后 exec 命令。</p>
 <h3 id="user-namespace" tabindex="-1">user namespace <a class="header-anchor" href="#user-namespace"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>user namespace 隔离 uid/gid 和 capabilities。这是唯一一个非 root 用户能自己创建的 namespace（前提是系统开了 <code>kernel.unprivileged_userns_clone</code>）。</p>
+<p>user namespace 隔离 uid/gid 和 capabilities。这是唯一一个不需要已有特权就能自己创建的 namespace（前提是系统开了 <code>kernel.unprivileged_userns_clone</code>）；有了它，非 root 用户才能进一步去创建 mount、net、pid 等命名空间。</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>unshare --user --map-root-user --fork bash
 <span class="hljs-built_in">id</span>
 <span class="hljs-comment"># uid=0(root) gid=0(root) groups=0(root)</span>
@@ -1155,10 +1155,10 @@ ip netns <span class="hljs-built_in">exec</span> blue ping -c 2 10.0.0.1
 <td>1 到 10000</td>
 </tr>
 </tbody>
-</table></div><p><code>cpu.shares</code> 到 <code>cpu.weight</code> 的换算是内核文档给的公式：</p>
+</table></div><p><code>cpu.shares</code> 到 <code>cpu.weight</code> 的换算是 KEP-2254 给出的公式（runc 等运行时按它换算）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>cpu.weight = 1 + ((cpu.shares - 2) * 9999) / 262142
 </code></pre></div></code></pre>
-<p>shares 512 换算成 weight 大约 20。这也是为什么容器里 <code>cpu.shares=1024</code>（默认值）在 v2 上看到的是 <code>cpu.weight=100</code>。内存的 swap 字段有个坑。OCI 规范里 <code>memory.swap</code> 的语义在不同运行时上不一致：runc 把它当成「swap 上限」，crun 在某些版本上把它当成「memory + swap 的总和」。跨运行时迁移配置时要实测，别照抄。</p>
+<p>shares 512 换算成 weight 大约 20（1 + (512-2)×9999/262142 ≈ 20）。<code>cpu.shares=1024</code>（v1 默认值）按这条公式只换到 <code>cpu.weight=39</code>，并不等于 v2 自己的默认值 100；这正是 Kubernetes 后来提出新换算公式（KEP-2254 的后续版本）的原因，跨 v1/v2 迁移时以实际读到的 <code>cpu.weight</code> 为准，别假设 1024 会对上 100。内存的 swap 字段有个坑。OCI 规范里 <code>memory.swap</code> 的语义在不同运行时上不一致：runc 把它当成「swap 上限」，crun 在某些版本上把它当成「memory + swap 的总和」。跨运行时迁移配置时要实测，别照抄。</p>
 <p>Kubernetes 的 cgroup 布局是另一层。kubelet 在 <code>/sys/fs/cgroup</code> 下建 <code>kubepods.slice</code>，按 QoS 分三棵子树：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>/sys/fs/cgroup/kubepods.slice/
 ├── kubepods-pod&lt;uid&gt;.slice/                    Guaranteed

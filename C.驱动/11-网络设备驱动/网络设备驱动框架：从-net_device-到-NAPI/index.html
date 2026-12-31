@@ -228,7 +228,7 @@
 <td>不写</td>
 </tr>
 </tbody>
-</table></div><p>这个划分的好处很直接：网络协议接口层往上，协议层不需要知道下面是 DM9000 还是 RTL8211F，甚至不需要知道是不是一块真网卡；往下，驱动也不需要知道上面跑的是 ARP、IP 还是别的什么，它只认 <code>sk_buff</code>。<code>net_device</code> 处在中间，是协议层和硬件之间的桥——硬件千变万化，软件层次上只暴露一个结构体。所以写网卡驱动这件事可以浓缩成一句：<strong>实现设备驱动功能层的数据收发函数，填满一个 <code>net_device</code>，注册进内核</strong>。</p>
+</table></div><p>这个划分的好处很直接：网络协议接口层往上，协议层不需要知道下面是 DM9000 还是 RTL8211F，甚至不需要知道是不是一块真网卡；往下，驱动也不需要知道上面跑的是 ARP、IP 还是别的什么，它只认 <code>sk_buff</code>。<code>net_device</code> 处在中间，是协议层和硬件之间的桥：硬件千变万化，软件层只暴露一个结构体。所以写网卡驱动这件事可以浓缩成一句：<strong>实现设备驱动功能层的数据收发函数，填满一个 <code>net_device</code>，注册进内核</strong>。</p>
 <h3 id="1.2-从-tcpip-模型往下看" tabindex="-1">1.2 从 TCP/IP 模型往下看 <a class="header-anchor" href="#1.2-从-tcpip-模型往下看"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>用户空间应用程序
    |  socket() / sendto() / recv()
@@ -280,11 +280,11 @@ skb_recv_datagram()                   用户态 recvfrom 时取
 udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 </code></pre></div></code></pre>
 <p><code>ip_local_deliver()</code> 和 <code>ip_local_deliver_finish()</code> 为什么分两步？因为中间要插 netfilter。<code>NF_HOOK</code> 在这里过一道 INPUT 链，iptables 加的规则就在这个点上被调用。没装 netfilter 时这个钩子直接返回 1，等于空过。</p>
-<p><code>ip_rcv()</code> 和 <code>ipv4_rcv()</code> 的关系值得一提：5.x 里 <code>ip_rcv</code> 实际是个薄壳，主体逻辑在 <code>ip_rcv_core</code>，而注册给 <code>ptype</code> 的是 <code>ipv4_rcv</code>（一个 <code>INDIRECT_CALLABLE</code> 包装）。看源码找不到 <code>ip_rcv</code> 的实现细节时，别以为看错了版本。</p>
+<p><code>ip_rcv()</code> 这个入口在 v5.10 的 <code>net/ipv4/ip_input.c</code> 里是个薄壳：校验、长度检查这些主体逻辑在 <code>ip_rcv_core()</code>，然后 <code>NF_HOOK(... ip_rcv_finish)</code>；<code>ip_packet_type.func</code> 指向的也是 <code>ip_rcv</code>。内核里没有 <code>ipv4_rcv</code> 这个包处理函数，带 <code>INDIRECT_CALL_2</code> 的是 <code>ip_protocol_deliver_rcu()</code> 里对 <code>inet_protos[].handler</code>（<code>tcp_v4_rcv</code> / <code>udp_rcv</code>）的调用。看源码找不到 <code>ip_rcv</code> 的实现细节时，先确认版本。</p>
 <h3 id="2.3-两条路径的交汇点" tabindex="-1">2.3 两条路径的交汇点 <a class="header-anchor" href="#2.3-两条路径的交汇点"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>发送和接收在 <code>sk_buff</code> 上汇合。发送方向每往下一层，<code>skb_push()</code> 加一个头；接收方向每往上一层，<code>skb_pull()</code> 剥一个头。整包数据在内存里从头到尾只搬一次——从应用缓冲区到内核（或者 DMA 直接搬），之后全靠指针挪动。这就是 <code>sk_buff</code> 存在的理由：避免各层来回复制。</p>
+<p>发送和接收在 <code>sk_buff</code> 上汇合。发送方向每往下一层，<code>skb_push()</code> 加一个头；接收方向每往上一层，<code>skb_pull()</code> 剥一个头。整包数据在内存里从头到尾只搬一次：从应用缓冲区到内核（或者 DMA 直接搬），之后全靠指针挪动。这就是 <code>sk_buff</code> 存在的理由：避免各层来回复制。</p>
 <h2 id="三net_device一个网络设备的抽象" tabindex="-1">三、net_device：一个网络设备的抽象 <a class="header-anchor" href="#三net_device一个网络设备的抽象"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>struct net_device</code> 定义在 <code>include/linux/netdevice.h</code>。它是网络设备接口层最重要的结构，接口信息在里面，硬件信息也在里面。内核源码注释自己都吐槽，开头一句就是「Actually, this whole structure is a big mistake」——它把 I/O 数据和纯高层数据混在了一起，还得知道 INET 模块里几乎所有数据结构。这话是写注释的人说的，不是骂人，是提醒你：这个结构不是按漂亮的分层切的。</p>
+<p><code>struct net_device</code> 定义在 <code>include/linux/netdevice.h</code>。它是网络设备接口层最重要的结构，接口信息在里面，硬件信息也在里面。内核源码注释自己都吐槽，开头一句就是「Actually, this whole structure is a big mistake」：它把 I/O 数据和纯高层数据混在了一起，还得知道 INET 模块里几乎所有数据结构。这话是写注释的人说的，不是骂人，是提醒你：这个结构不是按漂亮的分层切的。</p>
 <h3 id="3.1-整体结构" tabindex="-1">3.1 整体结构 <a class="header-anchor" href="#3.1-整体结构"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按功能把字段分组，比按源码顺序背有用得多。源码里它被切成五块：</p>
 <div class="table-wrap"><table><thead>
@@ -579,7 +579,7 @@ udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 <tr>
 <td><code>dev_addr</code></td>
 <td><code>unsigned char *</code></td>
-<td>当前 MAC 地址指针，指向 <code>dev-&gt;dev_addrs</code> 里的一块</td>
+<td>当前 MAC 地址指针（5.17 起改成指针，指向 <code>dev-&gt;dev_addrs</code> 里的一块；5.2.8/5.10 还是 <code>dev_addr[MAX_ADDR_LEN]</code> 数组）</td>
 </tr>
 <tr>
 <td><code>_rx</code></td>
@@ -751,7 +751,7 @@ udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 <h3 id="3.3-高频字段与两条坑" tabindex="-1">3.3 高频字段与两条坑 <a class="header-anchor" href="#3.3-高频字段与两条坑"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>写驱动时真正高频用到的其实就十来个字段：<code>name</code>、<code>irq</code>、<code>base_addr</code>、<code>dev_addr</code>、<code>flags</code>、<code>mtu</code>、<code>type</code>、<code>hard_header_len</code>、<code>netdev_ops</code>、<code>stats</code>、<code>dev</code>、<code>watchdog_timeo</code>。剩下的等真遇到需求再翻。有两条容易踩：</p>
 <ul>
-<li><code>dev-&gt;dev_addr</code> 在 2.6 是 <code>unsigned char dev_addr[MAX_ADDR_LEN]</code> 数组，5.x 变成了 <code>unsigned char *dev_addr</code> 指针，指向 <code>dev_addrs</code> 链表里的一块。所以老代码里 <code>memcpy(dev-&gt;dev_addr, mac, 6)</code> 还能用，但 <code>&amp;dev-&gt;dev_addr</code> 的语义彻底变了。设置 MAC 统一走 <code>eth_hw_addr_set()</code>（5.17 起）或 <code>memcpy(dev-&gt;dev_addr, ...)</code> 加 <code>dev_addr_check</code>（未验证具体引入版本）。</li>
+<li><code>dev-&gt;dev_addr</code> 在 2.6 和整个 5.2/5.10 时期是 <code>unsigned char dev_addr[MAX_ADDR_LEN]</code> 数组；5.17 起才变成 <code>unsigned char *dev_addr</code> 指针，指向 <code>dev_addrs</code> 链表里的一块。所以老代码里 <code>memcpy(dev-&gt;dev_addr, mac, 6)</code> 还能用，但 <code>&amp;dev-&gt;dev_addr</code> 的语义在 5.17 后彻底变了。5.17+ 设置 MAC 统一走 <code>eth_hw_addr_set()</code>，在那之前用 <code>memcpy(dev-&gt;dev_addr, ...)</code> 或 <code>ether_addr_copy()</code>。</li>
 <li><code>rx_dropped</code>、<code>tx_dropped</code>、<code>rx_nohandler</code> 归核心层管，注释写得很直白：do not use this in drivers。驱动丢包要记在 <code>dev-&gt;stats.rx_dropped</code> 或通过 <code>ndo_get_stats64</code> 自己算。</li>
 </ul>
 <h3 id="3.4-reg_state-状态机" tabindex="-1">3.4 reg_state 状态机 <a class="header-anchor" href="#3.4-reg_state-状态机"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -780,11 +780,11 @@ udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 <td>已调 <code>free_netdev()</code> / NAPI poll 用的哑设备</td>
 </tr>
 </tbody>
-</table></div><p>状态不能倒退。注册失败的设备停在 <code>NETREG_UNINITIALIZED</code>，注销完的设备不能再注册第二次——第二次 <code>register_netdev()</code> 会直接返回 <code>-EEXIST</code> 或类似错误，具体错误码随版本有差异（未验证）。</p>
+</table></div><p>状态不能倒退。注册失败的设备停在 <code>NETREG_UNINITIALIZED</code>，注销完的设备不能再注册第二次：第二次 <code>register_netdev()</code> 会直接返回 <code>-EEXIST</code> 或类似错误，具体错误码随版本有差异（未验证）。</p>
 <h2 id="四net_device_ops驱动要实现的回调" tabindex="-1">四、net_device_ops：驱动要实现的回调 <a class="header-anchor" href="#四net_device_ops驱动要实现的回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>struct net_device_ops</code> 也在 <code>include/linux/netdevice.h</code>，注释第一句写着：除非特别注明，这些钩子都是可选的，可以填 NULL。但有一条例外，注释里明写 <code>Required; cannot be NULL</code>——<code>ndo_start_xmit</code>。</p>
+<p><code>struct net_device_ops</code> 也在 <code>include/linux/netdevice.h</code>，注释第一句写着：除非特别注明，这些钩子都是可选的，可以填 NULL。但有一条例外，注释里明写 <code>Required; cannot be NULL</code> 的是 <code>ndo_start_xmit</code>。</p>
 <h3 id="4.1-全部回调一览" tabindex="-1">4.1 全部回调一览 <a class="header-anchor" href="#4.1-全部回调一览"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>5.2.8 的完整清单，按功能分组。</p>
+<p>以 5.2.8 左右的 <code>netdevice.h</code> 为底（小版本之间有增删），按功能分组。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>回调</th>
@@ -944,16 +944,16 @@ udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 <p><code>eth_mac_addr</code> 和 <code>eth_validate_addr</code> 是内核给以太网准备的通用实现，直接用。</p>
 <h3 id="4.2-ndo_start_xmit-的返回值" tabindex="-1">4.2 ndo_start_xmit 的返回值 <a class="header-anchor" href="#4.2-ndo_start_xmit-的返回值"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>这里有个跨版本的坑。2.6 时代函数叫 <code>hard_start_xmit</code>，返回 <code>int</code>，约定是「成功返回 0，硬件忙返回 1」。素材 3 里写「如果设备暂时无法处理，比如硬件忙，则返回 1」，说的就是这套。</p>
-<p>2.6.31 引入 <code>netdev_tx_t</code> 枚举与 <code>NETDEV_TX_OK</code> / <code>NETDEV_TX_BUSY</code>，函数指针从 <code>net_device</code> 的直接成员挪进 <code>net_device_ops</code> 并改名 <code>ndo_start_xmit</code>。5.x 原型是 <code>netdev_tx_t (*ndo_start_xmit)(struct sk_buff *skb, struct net_device *dev);</code>。</p>
+<p>2.6 后期内核加了 <code>net_device_ops</code>，<code>hard_start_xmit</code> 那时改名 <code>ndo_start_xmit</code> 挪进操作集；2.6.31 又把返回类型从 <code>int</code> 换成 <code>netdev_tx_t</code> 的 <code>NETDEV_TX_OK</code> / <code>NETDEV_TX_BUSY</code>。5.x 原型是 <code>netdev_tx_t (*ndo_start_xmit)(struct sk_buff *skb, struct net_device *dev);</code>。</p>
 <p>返回值语义看内核注释原文更准：</p>
 <ul>
 <li><code>NETDEV_TX_OK</code>：正常。skb 的处置权已转给驱动，驱动必须自己释放或交还给硬件；</li>
 <li><code>NETDEV_TX_BUSY</code>：给老旧设备和怪角落用的，返回前必须先停队列，否则协议栈会做一堆无用功；</li>
 <li><code>NETDEV_TX_LOCKED</code>：早期给驱动处理队列锁用，已移除。看到老教程提它，忽略。</li>
 </ul>
-<p><code>0</code> / <code>1</code> 的写法在新内核里数值上等于 <code>NETDEV_TX_OK</code> / <code>NETDEV_TX_BUSY</code>，但别再这么写。</p>
+<p><code>NETDEV_TX_OK</code> 的值是 <code>0x00</code>，<code>NETDEV_TX_BUSY</code> 是 <code>0x10</code>（16），不是 1。所以 <code>0</code> 碰巧等于 <code>NETDEV_TX_OK</code>，<code>return 1</code> 却并不等于 <code>NETDEV_TX_BUSY</code>，别再用 0/1 写返回值。</p>
 <h3 id="4.3-ndo_open--ndo_stop-的分工" tabindex="-1">4.3 ndo_open / ndo_stop 的分工 <a class="header-anchor" href="#4.3-ndo_open--ndo_stop-的分工"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>ifconfig eth0 up</code> 走的其实是两步：先 <code>ioctl(SIOCSIFADDR)</code> 设地址，再 <code>ioctl(SIOCSIFFLAGS)</code> 置 <code>IFF_UP</code>，这一步才触发 <code>ndo_open</code>。<code>down</code> 反过来：清 <code>IFF_UP</code>，触发 <code>ndo_stop</code>。</p>
+<p><code>ifconfig eth0 3.3.3.3 up</code> 一般先发 <code>ioctl(SIOCSIFADDR)</code> 设地址，再发 <code>ioctl(SIOCSIFFLAGS)</code> 置 <code>IFF_UP</code>，后一步才触发 <code>ndo_open</code>；只写 <code>ifconfig eth0 up</code> 就只有 <code>SIOCSIFFLAGS</code> 这一步。<code>down</code> 反过来：清 <code>IFF_UP</code>，触发 <code>ndo_stop</code>。</p>
 <p><code>open</code> 里该干什么：申请硬件资源、使能硬件；注册中断、申请 DMA；配置寄存器、启动收发；唤醒发送队列。中断注册放 <code>init</code> 还是放 <code>open</code>？绝大多数放 <code>open</code>，理由是网卡会被反复 up/down，放 <code>open</code> 就跟着申请释放，不留悬空的中断号。只有 <code>probe</code> 阶段就必须响应中断的场景才提前，用 <code>devm_request_irq()</code> 交给设备模型回收。<code>open</code> 返回非 0，硬件状态还是 down，所以任何一步失败都要回滚前面拿到的资源，否则第二次 <code>up</code> 会重复申请、报 <code>-EBUSY</code>。</p>
 <h3 id="4.4-中断处理不是-ndo_-回调" tabindex="-1">4.4 中断处理不是 ndo_ 回调 <a class="header-anchor" href="#4.4-中断处理不是-ndo_-回调"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>接收数据的中断处理函数<strong>不在</strong> <code>net_device_ops</code> 里。它通过 <code>request_irq()</code> / <code>devm_request_irq()</code> 单独注册，<code>dev_id</code> 传 <code>net_device *</code>，处理函数里用 <code>struct net_device *ndev = dev_id; struct my_priv *priv = netdev_priv(ndev);</code> 拿回来，最后返回 <code>IRQ_HANDLED</code>。</p>
@@ -987,14 +987,7 @@ udp_recvmsg()  -&gt;  skb_copy_datagram_msg()  拷到用户空间
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> netdev_priv(dev) \
 	((char *)(dev) + ALIGN(sizeof(struct net_device), NETDEV_ALIGN))</span>
 </code></pre></div></code></pre>
-<p>说白了就是「结构体末尾那块内存」。<code>alloc_netdev()</code> 一次分配 <code>sizeof(struct net_device) + sizeof_priv</code>（加对齐），所以 <code>netdev_priv()</code> 只按固定偏移算地址。这就是为什么<strong>私有数据不能另起一块 <code>kmalloc</code></strong>——那样 <code>netdev_priv()</code> 会直接算错位置。</p>
-<pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ndev = alloc_netdev(<span class="hljs-keyword">sizeof</span>(<span class="hljs-keyword">struct</span> my_priv), <span class="hljs-string">&quot;my%d&quot;</span>, NET_NAME_ENUM, my_setup);
-<span class="hljs-keyword">if</span> (!ndev)
-	<span class="hljs-keyword">return</span> -ENOMEM;
-priv = netdev_priv(ndev);
-priv-&gt;base = base;
-</code></pre></div></code></pre>
-<p>说白了就是「结构体末尾那块内存」。<code>alloc_netdev()</code> 一次分配 <code>sizeof(struct net_device) + sizeof_priv</code>（加对齐），所以 <code>netdev_priv()</code> 只按固定偏移算地址。这就是为什么<strong>私有数据不能另起一块 <code>kmalloc</code></strong>——那样 <code>netdev_priv()</code> 会直接算错位置。</p>
+<p>说白了就是「结构体末尾那块内存」。<code>alloc_netdev()</code> 一次分配 <code>sizeof(struct net_device) + sizeof_priv</code>（加对齐），所以 <code>netdev_priv()</code> 只按固定偏移算地址。这就是为什么<strong>私有数据不能另起一块 <code>kmalloc</code></strong>：那样 <code>netdev_priv()</code> 会直接算错位置。</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>ndev = alloc_netdev(<span class="hljs-keyword">sizeof</span>(<span class="hljs-keyword">struct</span> my_priv), <span class="hljs-string">&quot;my%d&quot;</span>, NET_NAME_ENUM, my_setup);
 <span class="hljs-keyword">if</span> (!ndev)
 	<span class="hljs-keyword">return</span> -ENOMEM;
@@ -1002,7 +995,7 @@ priv = netdev_priv(ndev);
 priv-&gt;base = base;
 </code></pre></div></code></pre>
 <h3 id="5.2-注册register_netdev" tabindex="-1">5.2 注册：register_netdev <a class="header-anchor" href="#5.2-注册register_netdev"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>register_netdev()</code> 是 <code>register_netdevice()</code> 的包装。它多做的只有一件：<code>dev-&gt;name</code> 里有 <code>%d</code> 就找空闲编号填进去，其余交给后者。<code>register_netdevice()</code> 内部顺序：</p>
+<p><code>register_netdev()</code> 是 <code>register_netdevice()</code> 的包装，多做的只是 <code>rtnl_lock()</code> / <code>rtnl_unlock()</code>；名字里的 <code>%d</code> 由 <code>register_netdevice()</code> 里的 <code>dev_get_valid_name()</code> 去找空闲编号。<code>register_netdevice()</code> 内部顺序：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>1. 检查 reg_state，必须是 NETREG_UNINITIALIZED
 2. dev_get_valid_name()        校验/分配名字
 3. dev-&gt;ndo_init(dev)          如果定义了，失败则返回错误
@@ -1101,7 +1094,7 @@ eth0   lo     sit0   vnet0
 </tr>
 </tbody>
 </table></div><p><code>head</code>/<code>end</code> 定的是权限边界，<code>data</code>/<code>tail</code> 定的是内容边界。包上下走，动的永远是后两个。</p>
-<p>类型上的坑：5.x 里 <code>tail</code>/<code>end</code> 是 <code>sk_buff_data_t</code>，配置成 offset 模式时是 <code>unsigned int</code> 偏移量而不是指针；<code>head</code>/<code>data</code> 始终是真正的指针。2.6 时代四个都是 <code>unsigned char *</code>。所以 <code>skb-&gt;tail - skb-&gt;data</code> 在新内核里编译不过，算长度用 <code>skb-&gt;len</code>，算尾部空间用 <code>skb_tailroom()</code>。</p>
+<p>类型上的坑：5.x 里 <code>tail</code>/<code>end</code> 是 <code>sk_buff_data_t</code>，配置成 offset 模式时是 <code>unsigned int</code> 偏移量而不是指针；<code>head</code>/<code>data</code> 始终是真正的指针。2.6 时代四个都是 <code>unsigned char *</code>。所以 64 位新内核（默认 <code>NET_SKBUFF_DATA_USES_OFFSET</code>）里 <code>skb-&gt;tail - skb-&gt;data</code> 编译不过，算长度用 <code>skb-&gt;len</code>，算尾部空间用 <code>skb_tailroom()</code>。</p>
 <h3 id="6.3-结构体字段" tabindex="-1">6.3 结构体字段 <a class="header-anchor" href="#6.3-结构体字段"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>按用途筛一遍，写驱动需要知道的是这些。</p>
 <div class="table-wrap"><table><thead>
@@ -1185,7 +1178,7 @@ eth0   lo     sit0   vnet0
 <tr>
 <td><code>queue_mapping</code></td>
 <td><code>__u16</code></td>
-<td>多队列设备进哪条队列。特别注明<strong>不参与</strong> <code>__copy_skb_header()</code></td>
+<td>多队列设备进哪条队列。<code>__copy_skb_header()</code> 里是单独一行 <code>new-&gt;queue_mapping = old-&gt;queue_mapping</code> 拷贝的，不在 headers_start..headers_end 那段整块 memcpy 里</td>
 </tr>
 <tr>
 <td><code>cloned</code> / <code>nohdr</code> / <code>fclone</code> / <code>peeked</code></td>
@@ -1331,7 +1324,7 @@ eth0   lo     sit0   vnet0
 <tr>
 <td><code>network_header</code></td>
 <td>网络层头（IP 头）</td>
-<td>收包时 <code>eth_type_trans</code> 间接设，发包时 IP 层设</td>
+<td>收包时 <code>__netif_receive_skb_core()</code> 里 <code>skb_reset_network_header()</code> 设；发包时 IP 层设</td>
 </tr>
 <tr>
 <td><code>transport_header</code></td>
@@ -1370,31 +1363,31 @@ eth0   lo     sit0   vnet0
 <tbody>
 <tr>
 <td><code>kfree_skb()</code></td>
-<td>进程上下文</td>
+<td>任意上下文（中断里也行）</td>
 <td>内核内部通用</td>
 </tr>
 <tr>
 <td><code>consume_skb()</code></td>
-<td>进程上下文</td>
+<td>任意上下文</td>
 <td>包<strong>正常处理完</strong>用这个，它不涨 <code>kfree_skb</code> 的丢包统计；<code>kfree_skb</code> 是给真丢包用的</td>
 </tr>
 <tr>
 <td><code>dev_kfree_skb()</code></td>
-<td>进程上下文</td>
 <td>驱动的非中断路径</td>
+<td>5.x 里就是直接调 <code>kfree_skb()</code></td>
 </tr>
 <tr>
 <td><code>dev_kfree_skb_irq()</code></td>
 <td>中断上下文</td>
-<td>驱动的中断路径</td>
+<td>挂到 per-CPU 的 <code>completion_queue</code>，等 <code>net_tx_action()</code> 统一释放</td>
 </tr>
 <tr>
 <td><code>dev_kfree_skb_any()</code></td>
 <td>都行</td>
-<td>做个 <code>in_interrupt()</code> 判断再转调上面两个</td>
+<td>按 <code>in_interrupt()</code> 选路径</td>
 </tr>
 </tbody>
-</table></div><p>选哪个只看一件事：当前是不是在中断上下文。在中断里调 <code>dev_kfree_skb()</code> 本身不立刻炸，但底层会走 <code>kfree_skb</code> 的慢路径，某些配置下会告警。<code>skb-&gt;users</code> 的引用计数是这套函数能安全工作的前提：大于 1 时只减不释放，减到 1 才真正回收。</p>
+</table></div><p>选哪个主要看上下文：<code>kfree_skb()</code>/<code>consume_skb()</code> 在任何上下文都能调；发送完成中断里惯用 <code>dev_kfree_skb_irq()</code>，它把 skb 挂进 per-CPU <code>completion_queue</code> 并触发 <code>NET_TX_SOFTIRQ</code>，等 <code>net_tx_action()</code> 统一释放，省掉中断里直接回收的开销；<code>dev_kfree_skb_any()</code> 按 <code>in_interrupt()</code> 选路径。<code>skb-&gt;users</code> 的引用计数是这套函数能安全工作的前提：大于 1 时只减不释放，减到 1 才真正回收。</p>
 <h3 id="7.3-变更四个经典函数" tabindex="-1">7.3 变更：四个经典函数 <a class="header-anchor" href="#7.3-变更四个经典函数"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1430,7 +1423,7 @@ eth0   lo     sit0   vnet0
 <td>分配后预留头部空间，让后续 prepend 不用拷贝</td>
 </tr>
 </tbody>
-</table></div><p><code>skb_reserve()</code> 的源码极简单，正因为它只挪两个指针才叫「免费」：<code>skb-&gt;data += len; skb-&gt;tail += len;</code>。以分配 100 字节为例：<code>alloc_skb(100)</code> 之后 <code>head=data=tail=0, end=100, len=0</code>；<code>skb_reserve(skb, 2)</code> 之后 <code>data=tail=2</code>，腾出 2 字节头空间；<code>skb_put(skb, 14)</code> 灌入 14 字节以太网头后 <code>tail=16, len=14</code>；<code>skb_pull(skb, 14)</code> 剥掉头后 <code>data=tail=16, len=0</code>。</p>
+</table></div><p><code>skb_reserve()</code> 的源码极简单，正因为它只挪两个指针才叫「免费」：<code>skb-&gt;data += len; skb-&gt;tail += len;</code>。以分配 100 字节为例（先忽略 <code>SKB_DATA_ALIGN</code> 的对齐）：<code>alloc_skb(100)</code> 之后 <code>head=data=tail=0, end=100, len=0</code>；<code>skb_reserve(skb, 2)</code> 之后 <code>data=tail=2</code>，腾出 2 字节头空间；<code>skb_put(skb, 14)</code> 灌入 14 字节以太网头后 <code>tail=16, len=14</code>；<code>skb_pull(skb, 14)</code> 剥掉头后 <code>data=tail=16, len=0</code>。</p>
 <p>网卡驱动接收函数里那句经典调用是 <code>skb_reserve(skb, 2)</code>，注释写「让后面的 IP 头落 4 字节对齐」：然后把 14 字节以太网头拷进缓冲区，帧头从偏移 2 开始，IP 头自然从 16 开始，满足 4 字节对齐。这个 <code>2</code> 就是 <code>NET_IP_ALIGN</code> 的由来，x86 上它是 2，某些架构上不一样。</p>
 <h3 id="7.4-其他常用操作" tabindex="-1">7.4 其他常用操作 <a class="header-anchor" href="#7.4-其他常用操作"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -1486,7 +1479,7 @@ eth0   lo     sit0   vnet0
 </tr>
 </tbody>
 </table></div><p><code>eth_type_trans()</code> 是接收路径必调的一个。它做三件事：从以太网头取 <code>h_proto</code> 赋给 <code>skb-&gt;protocol</code>；判断目标 MAC 是本机/广播/组播设 <code>skb-&gt;pkt_type</code>；调 <code>skb_pull(skb, ETH_HLEN)</code> 剥掉 14 字节帧头。</p>
-<p>调完之后 <code>skb-&gt;data</code> 指向 IP 头，<code>skb-&gt;len</code> 少 14。这就是为什么素材里那段十六进制 dump 的接收侧从 <code>0x45</code>（IPv4、首部长度 5）开始，看不到以太网头——头已经被剥掉了。</p>
+<p>调完之后 <code>skb-&gt;data</code> 指向 IP 头，<code>skb-&gt;len</code> 少 14。这就是为什么素材里那段十六进制 dump 的接收侧从 <code>0x45</code>（IPv4、首部长度 5）开始，看不到以太网头，头已经被剥掉了。</p>
 <h3 id="7.5-队列" tabindex="-1">7.5 队列 <a class="header-anchor" href="#7.5-队列"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -1528,7 +1521,7 @@ eth0   lo     sit0   vnet0
 <td>整串拼到另一个队列</td>
 </tr>
 </tbody>
-</table></div><p>带下划线的版本不关中断，不带的会关。别把 <code>dev-&gt;napi_list</code> 和 sk_buff 队列混了——那是 NAPI 实例挂在 <code>poll_list</code> 上的链表节点。</p>
+</table></div><p>带下划线的版本不关中断，不带的会关。别把 <code>dev-&gt;napi_list</code> 和 sk_buff 队列混了：<code>dev-&gt;napi_list</code> 挂的是各 NAPI 实例的 <code>dev_list</code> 节点，<code>poll_list</code> 才是挂进 per-CPU <code>sd-&gt;poll_list</code> 的节点。</p>
 <h2 id="八数据发送路径从-xmit-到硬件" tabindex="-1">八、数据发送路径：从 xmit 到硬件 <a class="header-anchor" href="#八数据发送路径从-xmit-到硬件"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="8.1-dev_queue_xmit-入口" tabindex="-1">8.1 dev_queue_xmit 入口 <a class="header-anchor" href="#8.1-dev_queue_xmit-入口"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">dev_queue_xmit</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> sk_buff *skb)</span>;
@@ -1546,7 +1539,8 @@ eth0   lo     sit0   vnet0
               -&gt; 有锁竞争或 qdisc 忙：qdisc_enqueue 入队，等软中断
               -&gt; 否则：q-&gt;enqueue 入队，然后 sch_direct_xmit 直接试着发
 </code></pre></div></code></pre>
-<p><code>dev_queue_xmit()</code> 必须在进程上下文调用且持 BH（bottom half）禁用，不是从任意上下文都能调。返回值是错误码：<code>0</code> 表示被 qdisc 接受了（<strong>不代表已经发出去</strong>），负数是错误。丢 skb 时返回 <code>-ENETDOWN</code>、<code>-ENOMEM</code> 之类。</p>
+<p>（图里 <code>if (!(dev-&gt;flags &amp; IFF_UP))</code> 那步的位置不准：<code>__dev_queue_xmit()</code> 里 <code>-ENETDOWN</code> 的检查在 <code>q-&gt;enqueue</code> 为空的无队列分支（noqueue、loopback 这类）里；有 qdisc 的设备在没 up 时靠队列被停住来挡发送，不从这个分支返回 <code>-ENETDOWN</code>。）</p>
+<p><code>dev_queue_xmit()</code> 内部会 <code>rcu_read_lock_bh()</code> 关掉本 CPU 的 BH，进程上下文和软中断里都能调（不能在 NMI 里）。返回值是错误码：<code>0</code> 表示被 qdisc/驱动接下了（<strong>不代表已经发到线上</strong>），负数是错误。设备没 up 时会返回 <code>-ENETDOWN</code> 并丢掉 skb，不过这个检查在 <code>__dev_queue_xmit()</code> 的无队列分支里（见上图那句注）。</p>
 <h3 id="8.2-sch_direct_xmit-与-dev_hard_start_xmit" tabindex="-1">8.2 sch_direct_xmit 与 dev_hard_start_xmit <a class="header-anchor" href="#8.2-sch_direct_xmit-与-dev_hard_start_xmit"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>sch_direct_xmit()</code> 从 qdisc 里取包，逐个调 <code>dev_hard_start_xmit()</code>。这里有两件事必须知道。</p>
 <p>第一，GSO 分段。如果 <code>skb-&gt;gso_size</code> 非 0 且设备不支持 TSO，会先调 <code>skb_gso_segment()</code> 把大包切成小包再逐个发。所以你写 <code>ndo_start_xmit</code> 时收到的 skb，在 <code>NETIF_F_TSO</code> 没开的情况下，已经是常规尺寸了。</p>
@@ -1661,18 +1655,18 @@ eth0   lo     sit0   vnet0
   |      -&gt; 挂进当前 CPU 的 poll_list，__raise_softirq_irqoff(NET_RX_SOFTIRQ)
   +-- 队列满：kfree_skb(skb)，返回 NET_RX_DROP
 </code></pre></div></code></pre>
-<p>两个关键点：<code>netif_rx()</code> 只负责「放进队列 + 触发软中断」，不做协议解析，解析在软中断里做；per-CPU 队列有上限，由 <code>netdev_max_backlog</code> 控制，满了直接丢包，<code>/proc/net/softnet_stat</code> 的第二列会涨。<code>netif_rx_ni(skb)</code> 在 2.6 时代存在，作用是「在进程上下文调 <code>netif_rx</code> 并顺带 <code>local_bh_enable</code> 把软中断跑起来」，它在 5.18 前后被移除，新代码里看到它就是抄了旧教程。具体删除的版本号未验证。</p>
+<p>两个关键点：<code>netif_rx()</code> 只负责「放进队列 + 触发软中断」，不做协议解析，解析在软中断里做；per-CPU 队列有上限，由 <code>netdev_max_backlog</code> 控制，满了直接丢包，<code>/proc/net/softnet_stat</code> 的第二列会涨。<code>netif_rx_ni(skb)</code> 是给进程上下文用的老接口（内部关 BH 调 <code>netif_rx()</code> 再开 BH），5.18 被移除（commit 2655926，因为 <code>netif_rx()</code> 已经能在任意上下文调），新代码里看到它就是抄了旧教程。</p>
 <h3 id="9.3-硬中断到软中断" tabindex="-1">9.3 硬中断到软中断 <a class="header-anchor" href="#9.3-硬中断到软中断"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>中断处理返回前（<code>irq_exit</code>），如果有待处理软中断且不在中断上下文，就 <code>invoke_softirq()</code>：<code>ksoftirqd</code> 已唤醒就交给它，否则 <code>__do_softirq()</code> 直接跑，最多 2ms / 10 次。跑超预算就唤醒 <code>ksoftirqd</code>，剩下的活交给内核线程在进程上下文慢慢做。高负载时 <code>/proc/softirqs</code> 的 <code>NET_RX</code> 列数字会非常大，<code>ksoftirqd/N</code> 的 CPU 占用也上去。</p>
 <h3 id="9.4-net_rx_action-与协议分派" tabindex="-1">9.4 net_rx_action 与协议分派 <a class="header-anchor" href="#9.4-net_rx_action-与协议分派"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>net_rx_action()</code> 拿 <code>budget = netdev_budget</code>（默认 300）和 <code>time_limit = 2 * HZ</code>，遍历 <code>sd-&gt;poll_list</code>：取一个 NAPI 实例 → <code>napi_poll(...)</code>（poll 返回 0 表示收完了，从链表摘掉）→ <code>budget -= work</code>，<code>budget &lt;= 0</code> 或超时就 break → 还有没跑完的重挂 <code>NET_RX_SOFTIRQ</code>。非 NAPI 路径下，per-CPU backlog 的 <code>poll</code> 是 <code>process_backlog()</code>，它把 <code>input_pkt_queue</code> 里的包一个个取出来调 <code>__netif_receive_skb()</code>。</p>
+<p><code>net_rx_action()</code> 拿 <code>budget = netdev_budget</code>（默认 300）和 <code>time_limit = jiffies + usecs_to_jiffies(netdev_budget_usecs)</code>（<code>netdev_budget_usecs</code> 默认 2000，即 2ms），遍历 <code>sd-&gt;poll_list</code>：取一个 NAPI 实例 → <code>napi_poll()</code> 先 <code>list_del_init()</code> 把它从链表摘下来再调 <code>poll()</code>；<code>work == weight</code> 说明预算用完，把它挂回 <code>repoll</code> 待下轮 → <code>budget -= work</code>，<code>budget &lt;= 0</code> 或超时就 break → 还有没跑完的重挂 <code>NET_RX_SOFTIRQ</code>。非 NAPI 路径下，per-CPU backlog 的 <code>poll</code> 是 <code>process_backlog()</code>，它把 <code>input_pkt_queue</code> 里的包一个个取出来调 <code>__netif_receive_skb()</code>。</p>
 <p><code>__netif_receive_skb_core()</code> 是协议分派总入口，主线顺序：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>1. 处理 VLAN tag（skb_vlan_untag）
 2. tap 层的 ptype_all 链：tcpdump / AF_PACKET 从这里拿到包的副本
 3. 调 rx_handler（bridge、macvlan 挂在设备的这个钩子上）
 4. 处理 bonding、team 的归档
 5. 按 skb-&gt;protocol 在 ptype_specific 里找匹配的 packet_type
-6. 交给 -&gt;func()：IP 走 ip_rcv / ipv4_rcv，ARP 走 arp_rcv
+6. 交给 -&gt;func()：IP 走 ip_rcv，ARP 走 arp_rcv
 7. 找不到就 kfree_skb，rx_nohandler++
 </code></pre></div></code></pre>
 <p>第 5 步是关键：<code>skb-&gt;protocol</code> 设错了，包会在这里被静默丢掉，<code>ifconfig</code> 的 <code>dropped</code> 不涨，只有 <code>/proc/net/snmp</code> 或 ethtool 的 <code>rx_nohandler</code> 能看出来。</p>
@@ -1701,12 +1695,12 @@ eth0   lo     sit0   vnet0
 <tr>
 <td><code>weight</code></td>
 <td><code>int</code></td>
-<td>一次 poll 最多处理多少个包。硬中断 NAPI 用 <code>dev-&gt;weight</code>（以太网默认 64），backlog 用 <code>netdev_budget</code>（300）</td>
+<td>一次 poll 最多处理多少个包（budget）。由 <code>netif_napi_add(dev, napi, poll, weight)</code> 的 weight 参数设，以太网驱动一般传 <code>NAPI_POLL_WEIGHT</code> 即 64；backlog 的 NAPI 权重由内核初始化时设</td>
 </tr>
 <tr>
-<td><code>gro_count</code></td>
-<td><code>unsigned int</code></td>
-<td>当前 <code>gro_list</code> 里攒了几个包</td>
+<td><code>gro_bitmask</code></td>
+<td><code>unsigned long</code></td>
+<td>哪些 <code>gro_hash</code> 桶非空（4.19 起取代 <code>gro_count</code>）</td>
 </tr>
 <tr>
 <td><code>poll</code></td>
@@ -1714,9 +1708,9 @@ eth0   lo     sit0   vnet0
 <td>驱动的轮询函数，返回本次处理的包数</td>
 </tr>
 <tr>
-<td><code>poll_owner</code> / <code>poll_lock</code> / <code>npinfo</code></td>
-<td>netpoll 相关</td>
-<td><code>CONFIG_NETPOLL</code> 下，netpoll 抢占 poll 时用</td>
+<td><code>poll_owner</code></td>
+<td><code>int</code>（<code>CONFIG_NETPOLL</code>）</td>
+<td>netpoll 占用这个 NAPI 时记录持有者</td>
 </tr>
 <tr>
 <td><code>dev</code></td>
@@ -1724,9 +1718,9 @@ eth0   lo     sit0   vnet0
 <td>归属的网络设备</td>
 </tr>
 <tr>
-<td><code>gro_list</code></td>
-<td><code>struct sk_buff_head</code></td>
-<td>GRO 合并链表</td>
+<td><code>gro_hash[GRO_HASH_BUCKETS]</code></td>
+<td><code>struct gro_list</code></td>
+<td>GRO 待合并链表的哈希桶（4.19 起；每桶是 <code>list</code> + <code>count</code>）</td>
 </tr>
 <tr>
 <td><code>timer</code></td>
@@ -1775,7 +1769,7 @@ eth0   lo     sit0   vnet0
 </tr>
 <tr>
 <td><code>NAPI_STATE_HASHED</code></td>
-<td>已加入 <code>napi_hash</code>，<code>netif_napi_add()</code> 设置</td>
+<td>已加入 <code>napi_hash</code>，<code>netif_napi_add()</code> 设置（5.10 里这一位叫 <code>NAPI_STATE_LISTED</code>）</td>
 </tr>
 <tr>
 <td><code>NAPI_STATE_NO_BUSY_POLL</code> / <code>NAPI_STATE_IN_BUSY_POLL</code></td>
@@ -1800,12 +1794,12 @@ eth0   lo     sit0   vnet0
 <tr>
 <td><code>napi_enable(n)</code></td>
 <td><code>ndo_open()</code> 里</td>
-<td>清 <code>NAPI_STATE_SCHED</code>、<code>NAPI_STATE_DISABLE</code>，允许被调度</td>
+<td>清 <code>NAPI_STATE_SCHED</code> 和 <code>NAPI_STATE_NPSVC</code>，允许再被调度（5.10 的 <code>napi_enable()</code> 源码）</td>
 </tr>
 <tr>
 <td><code>napi_disable(n)</code></td>
 <td><code>ndo_stop()</code> 里</td>
-<td>置 <code>NAPI_STATE_DISABLE</code>，然后<strong>自旋等待</strong> <code>SCHED</code> 位被清（当前 poll 已退出）</td>
+<td>置 <code>NAPI_STATE_DISABLE</code>（此后 <code>napi_schedule_prep()</code> 直接返回 false），再 <code>while (test_and_set_bit(NAPI_STATE_SCHED, ...)) msleep(1)</code> 等当前 poll 退出并接管 SCHED，最后清 DISABLE</td>
 </tr>
 <tr>
 <td><code>netif_napi_del(napi)</code></td>
@@ -1813,7 +1807,7 @@ eth0   lo     sit0   vnet0
 <td>从 <code>dev-&gt;napi_list</code> 和 <code>napi_hash</code> 摘掉</td>
 </tr>
 </tbody>
-</table></div><p><code>napi_disable()</code> 会自旋等，所以<strong>不能在中断上下文</strong>调，而且调用前必须先把硬中断关掉，否则中断里刚调度上的 poll 永远退不出去，就死等。标准顺序：open 走 <code>napi_enable()</code> → <code>enable_irq()</code> → <code>netif_start_queue()</code>；stop 走 <code>netif_stop_queue()</code> → <code>disable_irq()</code>（先掐中断源）→ <code>napi_disable()</code>（再等 poll 退出）。顺序反了就是死锁，这是驱动卸载挂住的第一名原因，14.4 节展开。<code>napi_schedule(n)</code> 的实质是 <code>napi_schedule_prep(n)</code> 成功则 <code>__napi_schedule(n)</code> → <code>____napi_schedule()</code>，也就是 <code>list_add_tail(&amp;napi-&gt;poll_list, &amp;sd-&gt;poll_list)</code> 加 <code>__raise_softirq_irqoff(NET_RX_SOFTIRQ)</code>——<strong>挂链表 + 触发软中断</strong>，就这两句。</p>
+</table></div><p><code>napi_disable()</code> 内部会 <code>might_sleep()</code> / <code>msleep(1)</code>，所以<strong>不能在中断上下文</strong>调。它先置 <code>DISABLE</code>，<code>napi_schedule_prep()</code> 见到 DISABLE 就返回 false，新的调度进不来；随后等持有 SCHED 的 poll 结束并接管这一位。惯常的收尾顺序是 <code>netif_stop_queue()</code> → <code>disable_irq()</code>（先掐中断源）→ <code>napi_disable()</code>（再等 poll 退出）；5.x 的 DISABLE 位让反过来写不至于必然活锁，但中断线还开着、handler 继续碰硬件，和复位/卸载路径抢资源很容易出问题，14.4 节展开。open 一侧对应 <code>napi_enable()</code> → 开中断 → <code>netif_start_queue()</code>。<code>napi_schedule(n)</code> 的实质是 <code>napi_schedule_prep(n)</code> 成功则 <code>__napi_schedule(n)</code> → <code>____napi_schedule()</code>，也就是 <code>list_add_tail(&amp;napi-&gt;poll_list, &amp;sd-&gt;poll_list)</code> 加 <code>__raise_softirq_irqoff(NET_RX_SOFTIRQ)</code>，就是<strong>挂链表 + 触发软中断</strong>这两句。</p>
 <h3 id="10.4-napi-驱动的硬中断该多短" tabindex="-1">10.4 NAPI 驱动的硬中断该多短 <a class="header-anchor" href="#10.4-napi-驱动的硬中断该多短"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">irqreturn_t</span> <span class="hljs-title function_">my_interrupt</span><span class="hljs-params">(<span class="hljs-type">int</span> irq, <span class="hljs-type">void</span> *dev_id)</span>
 {
@@ -1865,7 +1859,7 @@ eth0   lo     sit0   vnet0
 <li><strong><code>work_done &gt;= budget</code> 时不要调 <code>napi_complete_done()</code></strong>，让它留在 <code>poll_list</code> 里继续被 <code>net_rx_action</code> 调。</li>
 </ol>
 <h3 id="10.6-napi_gro_receive-与-napi-vs-中断" tabindex="-1">10.6 napi_gro_receive 与 NAPI vs 中断 <a class="header-anchor" href="#10.6-napi_gro_receive-与-napi-vs-中断"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>GRO（Generic Receive Offload）把多个同一条流、首尾相接的小包<strong>在协议栈之前合并成一个大包</strong>，上层只处理一次。100 个 1500 字节的 TCP 段合成一个 150KB 的包，IP 层和 TCP 层的每包开销摊薄 100 倍。<code>napi_gro_receive(napi, skb)</code> 先把它和 <code>napi-&gt;gro_list</code> 里的同类包尝试合并，合得上就丢掉新包（数据已并进去），合不上就挂进 <code>gro_list</code> 等下一次；<code>gro_list</code> 满了或超时（<code>gro_flush_timeout</code> / <code>napi-&gt;timer</code>）就一次性刷给上游。</p>
+<p>GRO（Generic Receive Offload）把多个同一条流、首尾相接的小包<strong>在协议栈之前合并成一个大包</strong>，上层只处理一次。100 个 1500 字节的 TCP 段合成一个 150KB 的包，IP 层和 TCP 层的每包开销摊薄 100 倍。<code>napi_gro_receive(napi, skb)</code> 按流哈希找到 <code>napi-&gt;gro_hash[]</code> 的某个桶，和桶里的同类包尝试合并，合得上就丢掉新包（数据已并进去），合不上就挂进那个桶；桶满（<code>MAX_GRO_SKBS</code>）或超时（<code>gro_flush_timeout</code> / <code>napi-&gt;timer</code>）就一次性刷给上游。</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>函数</th>
@@ -2003,11 +1997,11 @@ eth0   lo     sit0   vnet0
 </thead>
 <tbody>
 <tr>
-<td><code>NET_RX_SUCCESS</code>（1）</td>
+<td><code>NET_RX_SUCCESS</code>（0）</td>
 <td>入队成功</td>
 </tr>
 <tr>
-<td><code>NET_RX_DROP</code>（0）</td>
+<td><code>NET_RX_DROP</code>（1）</td>
 <td>队列满或 RPS 分配失败，包已被释放</td>
 </tr>
 <tr>
@@ -2058,7 +2052,7 @@ eth0   lo     sit0   vnet0
 	<span class="hljs-keyword">return</span> IRQ_HANDLED;
 }
 </code></pre></div></code></pre>
-<p>返回 <code>IRQ_NONE</code> 时内核会统计。某条中断线在没人声明处理的次数过多，会打印 <code>nobody cared</code> 并把这条线屏蔽掉——这是排查「网卡突然没流量」的经典线索。原因多半是驱动忘了清中断状态位，或者 <code>dev_id</code> 传错导致判断永远为假。</p>
+<p>返回 <code>IRQ_NONE</code> 时内核会统计。某条中断线在没人声明处理的次数过多，会打印 <code>nobody cared</code> 并把这条线屏蔽掉，这是排查「网卡突然没流量」的经典线索。原因多半是驱动忘了清中断状态位，或者 <code>dev_id</code> 传错导致判断永远为假。</p>
 <h2 id="十二流量控制与队列规则" tabindex="-1">十二、流量控制与队列规则 <a class="header-anchor" href="#十二流量控制与队列规则"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="12.1-为什么需要-qdisc" tabindex="-1">12.1 为什么需要 qdisc <a class="header-anchor" href="#12.1-为什么需要-qdisc"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>ndo_start_xmit</code> 是「尽力而为」的：硬件有环、环有容量、容量会用完。用完之后直接丢包会让 TCP 一直重传，吞吐崩掉。内核的做法是在驱动之上垫一层队列，把包先攒起来，按策略决定什么时候发、发哪个、丢哪个。这就是 qdisc（队列规则）。</p>
@@ -2157,7 +2151,7 @@ eth0   lo     sit0   vnet0
 <td>入口限速、入口过滤</td>
 </tr>
 </tbody>
-</table></div><p><code>netem</code> 值得单独提一句，不改驱动就能复现「网卡在高延迟下表现异常」：</p>
+</table></div><p><code>netem</code> 单独提一句，不改驱动就能复现「网卡在高延迟下表现异常」：</p>
 <pre><code class="language-bash"><div class="code-block" data-lang="bash"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">bash</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>tc qdisc add dev eth0 root netem delay 100ms loss 1%
 tc qdisc del dev eth0 root
 </code></pre></div></code></pre>
@@ -2204,7 +2198,7 @@ tc qdisc del dev eth0 root
 <h2 id="十三ethtool-与网络设备调试" tabindex="-1">十三、ethtool 与网络设备调试 <a class="header-anchor" href="#十三ethtool-与网络设备调试"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="13.1-ethtool_ops" tabindex="-1">13.1 ethtool_ops <a class="header-anchor" href="#13.1-ethtool_ops"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>net_device</code> 里通过 <code>ethtool_ops</code> 对接 <code>ethtool</code> 工具。它和 <code>netdev_ops</code> 是两个独立操作集：后者给内核协议栈用，前者给用户态诊断用。</p>
-<p><code>ethtool_ops</code> 的回调很多：<code>get_drvinfo</code>、<code>get_link</code>、<code>get_ringparam</code>、<code>set_ringparam</code>、<code>get_regs</code>、<code>get_regs_len</code>、<code>get_coalesce</code>、<code>set_coalesce</code>、<code>get_ethtool_stats</code>、<code>get_sset_count</code>、<code>get_strings</code>、<code>get_link_ksettings</code>、<code>set_link_ksettings</code>、<code>get_channels</code>、<code>set_channels</code>、<code>nway_reset</code>、<code>get_pauseparam</code>、<code>set_pauseparam</code>、<code>get_rxnfc</code>、<code>set_rxnfc</code>、<code>get_dump_data</code>、<code>get_ts_info</code>。新驱动至少要实现 <code>get_drvinfo</code>（不然 <code>ethtool eth0</code> 什么都不显示）和 <code>get_link</code>。</p>
+<p><code>ethtool_ops</code> 的回调很多：<code>get_drvinfo</code>、<code>get_link</code>、<code>get_ringparam</code>、<code>set_ringparam</code>、<code>get_regs</code>、<code>get_regs_len</code>、<code>get_coalesce</code>、<code>set_coalesce</code>、<code>get_ethtool_stats</code>、<code>get_sset_count</code>、<code>get_strings</code>、<code>get_link_ksettings</code>、<code>set_link_ksettings</code>、<code>get_channels</code>、<code>set_channels</code>、<code>nway_reset</code>、<code>get_pauseparam</code>、<code>set_pauseparam</code>、<code>get_rxnfc</code>、<code>set_rxnfc</code>、<code>get_dump_data</code>、<code>get_ts_info</code>。<code>get_drvinfo</code> 和 <code>get_link</code> 都不是必填：没有 <code>get_drvinfo</code> 时 ethtool 会用设备驱动名兜底，<code>get_link</code> 也只在需要上报链路时才有意义。常用的是 <code>get_link_ksettings</code>/<code>set_link_ksettings</code>、<code>get_drvinfo</code>、<code>get_link</code> 以及统计/环参数这几类，按需实现。</p>
 <h3 id="13.2-常用命令" tabindex="-1">13.2 常用命令 <a class="header-anchor" href="#13.2-常用命令"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2296,7 +2290,7 @@ tc qdisc del dev eth0 root
 <td>比 ifconfig 更全的统计，还能看队列状态</td>
 </tr>
 </tbody>
-</table></div><p><code>/proc/interrupts</code> 的用法要具体：连着收数据时网卡中断的计数应该一直在涨。不涨就只有两个原因——中断根本没注册成功（<code>request_irq</code> 失败但错误被吞了），或者中断线被别的设备抢了。5.x 还有现成 tracepoint，不用加 printk：<code>echo 1 &gt; /sys/kernel/debug/tracing/events/net/net_dev_xmit/enable</code> 后读 <code>trace_pipe</code>，能直接看到 <code>ndo_start_xmit</code> 的返回值，比在驱动里加 printk 干净。</p>
+</table></div><p><code>/proc/interrupts</code> 的用法要具体：连着收数据时网卡中断的计数应该一直在涨。不涨先查：中断没注册成功（<code>request_irq</code> 失败但错误被吞了）、设备根本没产生中断（DMA/复位/MAC 配置不对）、或者共享线/触发方式配错。5.x 还有现成 tracepoint，不用加 printk：<code>echo 1 &gt; /sys/kernel/debug/tracing/events/net/net_dev_xmit/enable</code> 后读 <code>trace_pipe</code>，能直接看到 <code>ndo_start_xmit</code> 的返回值，比在驱动里加 printk 干净。</p>
 <h2 id="十四网络设备的中断与并发" tabindex="-1">十四、网络设备的中断与并发 <a class="header-anchor" href="#十四网络设备的中断与并发"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <h3 id="14.1-临界区的四类" tabindex="-1">14.1 临界区的四类 <a class="header-anchor" href="#14.1-临界区的四类"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
@@ -2365,7 +2359,7 @@ tc qdisc del dev eth0 root
 <h3 id="14.3-netif_tx_lock-与发送路径的锁" tabindex="-1">14.3 netif_tx_lock 与发送路径的锁 <a class="header-anchor" href="#14.3-netif_tx_lock-与发送路径的锁"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>单队列设备的核心层用 <code>txq-&gt;_xmit_lock</code> 保护发送。<code>dev_hard_start_xmit</code> 会被进程上下文、软中断、watchdog 几处调用，核心层在 <code>sch_direct_xmit</code> 里拿 <code>HARD_TX_LOCK(dev, txq)</code>，它实际是 <code>spin_lock(&amp;txq-&gt;_xmit_lock)</code> 的宏。5.x 对 <code>ndo_start_xmit</code> 的并发要求是：同一个设备不会有两个 CPU 同时在里面，除非驱动显式开了 <code>NETIF_F_LLTX</code>。老代码里自己玩 <code>NETDEV_TX_LOCKED</code> 的那套机制已经删了。多队列设备能并发，因为不同队列有不同的 <code>_xmit_lock</code>。</p>
 <h3 id="14.4-一处典型死锁napi_disable-与-disable_irq" tabindex="-1">14.4 一处典型死锁：napi_disable 与 disable_irq <a class="header-anchor" href="#14.4-一处典型死锁napi_disable-与-disable_irq"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>错误顺序是 <code>napi_disable()</code> 在前、<code>disable_irq()</code> 在后。前者自旋等 <code>SCHED</code> 位被清（即等当前 poll 返回），后者等当前中断处理返回。中断若正好在跑并调了 <code>__napi_schedule()</code>，中断处理函数很快完成，但 <code>napi_disable</code> 一直自旋等 softirq 里的 poll 退出；这期间 <code>disable_irq</code> 还没执行、中断一直开着，中断又调度上 NAPI，<code>napi_disable</code> 继续等，于是活锁。正确顺序是 <code>disable_irq()</code> 先掐中断源，再 <code>napi_disable()</code> 等 poll 退出。</p>
+<p><code>napi_disable()</code> 只能在进程上下文调，它会睡（<code>msleep(1)</code>）着等当前 poll 退出。5.x 里它先置 <code>NAPI_STATE_DISABLE</code>，<code>napi_schedule_prep()</code> 见到这一位就返回 false，所以单把 <code>napi_disable()</code> 放到 <code>disable_irq()</code> 前面不会必然活锁，常见的挂住是 poll 本身卡住（比如在等一把被卸载路径持有的锁），或者中断里没有正确清状态、硬件一直报中断。惯常顺序仍是先 <code>disable_irq()</code> 让中断线安静，再 <code>napi_disable()</code> 等 poll 退出；在中断上下文里调 <code>napi_disable()</code> 则是确定会出问题的。</p>
 <h3 id="14.5-rcu-与-per-cpu-统计" tabindex="-1">14.5 RCU 与 per-CPU 统计 <a class="header-anchor" href="#14.5-rcu-与-per-cpu-统计"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>设备注销和协议栈遍历之间靠 RCU 保证安全：<code>dev_hold(dev)</code> / <code>dev_put(dev)</code> 管引用计数；<code>rcu_read_lock()</code> 包住的遍历路径里设备不会被释放；<code>unregister_netdevice()</code> 会等一个 RCU grace period，确保没有读者还在用它。驱动里直接碰 RCU 的地方不多，主要是动态替换的指针要用 <code>rcu_assign_pointer()</code> 和 <code>rcu_dereference()</code>。</p>
 <p>5.x 推荐用 <code>dev-&gt;tstats</code> 这套 per-CPU 统计，而不是往全局 <code>dev-&gt;stats</code> 上做加法：<code>struct pcpu_sw_netstats *tstats = this_cpu_ptr(dev-&gt;tstats);</code> 然后在 <code>u64_stats_update_begin(&amp;tstats-&gt;syncp)</code> 和 <code>u64_stats_update_end(&amp;tstats-&gt;syncp)</code> 之间累加 <code>tx_packets</code> / <code>tx_bytes</code>。<code>dev-&gt;stats</code> 在多核高包率下会成为争用点，它现在标着 legacy，新驱动用 <code>pcpu_sw_netstats</code> 加 <code>ndo_get_stats64</code> 汇总更对。读的时候要用 <code>u64_stats_read()</code> 那套带同步的宏，直接 <code>tstats-&gt;tx_packets</code> 会读到撕裂的值。</p>
@@ -2411,7 +2405,7 @@ tc qdisc del dev eth0 root
 </code></pre></div></code></pre>
 <p>「<code>tx_packets</code> 涨但对方收不到」最典型的原因是 MAC 地址全 0：源地址全 0，交换机不转发，对端也丢弃。</p>
 <h3 id="15.4-ping-不通但同网段其他机器能通" tabindex="-1">15.4 ping 不通但同网段其他机器能通 <a class="header-anchor" href="#15.4-ping-不通但同网段其他机器能通"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>驱动层面多半没问题，但有两个点会造出来：<code>IFF_NOARP</code> 被设上，或者 <code>ndo_set_rx_mode</code> 把组播关了，收到的 ARP 请求被丢；<code>dev-&gt;broadcast</code> 是空的——<code>ether_setup()</code> 会填 <code>broadcast</code>，自己手写 <code>setup</code> 就漏了，导致 ARP 广播发不出去。确认方法：<code>cat /sys/class/net/eth0/broadcast</code> 应该是 <code>ff:ff:ff:ff:ff:ff</code>。<code>IFF_MULTICAST</code> 同理：<code>flags</code> 里没有它，收到组播帧时 <code>eth_type_trans</code> 会标成 <code>PACKET_OTHERHOST</code> 然后丢弃。</p>
+<p>驱动层面多半没问题，但有两个点会造出来：<code>IFF_NOARP</code> 被设上，或者 <code>ndo_set_rx_mode</code> 把组播关了，收到的 ARP 请求被丢；<code>dev-&gt;broadcast</code> 是空的：<code>ether_setup()</code> 会填 <code>broadcast</code>，自己手写 <code>setup</code> 就漏了，导致 ARP 广播发不出去。确认方法：<code>cat /sys/class/net/eth0/broadcast</code> 应该是 <code>ff:ff:ff:ff:ff:ff</code>。<code>IFF_MULTICAST</code> 同理：<code>flags</code> 里没有它，收到组播帧时 <code>eth_type_trans</code> 会标成 <code>PACKET_OTHERHOST</code> 然后丢弃。</p>
 <h3 id="15.5-能-ping-通但大包不通" tabindex="-1">15.5 能 ping 通，但大包不通 <a class="header-anchor" href="#15.5-能-ping-通但大包不通"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>MTU 和分片问题。驱动侧检查点：<code>dev-&gt;mtu</code> 是 1500 但硬件 FIFO 只支持 256 字节一帧，<code>ndo_start_xmit</code> 里没做分片；<code>ndo_change_mtu</code> 没校验 <code>min_mtu</code> / <code>max_mtu</code>；<code>hard_header_len</code> 没设成 <code>ETH_HLEN</code>，上层算出来的可用载荷比实际大 14 字节。<code>ping -s 1472</code> 通、<code>-s 1473</code> 不通是正常分片行为；但 <code>ping -s 1000</code> 就不通，那是 MTU 设错了。</p>
 <h3 id="15.6-一开大流量就卡死系统-100-cpu" tabindex="-1">15.6 一开大流量就卡死、系统 100% CPU <a class="header-anchor" href="#15.6-一开大流量就卡死系统-100-cpu"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2433,7 +2427,7 @@ top                         <span class="hljs-comment"># ksoftirqd 是不是占�
 <tbody>
 <tr>
 <td><code>rmmod</code> 卡住，进程是 D 状态</td>
-<td><code>napi_disable</code> 自旋等不完，或 <code>disable_irq</code> 等不到中断处理返回</td>
+<td><code>napi_disable()</code> 等不到当前 poll 退出（poll 卡住或还在等某把锁），或 <code>disable_irq()</code> 等不到中断处理返回</td>
 </tr>
 <tr>
 <td><code>rmmod</code> 报 <code>Device or resource busy</code></td>
@@ -2505,8 +2499,9 @@ module_init(vnet_init);
 module_exit(vnet_exit);
 MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 </code></pre></div></code></pre>
+<p>（上面 <code>vnet_send_packet()</code> 里先 <code>dev_kfree_skb(skb)</code> 再读 <code>skb-&gt;len</code> 更新 <code>tx_bytes</code>，这是 use-after-free；实际写时把两行统计挪到释放之前，同一个道理见 8.3 节。）</p>
 <p>验证顺序：<code>insmod vnet_dev.ko</code> → <code>ls /sys/class/net</code> 出现 <code>vnet0</code> → <code>ifconfig -a</code> 里有 MAC 和 MTU 1500 → <code>ifconfig vnet0 3.3.3.3 up</code> 成功 → <code>ping 3.3.3.4</code> 走驱动发包。最后一步有个坑：<code>ping 3.3.3.3</code>（ping 自己）走回环，根本不会调 <code>ndo_start_xmit</code>，必须 ping 一个同网段的别的地址。</p>
-<p>原始素材里那个 vnet 还把发出去的包改造成 ICMP 应答再从 <code>netif_rx</code> 送回协议栈，用来在没有硬件的情况下验证完整收发链路——做法是交换源/目的 MAC 和 IP、把 ICMP 类型从 0x08 改成 0x00、用 <code>ip_fast_csum()</code> 重算校验和、<code>dev_alloc_skb</code> + <code>skb_reserve(2)</code> + <code>skb_put</code> 造新包、<code>eth_type_trans()</code> 取协议、最后 <code>netif_rx()</code>。结果是 <code>ping 3.3.3.4</code> 真的能通。这条路的每个调用点第七章都讲过，可以照着复现。</p>
+<p>原始素材里那个 vnet 还把发出去的包改造成 ICMP 应答再从 <code>netif_rx</code> 送回协议栈，用来在没有硬件的情况下验证完整收发链路，做法是交换源/目的 MAC 和 IP、把 ICMP 类型从 0x08 改成 0x00、用 <code>ip_fast_csum()</code> 重算校验和、<code>dev_alloc_skb</code> + <code>skb_reserve(2)</code> + <code>skb_put</code> 造新包、<code>eth_type_trans()</code> 取协议、最后 <code>netif_rx()</code>。结果是 <code>ping 3.3.3.4</code> 真的能通。这条路的每个调用点第七章都讲过，可以照着复现。</p>
 <h2 id="十六易错点速查" tabindex="-1">十六、易错点速查 <a class="header-anchor" href="#十六易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -2520,7 +2515,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <tr>
 <td>1</td>
 <td><code>hard_start_xmit</code> vs <code>ndo_start_xmit</code></td>
-<td>2.6 早期是 <code>net_device</code> 的直接成员，2.6.31 之后挪进 <code>net_device_ops</code> 并改名</td>
+<td>2.6 早期是 <code>net_device</code> 的直接成员；2.6 后期加 <code>net_device_ops</code> 时改名挪进去，2.6.31 返回类型改 <code>netdev_tx_t</code></td>
 <td>跨版本</td>
 </tr>
 <tr>
@@ -2538,8 +2533,8 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <tr>
 <td>4</td>
 <td><code>dev-&gt;dev_addr</code> 是数组</td>
-<td>5.x 是 <code>unsigned char *</code>，指向 <code>dev_addrs</code> 里的一块</td>
-<td>5.x</td>
+<td>5.17 起是 <code>unsigned char *</code>，指向 <code>dev_addrs</code> 里的一块；5.2.8/5.10 还是数组</td>
+<td>5.17 起</td>
 </tr>
 <tr>
 <td>5</td>
@@ -2563,7 +2558,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <td>8</td>
 <td><code>netif_rx_ni()</code></td>
 <td>已移除，改用 <code>netif_rx()</code></td>
-<td>5.18 前后，未验证</td>
+<td>5.18 移除</td>
 </tr>
 <tr>
 <td>9</td>
@@ -2580,14 +2575,14 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <tr>
 <td>11</td>
 <td><code>napi_disable</code> 在 <code>disable_irq</code> 之前</td>
-<td>顺序反了死锁。先 <code>disable_irq</code>，再 <code>napi_disable</code></td>
-<td>一直如此</td>
+<td>5.x 有 DISABLE 位兜底，不会必然活锁；但中断还在跑会和复位/卸载抢硬件。惯常顺序：先 <code>disable_irq</code>，再 <code>napi_disable</code></td>
+<td>5.x</td>
 </tr>
 <tr>
 <td>12</td>
-<td>手动 <code>napi-&gt;weight = dev-&gt;weight</code></td>
-<td>新内核在 <code>netif_napi_add()</code> 时传 weight</td>
-<td>4.10 起，未核对</td>
+<td><code>netif_napi_add()</code> 的 weight 参数</td>
+<td>5.x 是 <code>netif_napi_add(dev, napi, poll, weight)</code>，以太网一般传 <code>NAPI_POLL_WEIGHT</code>(64)；6.1 起去掉 weight 参数（默认 64），自定义权重才用 <code>netif_napi_add_weight()</code></td>
+<td>6.1 起</td>
 </tr>
 <tr>
 <td>13</td>
@@ -2676,7 +2671,7 @@ MODULE_LICENSE(<span class="hljs-string">&quot;GPL&quot;</span>);
 <tr>
 <td>27</td>
 <td><code>dev-&gt;tx_queue_len</code> 设成 0</td>
-<td>0 表示无界队列，内存会被吃光</td>
+<td>0 表示不要队列（默认 qdisc 为 <code>noqueue</code>，包直接交 <code>ndo_start_xmit</code>），不是无界队列；只有确定不需要排队语义的设备才这么设</td>
 <td>一直如此</td>
 </tr>
 <tr>

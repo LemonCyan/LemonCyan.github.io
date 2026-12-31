@@ -760,7 +760,7 @@ disk-&gt;<span class="hljs-built_in">queue</span> = q;
 <p><code>request</code> 就是队列里的节点，5.2.8 定义在 <code>include/linux/blkdev.h</code>。几个字段是排查问题的切入口：<code>__sector</code> 是起始扇区，<code>__data_len</code> 是字节数，<code>tag</code> 是硬件队列槽位号（没分配时是 -1），<code>nr_phys_segments</code> 是物理段数（合并后的真实 DMA 段数），<code>end_io</code> 是完成回调。</p>
 <p><code>request</code> 是队列初始化时<strong>预先分配</strong>的，不是每次 I/O 现要现给。深度由 <code>queue_depth</code> 决定，这些 <code>request</code> 早就躺在硬件队列的 <code>static_rqs[]</code> 数组里，用哪个由 tag 决定。为什么这么设计？因为 I/O 路径上不能 <code>kmalloc(GFP_KERNEL)</code>，也不能在里面等锁。</p>
 <h2 id="八bioio-的基本单位" tabindex="-1">八、bio：I/O 的基本单位 <a class="header-anchor" href="#八bioio-的基本单位"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>struct bio</code> 描述一次进行中的块 I/O，记录这次 I/O 需要的一切：数据在内存哪里、磁盘起始扇区在哪、读还是写、完成了叫谁。字段在 <code>include/linux/blk_types.h</code>，要盯的只有这几个：</p>
+<p><code>struct bio</code> 描述一次块 I/O，记录这次 I/O 需要的一切：数据在内存哪里、磁盘起始扇区在哪、读还是写、完成了叫谁。字段在 <code>include/linux/blk_types.h</code>，要盯的只有这几个：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>字段</th>
@@ -1176,7 +1176,7 @@ disk-&gt;<span class="hljs-built_in">queue</span> = q;
 </tbody>
 </table></div><p>选哪个由设备特性决定：</p>
 <ul>
-<li>机械硬盘：<code>mq-deadline</code> 或 <code>bfq</code>，排序和合并能显著减少寻道；</li>
+<li>机械硬盘：<code>mq-deadline</code> 或 <code>bfq</code>，排序和合并能减少寻道；</li>
 <li>SSD / eMMC / RamDisk：<code>none</code>，随机访问没有 seek 成本，调度器的红黑树和链表操作纯属开销；</li>
 <li>交互式桌面：<code>bfq</code>，按 cgroup 做带宽公平。</li>
 </ul>
@@ -1353,9 +1353,7 @@ dsk_mem = disk_buf + (bio-&gt;bi_sector &lt;&lt; <span class="hljs-number">9</sp
 <li>名字字段是 <code>char name[16]</code>，超过会被 <code>strlcpy</code> 截断；</li>
 <li>素材里写「块设备主设备号理论上有 2^32 个，不必小于 255」不够准确：<code>register_blkdev</code> 的入参上限是 <code>BLKDEV_MAJOR_MAX</code>，而被索引的哈希表只有 255 个槽位。具体上限以那个版本的 <code>include/linux/kdev_t.h</code> 为准（<code>未验证</code> 5.2.8 的确切数值）。</li>
 </ul>
-<p>注销是反操作：</p>
-<p>注销是反操作：按 <code>major % 255</code> 找到链表，比对 major 和 name，都匹配才摘链并 <code>kfree</code>，名字对不上就 <code>WARN_ON(1)</code>（照样返回，属于「调用者写错了」的防御）。
-名字对不上会 <code>WARN_ON(1)</code> 但照样返回，这属于「调用者写错了」的防御。</p>
+<p>注销是反操作：按 <code>major % 255</code> 找到链表，比对 major 和 name，都匹配才摘链并 <code>kfree</code>，名字对不上就 <code>WARN_ON(1)</code>（照样返回，属于「调用者写错了」的防御）。</p>
 <p><strong><code>add_disk</code> 做了什么</strong>，这是整章最值得看清的一段。5.2.8 里 <code>add_disk</code> 是 <code>device_add_disk(parent, disk, groups)</code> 的包装，实际逻辑在 <code>__device_add_disk()</code>。按顺序拆成八步：</p>
 <ol>
 <li><code>GENHD_FL_UP</code> 置位——之后 <code>__blkdev_get</code> 会检查这个标志，没置位就打不开；</li>
@@ -1410,7 +1408,7 @@ dsk_mem = disk_buf + (bio-&gt;bi_sector &lt;&lt; <span class="hljs-number">9</sp
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre></div></code></pre>
-<p><code>heads=2</code>、<code>cylinders=32</code>，2MB 的盘算出来每柱面 64 个扇区。这个几何直接决定 fdisk 的行为：柱面只有 1~32，最多只能划 2 个主分区，第 3 个直接失败；分区边界也不落在物理柱面边界上，fdisk 会打 <code>Partition 1 does not end on cylinder boundary</code> 警告。这不是驱动写错了，是几何填得不合理。真实磁盘驱动从硬盘的 identify 信息里取几何，不用自己编。</p>
+<p><code>heads=2</code>、<code>cylinders=32</code>，2MB 的盘算出来每磁道 64 个扇区（每柱面 128 个扇区）。这个几何直接决定 fdisk 的行为：柱面只有 1~32，最多只能划 2 个主分区，第 3 个直接失败；分区边界也不落在物理柱面边界上，fdisk 会打 <code>Partition 1 does not end on cylinder boundary</code> 警告。这不是驱动写错了，是几何填得不合理。真实磁盘驱动从硬盘的 identify 信息里取几何，不用自己编。</p>
 <p><strong>分区数的硬限制</strong>是 <code>minors</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>

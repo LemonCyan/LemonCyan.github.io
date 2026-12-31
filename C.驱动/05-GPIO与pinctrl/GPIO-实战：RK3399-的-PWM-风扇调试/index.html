@@ -276,7 +276,7 @@ GPIO2_A6_FAN_TACH ──&lt; 风扇转速信号
 </tbody>
 </table></div><p>这里要澄清一处常见误会：<code>fan-supply</code> 指的是风扇供电的那一路 regulator，不是 PWM 信号。PWM 走的是 <code>pwms</code> 属性。两者在节点里是分开的两个属性。</p>
 <p><code>GPIO2_A6_FAN_TACH</code> 是测速脚。素材只给了引脚名，没有给接线细节，也没有写接入方案。本篇不展开测速，这部分「未验证」。</p>
-<p>⚠️ 图丢失注记：原始抓取稿此处应有散热风扇接线图与 3Pin 连接器实物图各一张，抓取时图片未随正文保存，正文里只剩下「下图是……」「硬件引脚接线如下：」这类引导句。上面的 ASCII 接线图是按正文描述重画的，位置和引脚编号以原理图 PDF 为准。</p>
+<p>图丢失注记：原始抓取稿此处应有散热风扇接线图与 3Pin 连接器实物图各一张，抓取时图片未随正文保存，正文里只剩下「下图是……」「硬件引脚接线如下：」这类引导句。上面的 ASCII 接线图是按正文描述重画的，位置和引脚编号以原理图 PDF 为准。</p>
 <h2 id="三引脚分配与复用配置" tabindex="-1">三、引脚分配与复用配置 <a class="header-anchor" href="#三引脚分配与复用配置"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>先把引脚账算清楚。RK3399 的 GPIO 编号规则是「bank × 32 + 组内序号」，组内序号按 A0~A7、B0~B7、C0~C7、D0~D7 排。</p>
 <div class="table-wrap"><table><thead>
@@ -340,7 +340,7 @@ root@rk3399:~# <span class="hljs-built_in">cat</span> /sys/class/gpio/gpiochip12
 <p>这里有个必须记牢的选择题：<code>GPIO4_C6</code> 这一根脚，选了 func1 就是 PWM1 输出，选了 func0（<code>RK_FUNC_GPIO</code>）才是普通 GPIO。两者不能同时成立。本篇第九章讲 GPIO 开关，用的是另一条思路（把占空比打到 0），不抢这根脚的复用。真要纯 GPIO 控制，就得把 <code>pinctrl-0</code> 换成 GPIO 复用，此时 PWM 输出自然消失。</p>
 <p>关于 IO 电源域：<code>GPIO4_C6</code> 属于 APIO4_VDD 域，对应 <code>io_domains</code> 的 <code>gpio1830-supply</code>。这一项没配，引脚输出不生效——素材在 GPIO 那节专门留了一句提醒，我在第十六章再展开。</p>
 <h2 id="四设备树里的节点怎么写" tabindex="-1">四、设备树里的节点怎么写 <a class="header-anchor" href="#四设备树里的节点怎么写"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>板级文件是 <code>arch/arm64/boot/dts/rockchip/rk3399-evb.dts</code>（素材就是在它上面追加的）。风扇节点如下，两个节点一起看：</p>
+<p>板级文件按 NanoPC-T4 讲。主线 <code>arch/arm64/boot/dts/rockchip/rk3399-nanopc-t4.dts</code> 里就有这个风扇节点，还有后面的 <code>cpu_warm</code>/<code>cpu_hot</code> trips 与 cooling-maps；主线 <code>rk3399-evb.dts</code> 里没有这些节点，别拿 evb 当对照。风扇节点如下，两个节点一起看：</p>
 <pre><code class="language-dts"><div class="code-block" data-lang="dts"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">dts</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-symbol">fan:</span> <span class="hljs-title class_">pwm-fan</span> <span class="hljs-punctuation">{</span>
 		<span class="hljs-attr">compatible</span> <span class="hljs-operator">=</span> <span class="hljs-string">&quot;pwm-fan&quot;</span><span class="hljs-punctuation">;</span>
 		<span class="hljs-comment">/*
@@ -563,7 +563,7 @@ vcc12v0_sys:</span> <span class="hljs-title class_">vcc12v0-sys</span> <span cla
 </tr>
 </tbody>
 </table></div><p>版本标注：<code>pwm_config()</code> 在 4.x 之后就被建议换用 <code>pwm_apply_state()</code>，但它一直没被删，6.3 里还在，内部实现对已使能的 PWM 会先 disable、改参数、再 enable。上面那份 API 对照以 6.3 为准；5.x 早期是否已有 <code>pwm_get_state()</code> 统一出口，我写「未验证」。</p>
-<p>还有一个更新版本才有的接口：<code>pwm_set_relative_rate()</code>，用整数分子分母表达占空比，避免 ns 换算精度损失。它在 6.3 里没有，出现在更晚的内核上（我看到它时才注意到这个变化，确切引入版本未验证）。本篇的 <code>pwm-fan</code> 场景不需要它，但你在新内核上翻 PWM 文档看到这个函数时，别在 6.3 的代码里找。</p>
+<p>还有一个辅助接口：<code>pwm_set_relative_duty_cycle()</code>，用整数分子分母表达占空比，避免 ns 换算精度损失——它是 <code>include/linux/pwm.h</code> 里的小工具，往 <code>state.duty_cycle</code> 里换算。老内核里没有，确切引入版本未验证。本篇的 <code>pwm-fan</code> 场景不需要它，但你在新内核上翻 PWM 文档看到这个函数时，别在 6.3 的代码里找。</p>
 <p><code>pwm-fan</code> 驱动内部把 <code>cooling-levels</code> 换算成 <code>duty_cycle</code> 的逻辑是：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>duty_cycle = period × cooling_level / 255
 </code></pre></div></code></pre>
@@ -866,7 +866,7 @@ root@rk3399:/# <span class="hljs-built_in">echo</span> 150 &gt; /sys/class/gpio/
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
 <p><code>#thermal-sensor-cells = &lt;1&gt;</code> 意味着引用时要带 channel 号：<code>thermal-sensors = &lt;&amp;tsadc 0&gt;;</code> 是 CPU 温度，<code>&lt;&amp;tsadc 1&gt;</code> 是 GPU 温度。</p>
-<p>⚠️ 图丢失注记：原始素材在这里配了一张过温保护电路的硬件接线图，抓取时丢失，只剩「硬件引脚接线如下：」的引导句。</p>
+<p>图丢失注记：原始素材在这里配了一张过温保护电路的硬件接线图，抓取时丢失，只剩「硬件引脚接线如下：」的引导句。</p>
 <h2 id="十二thermal-zone-与-trip-point" tabindex="-1">十二、thermal zone 与 trip point <a class="header-anchor" href="#十二thermal-zone-与-trip-point"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>thermal zone 是一个温控管理区间，可以理解成一个「虚拟温度传感器 + 一套规则」。规则靠 trip point 描述。</p>
 <p>一个 zone 关联一个 sensor，可以挂多个 trip point。trip point 三个字段：</p>
@@ -956,7 +956,7 @@ root@rk3399:/# <span class="hljs-built_in">echo</span> 150 &gt; /sys/class/gpio/
 </code></pre></div></code></pre>
 <p><code>polling-delay</code> 与 <code>polling-delay-passive</code> 都是毫秒，设为 0 表示关掉框架定时器，假设 sensor 自己能出中断。<code>cpu_alert0</code> 是 70℃ 起走被动冷却，降到 68℃ 解除；<code>cpu_crit</code> 是 95℃，跟上文的 <code>rockchip,hw-tshut-temp</code> 对齐。</p>
 <p>GPU 那个 zone 结构一样，<code>thermal-sensors = &lt;&amp;tsadc 1&gt;</code>，<code>gpu_alert0</code> 75℃ passive，<code>gpu_crit</code> 95℃ critical。</p>
-<p>这一部分解析在 <code>of_thermal</code> 里做（<code>drivers/thermal/of-thermal.c</code>）：它遍历 zone 节点的 <code>trips</code> 子节点，逐个读 <code>temperature</code>、<code>hysteresis</code>、<code>type</code>，把每个 trip 填成 <code>struct thermal_trip</code> 挂到 <code>thermal_zone_device</code> 的 trip 数组上；再遍历 <code>cooling-maps</code> 建 cooling mapping。映射通过 <code>thermal_zone_device_register_with_trips()</code> 注册 zone 时一起交给核心。如果 <code>type</code> 写了个不认识的字符串，<code>of_thermal</code> 会把这一条 trip 丢掉，而不是报错——所以 <code>trip_point_x_type</code> 文件的数量对不上时，先回去检查字符串拼写。</p>
+<p>这一部分解析在 thermal 的 of 层做（老内核是 <code>drivers/thermal/of-thermal.c</code>，素材用的 6.3 已重构为 <code>drivers/thermal/thermal_of.c</code>，行为一致）：它遍历 zone 节点的 <code>trips</code> 子节点，逐个读 <code>temperature</code>、<code>hysteresis</code>、<code>type</code>，把每个 trip 填成 <code>struct thermal_trip</code> 挂到 <code>thermal_zone_device</code> 的 trip 数组上；再遍历 <code>cooling-maps</code> 建 cooling mapping。映射通过 <code>thermal_zone_device_register_with_trips()</code> 注册 zone 时一起交给核心。如果 <code>type</code> 写了个不认识的字符串，of 层会把这一条 trip 丢掉，而不是报错——所以 <code>trip_point_x_type</code> 文件的数量对不上时，先回去检查字符串拼写。</p>
 <h2 id="十三cooling-device把风扇注册成降温设备" tabindex="-1">十三、cooling device：把风扇注册成降温设备 <a class="header-anchor" href="#十三cooling-device把风扇注册成降温设备"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>一个设备要能当 cooling device 用，必须在设备树里声明 <code>#cooling-cells = &lt;2&gt;</code>，并且驱动里调用 <code>thermal_cooling_device_register()</code>（或 devm 版本）把自己注册进 thermal 核。</p>
 <p>CPU 侧，<code>rk3399.dtsi</code> 里每个 core 都带 <code>#cooling-cells = &lt;2&gt;;  /* min followed by max */</code>，还有 <code>dynamic-power-coefficient</code>，后者是 power_allocator 要用到的功耗常数（<code>Pdyn = C * V^2 * F</code>）：</p>
@@ -1066,15 +1066,16 @@ root@rk3399:/# <span class="hljs-built_in">echo</span> 150 &gt; /sys/class/gpio/
 <tr>
 <td>解除</td>
 <td>下降</td>
-<td>保持</td>
+<td>降一级 cooling state</td>
 </tr>
 <tr>
 <td>解除</td>
 <td>上升</td>
-<td>降一级 cooling state</td>
+<td>保持</td>
 </tr>
 </tbody>
-</table></div><p>其中 <code>throttle = 当前温度 &gt; trip point 的触发温度／滞后温度</code>。<code>step_wise</code> 每个轮询周期最多动一级，所以从 0 冲到 5 需要几个周期，急不来。</p>
+</table></div><p>内核文档对 step_wise 的描述是：温度在 trip 之上且在升，升档；温度在 trip 之下且在降，降档；其余情况保持。</p>
+<p>其中 <code>throttle = 当前温度 &gt; trip point 的触发温度／滞后温度</code>。<code>step_wise</code> 每个轮询周期最多动一级，所以从 0 冲到 5 需要几个周期，急不来。</p>
 <p>内核配置（这一块素材给的是 <code>make menuconfig</code> 路径）：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>Device Drivers  ---&gt;
 	-*- Thermal drivers  ---&gt;
@@ -1415,8 +1416,8 @@ root@rk3399:/sys/class/thermal/thermal_zone0# <span class="hljs-built_in">cat</s
 <td>已废弃，极性走 <code>pwm_state.polarity</code> + <code>pwm_apply_state()</code></td>
 </tr>
 <tr>
-<td>6.3 里找 <code>pwm_set_relative_rate()</code></td>
-<td>6.3 没有，更晚的内核才有（确切版本未验证）</td>
+<td>6.3 里找 <code>pwm_set_relative_duty_cycle()</code></td>
+<td>老内核没有，更晚的内核才有（确切版本未验证）</td>
 </tr>
 <tr>
 <td>PWM 极性和 GPIO 的 <code>active_low</code> 混着调</td>

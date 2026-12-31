@@ -192,7 +192,7 @@
                   <div class="article-body">
                     <p>进程标识和进程凭证本来是两条线，但在内核里交汇在同一处：<code>copy_process()</code>。前半程从 ID 讲到 <code>struct pid</code>，再讲 pid namespace 怎么把「一个整数」变成「一个二元组」；中间插进凭证，说清 <code>uid/euid/suid/fsuid</code> 各管什么；最后回到 fork，看这些字段怎么被复制、被清掉、被延迟检查。原稿有几处口径是 2.6 甚至 2.6.29 之前的，我没整段删，而是就地标注「旧口径 → 现行实现」，你翻老代码时能立刻知道那份材料的年代。</p>
 <h2 id="一进程在内核里长什么样task_struct-与-thread_info" tabindex="-1">一、进程在内核里长什么样：task_struct 与 thread_info <a class="header-anchor" href="#一进程在内核里长什么样task_struct-与-thread_info"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>内核不区分进程和线程，都用 <code>task_struct</code> 抽象。区别只在共享了多少东西：共享 <code>mm</code>、<code>files</code>、<code>sighand</code> 和同一个 <code>tgid</code> 的一组 <code>task_struct</code>，用户空间看就是一个多线程进程。4.18 起（基于 4.18 源码）它被显式切成两段：</p>
+<p>内核不区分进程和线程，都用 <code>task_struct</code> 抽象。区别只在共享了多少东西：共享 <code>mm</code>、<code>files</code>、<code>sighand</code> 和同一个 <code>tgid</code> 的一组 <code>task_struct</code>，用户空间看就是一个多线程进程。4.18 的源码里（下文以此为准），它被显式切成两段：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">task_struct</span> {</span>
 <span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> CONFIG_THREAD_INFO_IN_TASK</span>
     <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">thread_info</span>    <span class="hljs-title">thread_info</span>;</span>
@@ -298,7 +298,7 @@ asmlinkage <span class="hljs-type">long</span> <span class="hljs-title function_
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">pid_t</span> <span class="hljs-title function_">process_session</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> task_struct *tsk)</span>
 { <span class="hljs-keyword">return</span> tsk-&gt;signal-&gt;__session; }
 </code></pre></div></code></pre>
-<p>那个年代 pgid 和 sid 就是 <code>signal_struct</code> 里两个 <code>pid_t</code>，因为它们天然是整个线程组共享的属性。后来变了：2.6.19 引入 <code>pid_link</code> 和 <code>pids[]</code>，把 pgid/sid 也统一成 <code>struct pid *</code>；pid namespace 合入后 <code>struct pid</code> 又长出 <code>upid</code> 数组。2.6.28 的 <code>signal_struct</code> 还留着这两个字段，但已标 <code>__deprecated</code>：</p>
+<p>那个年代 pgid 和 sid 就是 <code>signal_struct</code> 里两个 <code>pid_t</code>，因为它们天然是整个线程组共享的属性。后来变了：2.6.17 起 <code>pids[]</code> 从内嵌 <code>struct pid</code> 改成 <code>struct pid_link</code>（带 <code>struct pid *pid</code> 指针）；2.6.19 加 <code>task_pgrp()</code>/<code>task_session()</code>，pgid/sid 有了走 <code>pids[]</code> 的正式 helper；2.6.24 pid namespace 合入后 <code>struct pid</code> 又长出 <code>upid</code> 数组，syscall 也改走 <code>task_pgrp_vnr()</code>。2.6.28 的 <code>signal_struct</code> 还留着这两个字段，但已标 <code>__deprecated</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* include/linux/sched.h, 2.6.28 —— 旧字段已弃用，新路径走 pids[] */</span>
 <span class="hljs-class"><span class="hljs-keyword">union</span> {</span> <span class="hljs-type">pid_t</span> pgrp __deprecated; <span class="hljs-type">pid_t</span> __pgrp; };
 <span class="hljs-class"><span class="hljs-keyword">union</span> {</span> <span class="hljs-type">pid_t</span> session __deprecated; <span class="hljs-type">pid_t</span> __session; };
@@ -306,7 +306,7 @@ asmlinkage <span class="hljs-type">long</span> <span class="hljs-title function_
 <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-keyword">struct</span> pid *<span class="hljs-title function_">task_pgrp</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> task_struct *task)</span>
 { <span class="hljs-keyword">return</span> task-&gt;group_leader-&gt;pids[PIDTYPE_PGID].pid; }
 </code></pre></div></code></pre>
-<p>所以「<code>signal-&gt;pgrp</code> 表示进程组 ID」只在 2.6.19 之前成立。手上材料带这个说法，直接按年份排除。</p>
+<p>所以「<code>signal-&gt;pgrp</code> 就是进程组 ID」的直读写法只在 2.6.17 之前成立；2.6.19 起有了走 <code>pids[]</code> 的 helper，<code>sys_getpgid()</code>/<code>sys_getsid()</code> 到 2.6.24 才改走 <code>task_pgrp()</code>/<code>task_session()</code>。手上材料带这个说法，直接按年份排除。</p>
 <h3 id="4getsid-的一处-posix-偏离" tabindex="-1">4、getsid 的一处 POSIX 偏离 <a class="header-anchor" href="#4getsid-的一处-posix-偏离"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>POSIX 要求 <code>getsid(pid)</code> 在 <code>pid</code> 不是 session leader 时报错，Linux 不干，总是返回该进程所在会话 ID。2.6 的代码一眼看穿——<code>find_task_by_pid()</code> 找到就 <code>process_session(p)</code> 返回，根本没有 leader 检查：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 2.6 早期，来源：process identification.md —— 没有 leader 检查 */</span>
@@ -582,13 +582,13 @@ out:
 <td><code>getpgid</code></td>
 <td><code>task_pgrp</code></td>
 <td><code>pid_vnr</code></td>
-<td>2.6.19 前读 <code>signal-&gt;pgrp</code></td>
+<td>2.6.24 前走 <code>process_group()</code> 读 <code>signal-&gt;pgrp</code></td>
 </tr>
 <tr>
 <td><code>getsid</code></td>
 <td><code>task_session</code></td>
 <td><code>pid_vnr</code></td>
-<td>2.6.19 前读 <code>signal-&gt;__session</code></td>
+<td>2.6.24 前读 <code>signal-&gt;session</code> / <code>__session</code></td>
 </tr>
 </tbody>
 </table></div><h2 id="六进程凭证从-uidgid-到-struct-cred" tabindex="-1">六、进程凭证：从 UID/GID 到 struct cred <a class="header-anchor" href="#六进程凭证从-uidgid-到-struct-cred"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
@@ -1288,7 +1288,7 @@ alter_cred_subscribers(new, <span class="hljs-number">2</span>);
 </tr>
 <tr>
 <td>升级内核后 <code>task_struct</code> 偏移变了</td>
-<td>4.18 起有 <code>randomized_struct_fields_start/end</code> 区段</td>
+<td>4.13 起有 <code>randomized_struct_fields_start/end</code> 区段</td>
 <td>别靠硬编码偏移，用 <code>offsetof</code> 加运行时校验</td>
 </tr>
 </tbody>

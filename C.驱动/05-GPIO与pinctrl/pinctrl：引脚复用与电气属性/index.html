@@ -268,7 +268,7 @@
 <tr>
 <td>冲突语义</td>
 <td>同一根线只能被一个 consumer 申请</td>
-<td>同一根线只能属于一个 function（视 <code>strict</code>）</td>
+<td>同一根线只能属于一个 function；能否同时当 GPIO 看 <code>strict</code></td>
 </tr>
 </tbody>
 </table></div><p>正确的使用顺序是：<strong>先用 pin controller 把引脚复用成 GPIO 功能，再用 GPIO controller 把它配成输入/输出</strong>。顺序反了，你往 <code>GPxDAT</code> 写值不会生效，因为那根线的复用寄存器还指着别的外设。</p>
@@ -837,7 +837,7 @@ INTMSK   -&gt; 使能主中断 EINT4~7（中断子系统的地盘）
     <span class="hljs-punctuation">};</span>
 <span class="hljs-punctuation">};</span>
 </code></pre></div></code></pre>
-<p>Samsung 平台认的属性一共就这五个（来自 <code>pinctrl-samsung.c</code> 的 <code>cfg_params[]</code> 表）：</p>
+<p>Samsung 平台认的属性一共这七项，其中 <code>pinctrl-samsung.c</code> 的 <code>cfg_params[]</code> 表里列的电气属性是五个（<code>pin-val</code>、<code>pin-pud</code>、<code>pin-drv</code>、<code>pin-con-pdn</code>、<code>pin-pud-pdn</code>），另外两个是 <code>samsung,pins</code> 和 <code>samsung,pin-function</code>：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>属性</th>
@@ -1337,28 +1337,28 @@ cleanup_alloc:
 <td>行为一致</td>
 </tr>
 <tr>
-<td>15</td>
-<td><code>-EPROBE_DEFER</code> / <code>-EINVAL</code></td>
+<td>错误码处理</td>
+<td><code>-EPROBE_DEFER</code> / <code>-EINVAL</code> 往上抛</td>
 <td>已存在</td>
-<td>一致</td>
+<td>行为一致</td>
 </tr>
 <tr>
-<td>16</td>
 <td><code>of_node_reused</code> 短路</td>
 <td>未验证是否有</td>
 <td>有，直接 <code>return 0</code></td>
+<td>复用 of_node 的设备不会重复绑引脚</td>
 </tr>
 <tr>
-<td>17</td>
 <td><code>pinctrl_commit_state</code> 遍历</td>
 <td>一轮遍历，顺序取决于 map 顺序</td>
 <td>6.1 起两轮：先全 mux 再全 conf</td>
+<td>map 顺序不再需要精心设计</td>
 </tr>
 <tr>
-<td>18</td>
 <td><code>pinctrl_register()</code> 返回值</td>
 <td>3.7 用 <code>if (!pctl_dev)</code></td>
 <td>用 <code>IS_ERR(pctl_dev)</code></td>
+<td>老驱动移植过来会漏判错误</td>
 </tr>
 </tbody>
 </table></div><p><code>pinctrl_init_done()</code> 是 init 语义的另一半，三段 <code>return 0</code> 就是三条规则：没 init 状态、驱动已自己切走了（<code>pins-&gt;p-&gt;state != pins-&gt;init_state</code>）、没有 default 状态——任意一条成立就不动。所以<strong>如果驱动在 probe 里主动 select 了别的状态，内核不会覆盖你的选择</strong>；都满足才 select default，失败则打印 <code>failed to activate default pinctrl state</code>。</p>
@@ -1374,8 +1374,8 @@ cleanup_alloc:
 <tbody>
 <tr>
 <td>两个 consumer 抢同一 group</td>
-<td>后 select 的把前一个的 mux 改掉</td>
-<td>A 驱动工作几分钟后失效，B 驱动完全正常</td>
+<td>后 select 的在 <code>pin_request()</code> 里被挡：<code>pin %s already requested by %s; cannot claim for %s</code>，返回错误</td>
+<td>后一个设备 select 失败（probe 报错），前一个不受影响</td>
 </tr>
 <tr>
 <td>忘改复用就操作 GPIO</td>
@@ -1389,14 +1389,14 @@ cleanup_alloc:
 </tr>
 </tbody>
 </table></div><h3 id="14.1-先看有没有冲突" tabindex="-1">14.1 先看有没有冲突 <a class="header-anchor" href="#14.1-先看有没有冲突"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>pinctrl_select_state()</code> 的 <code>unapply_new_state</code> 分支会打印 <code>Error applying setting, reverse things back</code>，但这只在<strong>同一次 select 内</strong>失败时出现。跨驱动的抢占不会报错——后一个 select 直接 <code>pinmux_disable_setting()</code> 掉前一个的 group，谁也没吭声。</p>
+<p><code>pinctrl_select_state()</code> 的 <code>unapply_new_state</code> 分支会打印 <code>Error applying setting, reverse things back</code>，这也是应用失败时 <code>dmesg</code> 里会出现的那句。跨驱动抢同一根 pin 不用等到这里：<code>pinmux_enable_setting()</code> 逐个 pin 调 <code>pin_request()</code>，发现 <code>mux_owner</code> 已经是别的名字，会打印 <code>pin %s already requested by %s; cannot claim for %s</code> 并返回错误。真正合法并存的是 <code>strict=false</code> 时同一根 pin 被一个 consumer 当 mux、另一个当 GPIO（见第五章 <code>strict</code>）。</p>
 <p>要发现这类问题，靠 debugfs 的三个文件组合看：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>/sys/kernel/debug/pinctrl/pinctrl-handles   &lt;-- 谁持有哪个状态
 /sys/kernel/debug/pinctrl/pinctrl-maps      &lt;-- 系统里所有 map 条目
 /sys/kernel/debug/pinctrl/&lt;dev&gt;/pins        &lt;-- 每个 pin 当前落到哪个 gpio chip
 </code></pre></div></code></pre>
-<p>第一步在 <code>pinctrl-maps</code> 里 grep 你怀疑的 group 名。它出现在两个不同的 <code>device</code> 名下，就是冲突。</p>
-<p>第二步在 <code>pinctrl-handles</code> 里看这两个设备的 <code>current state</code>。谁的 state 是 <code>none</code>，说明它从没 select 成功过；都是具体状态名，那就是先后执行顺序问题。</p>
+<p>第一步在 <code>pinctrl-maps</code> 里 grep 你怀疑的 group 名。它出现在两个不同的 <code>device</code> 名下，说明两个设备都要用这组引脚，有潜在冲突。</p>
+<p>第二步在 <code>pinctrl-handles</code> 里看这两个设备的 <code>current state</code>。谁的 state 是 <code>none</code>，说明它从没 select 成功过，<code>dmesg</code> 里找 <code>already requested by</code>；两个都是具体状态名，就要看是不是分时复用（后 select 的前把前一个 disable 掉了）。</p>
 <h3 id="14.2-samsung-的-group-命名是排查时的定位依据" tabindex="-1">14.2 Samsung 的 group 命名，是排查时的定位依据 <a class="header-anchor" href="#14.2-samsung-的-group-命名是排查时的定位依据"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>Samsung 的 <code>dt_node_to_map()</code> 与 <code>samsung_pinctrl_parse_dt()</code> 都按同一个规则命名：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>group 名   = 设备树子节点名 + &quot;-grp&quot;
@@ -1448,7 +1448,7 @@ function 名 = 设备树子节点名 + &quot;-mux&quot;
 <span class="hljs-type">int</span> <span class="hljs-title function_">pinctrl_gpio_direction_output</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_chip *gc, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> offset)</span>;
 </code></pre></div></code></pre>
 <blockquote>
-<p>注意签名。<strong>老内核（3.x / 4.x）是 <code>pinctrl_request_gpio(unsigned gpio)</code>，传全局 gpio 编号</strong>；5.x 起改成传 <code>(struct gpio_chip *gc, unsigned int offset)</code>，因为全局 gpio 编号空间正在被废弃。素材里贴的是老签名，移植新内核时要改。</p>
+<p>注意签名与函数名。3.x / 4.x 是 <code>pinctrl_request_gpio(unsigned gpio)</code>、<code>pinctrl_free_gpio(gpio)</code>，传全局 gpio 编号；后来先改名成 <code>pinctrl_gpio_request(gpio)</code>、<code>pinctrl_gpio_free(gpio)</code>——<strong>5.6 的源码里还是这个单参数形态</strong>（已对照 drivers/pinctrl/core.c 核实）。再往后的内核才改成传 <code>(struct gpio_chip *gc, unsigned int offset)</code>，具体版本未核实。下面这段是按新签名写的，移植到 5.6 及更早要把参数换回全局 gpio 编号。</p>
 </blockquote>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">pinctrl_gpio_request</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> gpio_chip *gc, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> offset)</span>
 {
@@ -1529,7 +1529,7 @@ function 名 = 设备树子节点名 + &quot;-mux&quot;
                            <span class="hljs-keyword">struct</span> pinctrl_gpio_range *range,
                            <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> offset, <span class="hljs-type">bool</span> input);
 </code></pre></div></code></pre>
-<p>对应的 gpio_chip 回调转调关系：<code>.request</code> → <code>pinctrl_gpio_request(gc, offset)</code>、<code>.free</code> → <code>pinctrl_gpio_free(gc, offset)</code>、<code>.direction_input</code> → <code>pinctrl_gpio_direction_input(gc, offset)</code>、<code>.direction_output</code> → <code>pinctrl_gpio_direction_output(gc, offset)</code>；老内核则统一是单参数形态 <code>pinctrl_request_gpio(gpio)</code> / <code>pinctrl_free_gpio(gpio)</code>。</p>
+<p>对应的 gpio_chip 回调转调关系（新签名）：<code>.request</code> → <code>pinctrl_gpio_request(gc, offset)</code>、<code>.free</code> → <code>pinctrl_gpio_free(gc, offset)</code>、<code>.direction_input</code> → <code>pinctrl_gpio_direction_input(gc, offset)</code>、<code>.direction_output</code> → <code>pinctrl_gpio_direction_output(gc, offset)</code>；5.6 的单参数版本是 <code>pinctrl_gpio_request(gpio)</code> / <code>pinctrl_gpio_free(gpio)</code>，更早的内核叫 <code>pinctrl_request_gpio(gpio)</code> / <code>pinctrl_free_gpio(gpio)</code>。</p>
 <blockquote>
 <p>素材里把 <code>.request</code> 写成转调 <code>pinctrl_gpio_request(gpio)</code>、把 <code>.free</code> 写成 <code>pinctrl_free_gpio(gpio)</code>，都是老内核的单参数形态，且那张消费表把 <code>pinctrl_gpio_request</code> 的语义写成「向 gpiolib 申请 GPIO，同时通知 pin controller」，方向反了——<strong>是 gpiolib 调 pinctrl</strong>。见附录。</p>
 </blockquote>
@@ -1940,7 +1940,7 @@ pin 40 (gph-2): uart0-device (GPIO UNCLAIMED)
 <tr>
 <td>15</td>
 <td>新内核照抄 <code>pinctrl_request_gpio(gpio)</code></td>
-<td>5.x 起签名换成 <code>(gc, offset)</code></td>
+<td>函数名和签名都换过：5.6 是 <code>pinctrl_gpio_request(gpio)</code> 单参数，更新的内核是 <code>pinctrl_gpio_request(gc, offset)</code></td>
 </tr>
 <tr>
 <td>16</td>
@@ -1985,7 +1985,7 @@ pin 40 (gph-2): uart0-device (GPIO UNCLAIMED)
 <tr>
 <td>24</td>
 <td>同一个 group 被两个 consumer 抢</td>
-<td><code>pinmux-pins</code> 只会显示后一个设备名，冲突静默发生，必须人工核对</td>
+<td><code>pin_request()</code> 报 <code>pin %s already requested by %s; cannot claim for %s</code>，后一个 select 失败；看 <code>pinctrl-handles</code> 谁没切成功</td>
 </tr>
 </tbody>
 </table></div>

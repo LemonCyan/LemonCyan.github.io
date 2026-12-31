@@ -201,12 +201,12 @@
 <li>被别人顶掉：时间片烧完，或者更高优先级的进程刚被唤醒，内核把当前进程踢下去。</li>
 </ul>
 <p>第二条就是抢占。判据只有一条：当前进程有没有同意。</p>
-<p>早期 Linux 内核不可抢占。调度方式很直白：进程可以调 <code>schedule()</code> 自愿启动一次调度；非自愿的强制调度只发生在两个位置——每次从系统调用返回的前夕，每次从中断或异常处理返回用户空间的前夕。系统空间里发生中断或异常，不会引起调度。</p>
+<p>早期 Linux 内核不可抢占。调度方式很直白：进程可以调 <code>schedule()</code> 自愿启动一次调度；非自愿的强制调度只发生在两个位置：每次从系统调用返回的前夕，每次从中断或异常处理返回用户空间的前夕。系统空间里发生中断或异常，不会引起调度。</p>
 <p>这套设计让内核实现简单很多，代价是两件事。</p>
 <p>第一件是延迟。中断发生在内核中时，中断返回不调度，要等到最初让 CPU 从用户空间进入内核空间的那次系统调用或中断返回，才有机会切换。</p>
 <p>第二件是优先级反转。内核态运行的操作优先级高于任何用户态进程。一个低优先级用户进程在内核里跑长路径，高优先级任务只能干等。当内核执行长的系统调用时，实时进程要等到内核中运行的进程退出内核才能被调度，由此产生的响应延迟在今天的硬件上仍然可以到 100ms 级。</p>
-<p>Linux 2.6 引入内核抢占（preempt）。用户程序在执行系统调用期间可以被抢占，该进程暂时挂起，新唤醒的高优先级进程得到 CPU。这种抢占不能在内核任意位置安全进行——临界区里的代码不行。临界区指同一时间不允许超过一个进程执行的指令序列，Linux 内核里这些部分用自旋锁保护。</p>
-<p>内核抢占有一个连带要求：内核中所有会被一个以上进程共享的变量和数据结构，都要通过互斥机制保护，也就是都要放进临界区。抢占式内核的判定口径是——只要内核不在中断处理程序里，也不在被 <code>spinlock</code> 这类互斥机制保护的临界代码里，就认为可以安全地切换进程。</p>
+<p>Linux 2.6 引入内核抢占（preempt）。用户程序在执行系统调用期间可以被抢占，该进程暂时挂起，新唤醒的高优先级进程得到 CPU。这种抢占不能在内核任意位置安全进行，临界区里的代码不行。临界区指同一时间不允许超过一个进程执行的指令序列，Linux 内核里这些部分用自旋锁保护。</p>
+<p>内核抢占有一个连带要求：内核中所有会被一个以上进程共享的变量和数据结构，都要通过互斥机制保护，也就是都要放进临界区。抢占式内核的判定口径是：只要内核不在中断处理程序里，也不在被 <code>spinlock</code> 这类互斥机制保护的临界代码里，就认为可以安全地切换进程。</p>
 <p>Linux 内核把临界代码都加了互斥保护，同时在运行时间过长的代码路径上插入调度检查点，打断过长的执行路径。任务能快速切换进程状态，也为内核抢占做好准备。</p>
 <p>抢占分两层，这是本篇的骨架：</p>
 <div class="table-wrap"><table><thead>
@@ -233,7 +233,7 @@
 </tbody>
 </table></div><p>用户抢占对所有内核都成立，不可抢占内核也有用户抢占。内核抢占要 <code>CONFIG_PREEMPT</code> 打开才有。这句是后面所有讨论的地基。</p>
 <h2 id="二抢占与协作式调度的区别" tabindex="-1">二、抢占与协作式调度的区别 <a class="header-anchor" href="#二抢占与协作式调度的区别"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>协作式调度（cooperative）的规则是：内核代码一旦开始跑，就一直跑到它自己愿意交出 CPU 为止。调度程序没有办法在一个内核级任务正在执行的时候重新调度——内核中的各任务按协作方式调度，不具备抢占性。</p>
+<p>协作式调度（cooperative）的规则是：内核代码一旦开始跑，就一直跑到它自己愿意交出 CPU 为止。调度程序没有办法在一个内核级任务正在执行的时候重新调度，内核中的各任务按协作方式调度，不具备抢占性。</p>
 <p>不可抢占内核的特点写下来就一句：内核代码一直执行到完成（返回用户空间）或者明显阻塞为止。</p>
 <p>两者对照：</p>
 <div class="table-wrap"><table><thead>
@@ -282,7 +282,7 @@
 <p>抢占式内核针对这两点动手，思路是给「内核不可打断」这件事划出边界：绝大多数内核代码可以被换出，少数必须原子完成的段落用计数挡住。</p>
 <h2 id="三用户抢占返回用户空间时的检查" tabindex="-1">三、用户抢占：返回用户空间时的检查 <a class="header-anchor" href="#三用户抢占返回用户空间时的检查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>用户抢占的位置很确定：内核即将返回用户空间的时候。</p>
-<p>此刻内核知道自己是安全的——它已经把该做的事做完了，栈上状态已经收拢，返回用户空间不会把内核数据结构留在半截。所以内核无论是在从中断处理程序返回，还是从系统调用返回，都会检查 <code>need_resched</code> 标志。置位了就选一个更合适的进程投入运行。</p>
+<p>此刻内核知道自己是安全的：它已经把该做的事做完了，栈上状态已经收拢，返回用户空间不会把内核数据结构留在半截。所以内核无论是在从中断处理程序返回，还是从系统调用返回，都会检查 <code>need_resched</code> 标志。置位了就选一个更合适的进程投入运行。</p>
 <p>用户抢占发生在：</p>
 <ul>
 <li>从系统调用返回用户空间。</li>
@@ -315,9 +315,9 @@ work_pending:
 work_resched:
     bl   schedule
 </code></pre></div></code></pre>
-<p>这段汇编值得逐行读一遍。<code>TI_FLAGS</code> 是 <code>thread_info</code> 里的标志字，<code>_TIF_WORK_MASK</code> 是一组「返回用户态之前必须处理完的待办」掩码——信号、单步、<code>need_resched</code> 都在里面。先粗筛一次 <code>_TIF_WORK_MASK</code>，有活才跳 <code>work_pending</code>；进了 <code>work_pending</code> 再细查 <code>_TIF_NEED_RESCHED</code>，置位就 <code>bl schedule</code>。</p>
+<p>这段汇编值得逐行读一遍。<code>TI_FLAGS</code> 是 <code>thread_info</code> 里的标志字，<code>_TIF_WORK_MASK</code> 是一组「返回用户态之前必须处理完的待办」掩码，信号、单步、<code>need_resched</code> 都在里面。先粗筛一次 <code>_TIF_WORK_MASK</code>，有活才跳 <code>work_pending</code>；进了 <code>work_pending</code> 再细查 <code>_TIF_NEED_RESCHED</code>，置位就 <code>bl schedule</code>。</p>
 <p>两层判断的意义是省一条快路径。绝大多数返回用户空间的场合没有任何待办，第一条 <code>tst</code> 直接过掉，不进慢路径。</p>
-<p>用户抢占的关键性质：它只能在返回用户空间时发生。一个进程如果在用户态跑，时间片用完了，内核不会立刻抢它的 CPU——时间片用完这个事实记在 <code>need_resched</code> 里，等到下一次它进内核再返回时兑现。对纯计算型进程来说，抢占的粒度就是一个 tick。</p>
+<p>用户抢占的关键性质：它只能在返回用户空间时发生。一个进程如果在用户态跑，时间片用完了，内核不会立刻抢它的 CPU，时间片用完这个事实记在 <code>need_resched</code> 里，等到下一次它进内核再返回时兑现。对纯计算型进程来说，抢占的粒度就是一个 tick。</p>
 <h2 id="四内核抢占内核态能不能被抢占" tabindex="-1">四、内核抢占：内核态能不能被抢占 <a class="header-anchor" href="#四内核抢占内核态能不能被抢占"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核抢占回答的是另一个问题：一个进程正在内核态执行系统调用，能不能被换下去。</p>
 <p>不支持内核抢占的系统里，进程一旦运行于内核空间，就可以一直执行，直到它主动放弃或时间片耗尽。这样一些非常紧急的进程会长时间得不到运行。</p>
@@ -361,7 +361,7 @@ work_resched:
 </tbody>
 </table></div><p>第 4 条的理由很直白：抢占的目的就是进行一次新的调度，没有理由把调度程序抢占掉再运行一遍调度程序。<code>schedule()</code> 内部会检测抢占计数，避免普通调度过程中又递归触发一次内核抢占调度。</p>
 <p>第 1 条要注意细节：硬件中断返回前会执行软中断，此时仍然处在中断上下文里，所以软中断和硬中断的禁止是连着的一段。</p>
-<p>第 3 条是内核抢占能成立的核心。持有自旋锁时被抢占，持锁进程被换下去，另一个 CPU 上的进程来抢同一把锁就只能自旋等死锁释放——而持锁者根本没在跑。死等就是这么来的。</p>
+<p>第 3 条是内核抢占能成立的核心。持有自旋锁时被抢占，持锁进程被换下去，另一个 CPU 上的进程来抢同一把锁就只能自旋等死锁释放，而持锁者根本没在跑。死等就是这么来的。</p>
 <p>用户抢占与内核抢占的判据摆在一起：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -474,7 +474,7 @@ work_resched:
 <p>为什么第 1 条和第 2 条查的东西不一样？因为返回到哪儿决定了安全边界。</p>
 <p>返回到用户空间时，内核已经彻底离开自己的数据结构，栈上不留半截状态，切走绝对安全，所以只看有没有人排队，不关心抢占计数。返回到内核空间时，内核还要继续往下跑，锁还在手上、上下文还在中断里，所以必须先确认抢占计数归零，确认自己站在可抢占点上。</p>
 <p>第 3 条和第 4 条是「条件消失的那个瞬间」。加锁期间禁止抢占，解锁的瞬间条件消失，正好顺手检查一次。这是把检查点缝到释放路径上的做法：不用额外扫描，谁解除阻塞谁负责检查。</p>
-<p>第 5 条是自愿调度，跟抢占无关，列在这里是为了完整——<code>schedule()</code> 只有这五种入口，记全了就不会漏。</p>
+<p>第 5 条是自愿调度，跟抢占无关，列在这里是为了完整，<code>schedule()</code> 只有这五种入口，记全了就不会漏。</p>
 <p>还有一个隐含前提：这五条全都要当前进程在跑。如果 CPU 上正在跑的是 <code>idle</code> 线程，没有可抢占对象，<code>need_resched</code> 置位也只是让 <code>idle</code> 提前退出。</p>
 <h2 id="七从系统调用与中断返回时的抢占" tabindex="-1">七、从系统调用与中断返回时的抢占 <a class="header-anchor" href="#七从系统调用与中断返回时的抢占"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>这一章看两条真实的返回路径。它们把上一章的第 1 条和第 2 条落地成汇编。</p>
@@ -493,9 +493,9 @@ ENTRY(retint_kernel)
 </code></pre></div></code></pre>
 <p>三道闸门，顺序不能换：</p>
 <ol>
-<li><code>cmpl $0, threadinfo_preempt_count</code> —— 抢占计数不为 0 就直接返回，一个字都不多查。</li>
-<li><code>bt $TIF_NEED_RESCHED</code> —— 没人排队也直接返回。</li>
-<li><code>bt $9, EFLAGS</code> —— 中断标志位没置起来就不抢，先恢复现场。</li>
+<li><code>cmpl $0, threadinfo_preempt_count</code>：抢占计数不为 0 就直接返回，一个字都不多查。</li>
+<li><code>bt $TIF_NEED_RESCHED</code>：没人排队也直接返回。</li>
+<li><code>bt $9, EFLAGS</code>：中断标志位没置起来就不抢，先恢复现场。</li>
 </ol>
 <p>三道都过了才 <code>call preempt_schedule_irq</code>。注意这三道闸门里没有一道是「判断要不要调度」，全都是「判断能不能调度」。要不要调度早就在 <code>need_resched</code> 里定好了，这里只负责确认现场安全。</p>
 <p><code>preempt_schedule_irq</code> 是出中断上下文时内核抢占调度的入口点。它被调用和返回时中断是关着的，这保护它不被中断递归调用：</p>
@@ -526,7 +526,7 @@ ENTRY(retint_kernel)
 <p>几个细节：</p>
 <ul>
 <li><code>BUG_ON(preempt_count() || !irqs_disabled())</code> 是一道自检。这个入口要求调用者进来时抢占计数为 0、中断关着，不符合就是调用者写错了。</li>
-<li>循环里 <code>__preempt_count_add(PREEMPT_ACTIVE)</code> 把抢占计数抬高，再开中断、调 <code>__schedule()</code>。抬高计数是为了让调度器知道自己在抢占路径上，别把当前进程从运行队列里摘掉——它没睡觉，只是被顶了一下。老版本用 <code>TASK_PREEMPTED</code> 进程状态标记同一个意思，两代实现换的是形式，语义一样。</li>
+<li>循环里 <code>__preempt_count_add(PREEMPT_ACTIVE)</code> 把抢占计数抬高，再开中断、调 <code>__schedule()</code>。抬高计数是为了让调度器知道自己在抢占路径上，别把当前进程从运行队列里摘掉，它没睡觉，只是被顶了一下。老版本用 <code>TASK_PREEMPTED</code> 进程状态标记同一个意思，两代实现换的是形式，语义一样。</li>
 <li><code>local_irq_enable()</code> 在 <code>__schedule()</code> 之前打开中断。切换过程本身很长，中断关着会拖坏整个系统。</li>
 <li>尾巴上的 <code>while (need_resched())</code> 是复查。<code>__schedule()</code> 返回后到下一次检查之间有个窗口，期间又有高优先级进程被唤醒，那就再抢一次。<code>barrier()</code> 保证编译器不去调整这条重读的顺序。</li>
 </ul>
@@ -557,7 +557,7 @@ svc_preempt:
     moveq pc, r8
 </code></pre></div></code></pre>
 <p>重点在 <code>teq r8, #0</code> 加 <code>movne r0, #0</code> 这两句。它没有直接判断「计数为 0 就抢」，而是用「计数非 0 就把标志清掉」的写法，把两个条件压成一次跳转。计数不为 0 时 <code>r0</code> 变 0，后面的 <code>tst</code> 必然不命中，自然不会抢。ARM 上的老代码爱用这种写法省指令。</p>
-<p>进入中断时把 <code>TI_PREEMPT</code> 加 1，退出时恢复原值——注意是恢复 <code>r8</code> 里存的旧值，不是减 1。中断嵌套时这样才对：三层嵌套只留最外层的原值，不会因为进出次数不配对而漂移。</p>
+<p>进入中断时把 <code>TI_PREEMPT</code> 加 1，退出时恢复原值，注意是恢复 <code>r8</code> 里存的旧值，不是减 1。中断嵌套时这样才对：三层嵌套只留最外层的原值，不会因为进出次数不配对而漂移。</p>
 <p>软中断这一侧走的是另一个入口。在打开页出错函数 <code>pagefault_enable</code> 和软中断底半部开启函数 <code>local_bh_enable</code> 里，会调用 <code>preempt_check_resched</code> 检查是否需要执行内核抢占：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> preempt_check_resched() \
 do { \
@@ -566,7 +566,7 @@ do { \
 } while (0)</span>
 </code></pre></div></code></pre>
 <p><code>should_resched()</code> 把两件事合成一个判断：抢占计数是否为 0，<code>need_resched</code> 是否置位。两个都满足才进 <code>__preempt_schedule()</code>。</p>
-<p><code>preempt_schedule</code> 的源码与 <code>preempt_schedule_irq</code> 基本一样，差别在它进来时中断不一定关着，所以不需要 <code>BUG_ON(!irqs_disabled())</code>，也不需要临时开中断。两条路径共用一个核心循环，这个设计让「从哪进来」变得不重要——只要满足条件，切换逻辑只有一份。</p>
+<p><code>preempt_schedule</code> 的源码与 <code>preempt_schedule_irq</code> 基本一样，差别在它进来时中断不一定关着，所以不需要 <code>BUG_ON(!irqs_disabled())</code>，也不需要临时开中断。两条路径共用一个核心循环，这个设计让「从哪进来」变得不重要，只要满足条件，切换逻辑只有一份。</p>
 <h2 id="八抢占点与-preempt_count" tabindex="-1">八、抢占点与 preempt_count <a class="header-anchor" href="#八抢占点与-preempt_count"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核抢占能成立的前提是一个可数的开关。Linux 在进程结构里加了 <code>preempt_count</code>，作为内核抢占锁：为 0 表示可以进行内核抢占。</p>
 <p>老版本它在 <code>thread_info</code> 里，和 <code>flags</code> 挨着：</p>
@@ -652,7 +652,7 @@ do { \
 </code></pre></div></code></pre>
 <p><code>preempt_count_dec_and_test()</code> 减一并返回结果是否为 0。减完不是 0 说明还有别的禁用嵌套着，什么也不做；减到 0 说明这是最外层，<code>unlikely</code> 分支进去触发一次抢占检查。</p>
 <p><code>barrier()</code> 挡在减计数之前，防止编译器把计数修改挪到临界区外面去。这段代码没有加锁，全靠这个屏障保证顺序。</p>
-<p><code>CONFIG_PREEMPT_COUNT</code> 关掉时，<code>preempt_enable()</code> 退化成一句 <code>preempt_count_dec()</code>，<code>preempt_check_resched()</code> 退化成空语句。抢占计数整个不参与编译，代价归零——这是给不需要内核抢占的配置省开销。</p>
+<p><code>CONFIG_PREEMPT_COUNT</code> 关掉时，<code>preempt_enable()</code> 退化成一句 <code>preempt_count_dec()</code>，<code>preempt_check_resched()</code> 退化成空语句。抢占计数整个不参与编译，代价归零，这是给不需要内核抢占的配置省开销。</p>
 <p>再看不带检查的版本，供那些明确知道自己不该触发调度的路径使用：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> preempt_disable_notrace() \
 do { \
@@ -686,12 +686,12 @@ do { \
     preempt_enable();
 }
 </code></pre></div></code></pre>
-<p><code>_raw_spin_unlock</code> 放开的是锁本身，<code>preempt_enable()</code> 放开的是抢占。两件事分开做，顺序不能反：必须先真放锁，再允许抢占——反过来的话，抢占窗口里别人拿到锁，而你以为自己还持着。</p>
+<p><code>_raw_spin_unlock</code> 放开的是锁本身，<code>preempt_enable()</code> 放开的是抢占。两件事分开做，顺序不能反：必须先真放锁，再允许抢占，反过来的话，抢占窗口里别人拿到锁，而你以为自己还持着。</p>
 <p>除了加计数，抢占式内核还在运行时间过长的代码路径上插入调度检查点，打断过长的执行路径。这类检查点用 <code>cond_resched()</code> 落地，常见于循环体内部。</p>
 <p>于是「可抢占点」有了精确定义：<code>preempt_count == 0</code> 的那一刻。一个内核函数的抢占延迟，等于它内部最长的一段连续 <code>preempt_count != 0</code> 的区间。</p>
 <h2 id="九抢占的代价为什么要权衡" tabindex="-1">九、抢占的代价：为什么要权衡 <a class="header-anchor" href="#九抢占的代价为什么要权衡"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核抢占不是免费的。它的成本分四层，从里到外。</p>
-<p>第一层，共享数据必须逐处设防。内核抢占要求内核中所有会被一个以上进程共享的变量和数据结构都通过互斥机制保护，也就是都放进临界区。这件事的工作量跟内核代码量成正比，而且没有「漏了也不会出事」的余地——漏一处就是一个竞态。</p>
+<p>第一层，共享数据必须逐处设防。内核抢占要求内核中所有会被一个以上进程共享的变量和数据结构都通过互斥机制保护，也就是都放进临界区。这件事的工作量跟内核代码量成正比，而且没有「漏了也不会出事」的余地，漏一处就是一个竞态。</p>
 <p>第二层，加锁本身的开销。<code>preempt_disable</code>/<code>preempt_enable</code> 各自带一条编译器屏障，一次加解锁就多两条屏障加两次内存写。看着不多，但 <code>spinlock</code> 在内核里每秒被拿上百万次。</p>
 <p>第三层，上下文切换的开销。切换一次要换页表、污染 TLB、丢缓存局部性。抢占把「本来能一直跑完」的路径切成几段，每段都会被打断。</p>
 <p>第四层，调试成本。竞态的复现依赖时序，抢占式内核里的竞态一千次里错一次，压测一周才逮到。不可抢占内核里大部分竞态压根不存在，因为不存在「跑到一半被换走」这件事。</p>
@@ -740,7 +740,7 @@ do { \
 <td>略低</td>
 </tr>
 </tbody>
-</table></div><p>这里有个反向的账要算。如果为了响应快而无脑加抢占点，切换次数上去了，吞吐掉下来，缓存全废。如果为了吞吐把临界区拉长，响应又回去了。真正的取舍点在那个「最长不可抢占区间」上——它决定了实时性上限，也决定了你愿意为实时性付多少吞吐。</p>
+</table></div><p>这里有个反向的账要算。如果为了响应快而无脑加抢占点，切换次数上去了，吞吐掉下来，缓存全废。如果为了吞吐把临界区拉长，响应又回去了。真正的取舍点在那个「最长不可抢占区间」上，它决定了实时性上限，也决定了你愿意为实时性付多少吞吐。</p>
 <p>反过来，不可抢占内核的「简单」也不是白拿的：它把延迟的账推给了用户。一个实时进程被低优先级进程的系统调用挡在后面，这个延迟没人管，因为内核压根没打算管。</p>
 <p>还有一笔隐性成本容易被忽视。抢占式内核里，<code>preempt_disable()</code> 到 <code>preempt_enable()</code> 之间的代码段变多了，而这些段落每一个都是「延迟贡献者」。函数调用链一长，嵌套层数一多，实际的最坏延迟远大于单段临界区的长度。测量抢占延迟时量的不是单点，是整条链。</p>
 <p>所以「要不要内核抢占」从来不是技术能不能做到的问题，是「你的延迟上界要求多少，愿意拿多少吞吐去换」的问题。下面几章把这个权衡拆到具体配置项上。</p>
@@ -780,8 +780,8 @@ nonvoluntary_ctxt_switches:     37
 </tbody>
 </table></div><p>要分清一个界限：非自愿切换不等于内核抢占。时间片用完被换下，发生在返回用户空间的路径上，那是用户抢占。只有进程在内核态跑着被换下去，才是内核抢占。<code>/proc</code> 里这两个字段不区分这层，要区分得看栈或者用 <code>perf sched</code>。</p>
 <p>为什么值得分这两类？因为两者的调优手段不一样。</p>
-<p>自愿切换多的进程，瓶颈在等待对象上——锁争用、磁盘慢、网络延迟。加 CPU 核没用，得看它等什么。</p>
-<p>非自愿切换多的进程，瓶颈在 CPU 上——要么它自己算太久，要么别人跟它抢。这时候调 nice、绑核、减负载才有意义。</p>
+<p>自愿切换多的进程，瓶颈在等待对象上：锁争用、磁盘慢、网络延迟。加 CPU 核没用，得看它等什么。</p>
+<p>非自愿切换多的进程，瓶颈在 CPU 上：要么它自己算太久，要么别人跟它抢。这时候调 nice、绑核、减负载才有意义。</p>
 <h2 id="十一抢占与实时性的关系" tabindex="-1">十一、抢占与实时性的关系 <a class="header-anchor" href="#十一抢占与实时性的关系"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>实时系统对响应时间有严格限定。一个实时进程被实时设备的硬件中断唤醒后，应该在限定的时间内被调度执行。</p>
 <p>Linux 在不可抢占的年代满足不了这条。内核不可抢占，意味着不能确定系统在内核中的停留时间。实时进程要等到内核中运行的进程退出内核才能被调度，响应延迟能到 100ms 级。</p>
@@ -789,9 +789,9 @@ nonvoluntary_ctxt_switches:     37
 <p>抢占把「内核停留时间」变成可分析的量。开了内核抢占之后，最坏调度延迟等于：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>最坏延迟 = 最长不可抢占区间 + 关中断时间 + 中断处理时间 + 调度器自身耗时
 </code></pre></div></code></pre>
-<p>四项里第一项是主导。找不可抢占区间，就是找 <code>preempt_count != 0</code> 的最长连续段——一把被长时间持有的自旋锁、一个关中断的循环、一个长遍历。</p>
+<p>四项里第一项是主导。找不可抢占区间，就是找 <code>preempt_count != 0</code> 的最长连续段：一把被长时间持有的自旋锁、一个关中断的循环、一个长遍历。</p>
 <p>这就是为什么抢占式内核要在运行时间过长的代码路径上插入调度检查点。检查点的作用不是让代码变快，是把一条长路径切成若干短区间，把最坏值压下来。</p>
-<p>优先级反转是另一个层面的问题。内核态运行的任何操作都要优先于用户态进程，一个低优先级用户进程由于执行软中断或硬中断处理，就能让高优先级任务得不到及时响应。抢占本身缓解了一部分——高优先级任务被唤醒后可以在中断返回时顶掉低优先级进程。但它治不了持锁导致的反转：高优先级进程在锁上等，持锁的低优先级进程跑不了，中间优先级进程在跑。</p>
+<p>优先级反转是另一个层面的问题。内核态运行的任何操作都要优先于用户态进程，一个低优先级用户进程由于执行软中断或硬中断处理，就能让高优先级任务得不到及时响应。抢占本身缓解了一部分：高优先级任务被唤醒后可以在中断返回时顶掉低优先级进程。但它治不了持锁导致的反转：高优先级进程在锁上等，持锁的低优先级进程跑不了，中间优先级进程在跑。</p>
 <p><code>PREEMPT_RT</code> 针对的正是这一层。它的演进脉络：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -822,18 +822,18 @@ nonvoluntary_ctxt_switches:     37
 <td><code>PREEMPT_RT</code> 进入主线，不再需要打补丁</td>
 </tr>
 </tbody>
-</table></div><p>关键差别不在「抢占得更彻底」，在锁的语义变了。<code>spinlock</code> 在 RT 里变成可睡眠的互斥量，带优先级继承——高优先级进程等锁时，持锁的低优先级进程会被临时提到高优先级，尽快跑完放锁。这直接掐断了优先级反转。</p>
+</table></div><p>关键差别不在「抢占得更彻底」，在锁的语义变了。<code>spinlock</code> 在 RT 里变成可睡眠的互斥量，带优先级继承，高优先级进程等锁时，持锁的低优先级进程会被临时提到高优先级，尽快跑完放锁。这直接掐断了优先级反转。</p>
 <p>代价也在这儿：自旋锁变成睡眠锁，原来在原子上下文里能做的事做不了了，临界区不能关中断，性能模型整个换一套。这也是 RT 补丁花了近二十年才进主线的原因。</p>
-<p>回到调度策略这一侧，<code>SCHED_FIFO</code> 和 <code>SCHED_RR</code> 的实时进程有个坑值得说清。一个 <code>SCHED_FIFO</code> 进程一旦拿到 CPU，同优先级或更低优先级的进程都拿不到，它会一直跑到自己阻塞为止。单核上如果它不阻塞，系统其它部分就全停了——谁去加载新程序？没人能加载。除非时钟中断里有更高优先级的任务等着。</p>
+<p>回到调度策略这一侧，<code>SCHED_FIFO</code> 和 <code>SCHED_RR</code> 的实时进程有个坑值得说清。一个 <code>SCHED_FIFO</code> 进程一旦拿到 CPU，同优先级或更低优先级的进程都拿不到，它会一直跑到自己阻塞为止。单核上如果它不阻塞，系统其它部分就全停了，谁去加载新程序？没人能加载。除非时钟中断里有更高优先级的任务等着。</p>
 <p>内核为此设了一个兜底：RT 限流。默认参数是每 1 秒周期里给实时任务 950ms，留下 50ms 给非实时任务：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ cat /proc/sys/kernel/sched_rt_runtime_us
 950000
 $ cat /proc/sys/kernel/sched_rt_period_us
 1000000
 </code></pre></div></code></pre>
-<p><code>-1</code> 表示关掉限流，实时任务可以无限占 CPU——单核上这么设然后跑一个死循环 <code>SCHED_FIFO</code>，机器就死了。</p>
+<p><code>-1</code> 表示关掉限流，实时任务可以无限占 CPU，单核上这么设然后跑一个死循环 <code>SCHED_FIFO</code>，机器就死了。</p>
 <p>至于「FIFO 实时进程运行时能加载新程序吗」这个问题，答案是能，但要靠别的核或者别的优先级。多核上加载器在另一个 CPU 上跑，不受影响；单核上要么有更高优先级的进程把它顶掉，要么等它自己阻塞，要么靠 RT 限流那 50ms 的窗口。</p>
-<h2 id="十二配置项preempt_noneboluntaryvoluntary" tabindex="-1">十二、配置项：PREEMPT_NONE/BOLUNTARY/VOLUNTARY <a class="header-anchor" href="#十二配置项preempt_noneboluntaryvoluntary"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
+<h2 id="十二配置项preempt_none--voluntary--preempt--rt" tabindex="-1">十二、配置项：PREEMPT_NONE / VOLUNTARY / PREEMPT / RT <a class="header-anchor" href="#十二配置项preempt_none--voluntary--preempt--rt"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>内核抢占是编译期选项。Linux 2.6 引入了三级配置，之后增加了 RT 这一级和运行期切换能力。</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -876,10 +876,10 @@ $ cat /proc/sys/kernel/sched_rt_period_us
 </tbody>
 </table></div><p>逐个说。</p>
 <p><code>PREEMPT_NONE</code> 是老式行为。内核态代码一路跑到底，只在显式调 <code>cond_resched()</code> 的地方检查 <code>need_resched</code>。服务器配置常用它，因为省掉抢占计数带来的开销，吞吐最好。</p>
-<p><code>PREEMPT_VOLUNTARY</code> 不改抢占模型，只是往内核里塞更多检查点。它在 <code>might_sleep()</code> 这类「你本来就该考虑睡眠」的位置插入一次调度检查。效果是把最长延迟从数十毫秒压到十毫秒级，代价是代码里多出一堆检查。它不产生内核抢占——检查点是代码自己走到那儿才生效的。</p>
+<p><code>PREEMPT_VOLUNTARY</code> 不改抢占模型，只是往内核里塞更多检查点。它在 <code>might_sleep()</code> 这类「你本来就该考虑睡眠」的位置插入一次调度检查。效果是把最长延迟从数十毫秒压到十毫秒级，代价是代码里多出一堆检查。它不产生内核抢占，检查点是代码自己走到那儿才生效的。</p>
 <p><code>PREEMPT</code> 是真正的内核抢占。中断返回、解锁、使能软中断，任意一个满足条件的点都能换进程。这是桌面发行版的主流选择。</p>
 <p><code>PREEMPT_RT</code> 在 <code>PREEMPT</code> 基础上换掉锁语义和中断模型，目标是把最坏延迟压到百微秒级。</p>
-<p>怎么确认手上前内核开的是哪个：</p>
+<p>怎么确认手上的内核开的是哪个：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>$ grep -E &#x27;^CONFIG_PREEMPT&#x27; /boot/config-$(uname -r)
 CONFIG_PREEMPT_BUILD=y
 CONFIG_PREEMPT_NONE=y
@@ -947,10 +947,10 @@ full
 </tr>
 </tbody>
 </table></div><p>几条展开说。</p>
-<p>第一条最要命。很多人以为开了 <code>PREEMPT</code> 就是「内核态随便打断」，然后写出「反正会被抢占，临界区不用保护」的代码。内核抢占的前提恰恰是临界区已经保护好了——抢占机制是建立在锁之上的，不是替代锁的。</p>
+<p>第一条最要命。很多人以为开了 <code>PREEMPT</code> 就是「内核态随便打断」，然后写出「反正会被抢占，临界区不用保护」的代码。内核抢占的前提恰恰是临界区已经保护好了，抢占机制是建立在锁之上的，不是替代锁的。</p>
 <p>第五条是工程上最常见的错。从桌面换到服务器，把配置一路开满，然后发现吞吐掉了两成。原因是那些「为了低延迟而加的抢占点」在服务器上纯属开销。</p>
 <p>第七条关于 RT 的误解值得单独强调。<code>PREEMPT_RT</code> 的内核里，<code>spinlock_t</code> 在多数上下文下不再关抢占，而是变成可睡眠的互斥量。这意味着原来在 <code>spin_lock</code> 保护的临界区里不能做的事（睡眠、分配内存），在 RT 里反而能做了；但原来能做的事（在中断上下文里拿锁）反而受限。语义换了一套，移植代码时不能照搬。</p>
-<p>第八条要补一句。<code>cond_resched()</code> 在 <code>PREEMPT_NONE</code> 内核里承担了「伪抢占」的角色——它是不可抢占内核里唯一的自愿检查点来源。所以 <code>PREEMPT_NONE</code> 内核的延迟表现，很大程度上取决于 <code>cond_resched()</code> 撒得够不够密。</p>
+<p>第八条要补一句。<code>cond_resched()</code> 在 <code>PREEMPT_NONE</code> 内核里承担了「伪抢占」的角色，它是不可抢占内核里唯一的自愿检查点来源。所以 <code>PREEMPT_NONE</code> 内核的延迟表现，很大程度上取决于 <code>cond_resched()</code> 撒得够不够密。</p>
 <h2 id="十四易错点速查" tabindex="-1">十四、易错点速查 <a class="header-anchor" href="#十四易错点速查"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>写代码和看代码时容易踩的点，按主题归类。</p>
 <p><strong>判据类</strong></p>
@@ -995,7 +995,7 @@ full
 <ul>
 <li><code>/proc/&lt;pid&gt;/status</code> 里的 <code>nonvoluntary_ctxt_switches</code> 混算用户抢占和内核抢占，要区分得看 <code>perf sched</code> 或者栈采样。</li>
 <li><code>uname -a</code> 尾巴上的 <code>PREEMPT</code> 字样能快速判断配置，<code>PREEMPT_RT</code> 会完整写出来。</li>
-<li>量抢占延迟要量整条链，不是量单个临界区——嵌套会让实际最坏值远大于单段长度。</li>
+<li>量抢占延迟要量整条链，不是量单个临界区，嵌套会让实际最坏值远大于单段长度。</li>
 </ul>
 
                   </div>
@@ -1073,7 +1073,7 @@ full
                     
                     <a class="toc-item toc-lv2" href="#十一抢占与实时性的关系" data-toc-target="十一抢占与实时性的关系">十一、抢占与实时性的关系</a>
                     
-                    <a class="toc-item toc-lv2" href="#十二配置项preempt_noneboluntaryvoluntary" data-toc-target="十二配置项preempt_noneboluntaryvoluntary">十二、配置项：PREEMPT_NONE/BOLUNTARY/VOLUNTARY</a>
+                    <a class="toc-item toc-lv2" href="#十二配置项preempt_none--voluntary--preempt--rt" data-toc-target="十二配置项preempt_none--voluntary--preempt--rt">十二、配置项：PREEMPT_NONE / VOLUNTARY / PREEMPT / RT</a>
                     
                     <a class="toc-item toc-lv2" href="#十三常见误解" data-toc-target="十三常见误解">十三、常见误解</a>
                     

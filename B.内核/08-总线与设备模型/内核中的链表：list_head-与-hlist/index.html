@@ -251,7 +251,7 @@
 <p>两个指针，都指向同类型。没有数据域，没有类型标记，没有任何业务语义。</p>
 <p>需要链表的数据结构，在自己的定义里塞一个 <code>struct list_head</code> 成员。链表代码只认这个成员，不认宿主是谁。于是同一份 <code>list_add()</code> 能往设备表里插设备，也能往 inode 链上插 inode。</p>
 <p>这就是 C 语言里做出「泛型 + 复用」的经典手法。C++ 用模板让容器对任意类型实例化，内核用「把节点嵌进宿主 + 从节点地址反算宿主地址」达到同样的效果，只是反算那一步得手工做——用 <code>container_of</code>，第四章细讲。</p>
-<p>3.14 版本的 <code>list_head</code> 定义在 <code>include/linux/types.h</code> 里，后来的版本挪到了 <code>include/linux/list.h</code> 顶部。本文的代码以现在的 <code>list.h</code> 为准，涉及旧版本差异的地方会单独标出来。</p>
+<p><code>struct list_head</code> 一直定义在 <code>include/linux/types.h</code> 里（3.14 和现在的 6.x 都是，<code>hlist_head</code> / <code>hlist_node</code> 也在那儿），<code>include/linux/list.h</code> 只是包含它并在其上定义全部操作接口。本文的代码以现在的 <code>list.h</code> 为准，涉及旧版本差异的地方会单独标出来。</p>
 <h2 id="二list_head双向循环链表" tabindex="-1">二、list_head：双向循环链表 <a class="header-anchor" href="#二list_head双向循环链表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p>结构定义只有两行：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> {</span>
@@ -297,7 +297,7 @@
         head-&gt;next 指向这里，不是指向宿主首地址
 </code></pre></div></code></pre>
 <p>想拿到 <code>struct file_node *</code>，得把 <code>list</code> 的地址往回减掉 <code>list</code> 在结构里的偏移量。这一步由 <code>container_of</code> 完成，第四章展开。</p>
-<p>这个设计的收益是彻底的解耦：<code>list.h</code> 不需要知道 <code>struct file_node</code> 存在，<code>struct file_node</code> 也不需要为链表写任何专属函数。同一个宿主还能同时挂进多条链表——只要嵌多个 <code>list_head</code> 成员，比如 <code>struct sock</code> 就有 <code>sk_node</code>、<code>sk_bind_node</code>、<code>sk_null_node</code> 等多套挂载点，同时被哈希表、绑定链、NULL 链引用。</p>
+<p>这个设计的收益是彻底的解耦：<code>list.h</code> 不需要知道 <code>struct file_node</code> 存在，<code>struct file_node</code> 也不需要为链表写任何专属函数。同一个宿主还能同时挂进多条链表：只要嵌多个 <code>list_head</code> / <code>hlist_node</code> 成员，比如 <code>struct sock</code> 就有 <code>sk_node</code>、<code>sk_bind_node</code>、<code>sk_nulls_node</code> 等多套挂载点，同时被哈希表、绑定链、nulls 哈希链引用。</p>
 <h3 id="空链表自己指向自己" tabindex="-1">空链表：自己指向自己 <a class="header-anchor" href="#空链表自己指向自己"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>内核没有专门的链表头类型。链表头就是一个 <code>list_head</code>，它不承载数据，只当哨兵。</p>
 <p>初始化有三个入口：</p>
@@ -351,7 +351,7 @@ INIT_LIST_HEAD(&amp;head);        <span class="hljs-comment">/* 栈上或 kmallo
 <p>环闭合。最后的 <code>&amp;B.list.next</code> 指回 <code>&amp;head</code>，<code>&amp;head.prev</code> 指回 <code>&amp;B.list</code>。</p>
 <p>这里要记住一个容易翻车的点：<strong>链表头本身也是一个结点，它参与链接</strong>。所以「长度为 N 的链表」在结构上是 N+1 个 <code>list_head</code> 串成的环。写 <code>while (pos-&gt;next)</code> 这种判空是错的，因为环里永远没有 <code>NULL</code>，只有回到哨兵。</p>
 <h2 id="三list_head-的几个精妙之处" tabindex="-1">三、list_head 的几个精妙之处 <a class="header-anchor" href="#三list_head-的几个精妙之处"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p>把前面几段拆开看，这个设计有四个值得单独拎出来的点。</p>
+<p>把前面几段拆开看，这个设计有四个要点。</p>
 <p><strong>第一，节点与数据彻底分离。</strong> 链表代码只认 <code>struct list_head</code>，宿主是什么类型它不知道也不关心。加一个新型号的数据结构要挂链，只需在结构体里加一行 <code>struct list_head list;</code>，一行代码都不用多写。这是「复用」在 C 里的最高效形态——不是靠语言机制，靠数据布局。</p>
 <p><strong>第二，一个对象可以同时属于多条链。</strong> 因为挂载点是宿主的成员，而宿主可以有多个成员。<code>struct sock</code> 同时挂在协议栈的 established 哈希表、bind 哈希表、监听队列上，各自用一个 <code>hlist_node</code> / <code>list_head</code>。一个对象进几个容器，就嵌几个节点，容器之间互不干扰。</p>
 <p><strong>第三，哨兵头结点吃掉边界的特判。</strong> 双向循环链表里没有 <code>NULL</code>，每个结点都有前驱和后继。插入不用判「是不是第一个」，删除不用判「是不是最后一个」。<code>__list_add()</code> 四行代码就能覆盖所有位置。</p>
@@ -364,7 +364,7 @@ INIT_LIST_HEAD(&amp;head);        <span class="hljs-comment">/* 栈上或 kmallo
 	container_of(ptr, type, member)</span>
 </code></pre></div></code></pre>
 <p>三个参数：<code>ptr</code> 是链表里存的地址，也就是宿主中 <code>list_head</code> 成员的地址；<code>type</code> 是宿主类型；<code>member</code> 是 <code>list_head</code> 成员在宿主里的变量名。</p>
-<p><code>container_of</code> 定义在 <code>include/linux/kernel.h</code>，<code>offsetof</code> 定义在 <code>include/linux/stddef.h</code>。这两个宏不只服务链表，内核里凡是要「从成员反推宿主」的地方都用它们。</p>
+<p><code>container_of</code> 在新内核里定义在 <code>include/linux/container_of.h</code>，老内核在 <code>include/linux/kernel.h</code>（<code>kernel.h</code> 现在仍会包含它）；<code>offsetof</code> 定义在 <code>include/linux/stddef.h</code>。这两个宏不只服务链表，内核里凡是要「从成员反推宿主」的地方都用它们。</p>
 <h3 id="第一步offsetof-算偏移量" tabindex="-1">第一步：offsetof 算偏移量 <a class="header-anchor" href="#第一步offsetof-算偏移量"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> offsetof(TYPE, MEMBER) ((size_t) &amp;((TYPE *)0)-&gt;MEMBER)</span>
 </code></pre></div></code></pre>
@@ -500,8 +500,8 @@ list_add_tail(&amp;item-&gt;<span class="hljs-built_in">list</span>, &amp;my_lis
 }
 </code></pre></div></code></pre>
 <p><code>__list_del()</code> 让前驱和后继互相指过去，把 <code>entry</code> 从环里摘出来。摘完之后 <code>entry</code> 的两个指针还指着原来的邻居，那对邻居已经不认它了。</p>
-<p><code>list_del()</code> 多做一步：把 <code>entry-&gt;next</code> / <code>entry-&gt;prev</code> 写成 <code>LIST_POISON1</code> / <code>LIST_POISON2</code>。这两个是内核故意选的非法地址（<code>0x00100100</code> 和 <code>0x00200200</code> 加上 <code>POISON_POINTER_DELTA</code> 偏移）。</p>
-<p>3.14 时代的代码里它们叫 <code>LIST_POSITION1</code> / <code>LIST_POSITION2</code>，作用一样。</p>
+<p><code>list_del()</code> 多做一步：把 <code>entry-&gt;next</code> / <code>entry-&gt;prev</code> 写成 <code>LIST_POISON1</code> / <code>LIST_POISON2</code>。这两个是内核故意选的非法地址：现在的取值是 <code>0x100</code> 和 <code>0x122</code> 再加上 <code>POISON_POINTER_DELTA</code>（x86_64 下该偏移是 <code>0xdead000000000000</code>）；2016 年之前的老代码里是 <code>0x00100100</code> 和 <code>0x00200200</code> 加偏移。</p>
+<p>名字一直是 <code>LIST_POISON1</code> / <code>LIST_POISON2</code>，3.14 时代也是这样，变的只是常量值。</p>
 <p>为什么要毒化？为了让「删完还用」立刻崩。节点被摘下来后如果代码还顺着 <code>entry-&gt;next</code> 走，访问 <code>0x00100100</code> 会直接触发页故障，现场就在出问题的那一行。如果不毒化，指针指向一块仍然可读的邻居内存，程序会安静地跑下去，等到别处才炸，排查成本高一个量级。</p>
 <p><code>list_del_init()</code> 是另一条路：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">list_del_init</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> list_head *entry)</span>
@@ -807,7 +807,7 @@ list_for_each_entry(item, &amp;my_list, <span class="hljs-built_in">list</span>)
 	     &amp;pos-&gt;member != (head);				\
 	     pos = list_next_entry(pos, member))</span>
 </code></pre></div></code></pre>
-<p>注意它是从 <code>pos</code> 的<strong>下一个</strong>开始，不是从 <code>pos</code> 本身。想包含当前节点，得用 <code>list_for_each_entry_from()</code>（新版本才有）。</p>
+<p>注意它是从 <code>pos</code> 的<strong>下一个</strong>开始，不是从 <code>pos</code> 本身。想包含当前节点，得用 <code>list_for_each_entry_from()</code>。</p>
 <p>还有一种常见写法：某个游标允许为空，第一次调用从表头开始，之后从游标继续。内核给了 <code>list_prepare_entry()</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> list_prepare_entry(pos, head, member) \
 	((pos) ? : list_entry(head, typeof(*pos), member))</span>
@@ -834,7 +834,7 @@ list_for_each_entry_continue(pos, &amp;my_list, <span class="hljs-built_in">list
 </code></pre></div></code></pre>
 <p><code>list_is_last()</code> 判断给定节点是不是最后一个——它的 <code>next</code> 指向哨兵。<code>list_is_singular()</code> 判断链表是否只有一个元素——首尾指向同一个节点。</p>
 <h2 id="七hlist哈希链表" tabindex="-1">七、hlist：哈希链表 <a class="header-anchor" href="#七hlist哈希链表"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
-<p><code>hlist</code> 是内核里另一套链表，专门给哈希表用。它同样定义在 <code>include/linux/list.h</code>，同一份头文件里两套结构并存。</p>
+<p><code>hlist</code> 是内核里另一套链表，专门给哈希表用。它的结构同样定义在 <code>include/linux/types.h</code>，操作接口在 <code>include/linux/list.h</code>，两套链表并存。</p>
 <p>它由两个结构配合：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* 哈希桶的头结点 */</span>
 <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">hlist_head</span> {</span>
@@ -1206,7 +1206,7 @@ n-&gt;prev-&gt;next = n-&gt;next;
 	}
 }
 </code></pre></div></code></pre>
-<p>这一轮结束时，<code>pos-&gt;member.next</code> 已经在 <code>list_del()</code> 里被写成 <code>LIST_POISON1</code>，而 <code>item</code> 本身已经被 <code>kfree()</code> 掉。下一轮要读的地址要么是 <code>0x00100100</code>（立刻页故障），要么是一块已经还给 slab 的内存（use-after-free，问题延后爆发，更难查）。</p>
+<p>这一轮结束时，<code>pos-&gt;member.next</code> 已经在 <code>list_del()</code> 里被写成 <code>LIST_POISON1</code>，而 <code>item</code> 本身已经被 <code>kfree()</code> 掉。下一轮要读的地址要么是 <code>LIST_POISON1</code>（立刻页故障），要么是一块已经还给 slab 的内存（use-after-free，问题延后爆发，更难查）。</p>
 <p>只 <code>list_del()</code> 不 <code>kfree()</code> 同样错：毒化指针还在，读它照样崩。</p>
 <p>解法是 <code>list_for_each_entry_safe()</code>，多传一个同类型指针 <code>n</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-meta">#<span class="hljs-keyword">define</span> list_for_each_entry_safe(pos, n, head, member)			\
@@ -1478,7 +1478,7 @@ sudo rmmod list_demo
 </tr>
 <tr>
 <td>10</td>
-<td>二次删除崩在 <code>0x00200200</code></td>
+<td>二次删除崩在 <code>LIST_POISON2</code></td>
 <td><code>hlist_del()</code> 后重复删除</td>
 <td>换 <code>hlist_del_init()</code>，它有 <code>hlist_unhashed</code> 保护</td>
 </tr>

@@ -322,18 +322,22 @@ lock_mutex:
     __asm__ __volatile__(<span class="hljs-string">&quot;@ atomic_test_and_set\n&quot;</span>
     <span class="hljs-string">&quot;1:     ldrex   %0, [%3]\n&quot;</span>      <span class="hljs-comment">/* 独占读，%0 得到当前值 */</span>
     <span class="hljs-string">&quot;       cmp     %0, #1\n&quot;</span>        <span class="hljs-comment">/* 已经是 1？ */</span>
-    <span class="hljs-string">&quot;       beq     1b\n&quot;</span>            <span class="hljs-comment">/* 被占了，回去重读 */</span>
-    <span class="hljs-string">&quot;       mov     %0, #1\n&quot;</span>        <span class="hljs-comment">/* 空闲，准备写入 1 */</span>
-    <span class="hljs-string">&quot;       strex   %1, %0, [%3]\n&quot;</span>  <span class="hljs-comment">/* 独占写，%1 = 0 表示成功 */</span>
+    <span class="hljs-string">&quot;       beq     3f\n&quot;</span>            <span class="hljs-comment">/* 被占了，跳到失败出口 */</span>
+    <span class="hljs-string">&quot;       strex   %1, %4, [%3]\n&quot;</span>  <span class="hljs-comment">/* 空闲，独占写入 1；%1 = 0 表示成功 */</span>
     <span class="hljs-string">&quot;       teq     %1, #0\n&quot;</span>        <span class="hljs-comment">/* 测成功标志 */</span>
-    <span class="hljs-string">&quot;       bne     1b&quot;</span>              <span class="hljs-comment">/* 写失败，说明被人插了，整体重来 */</span>
+    <span class="hljs-string">&quot;       bne     1b\n&quot;</span>            <span class="hljs-comment">/* 写失败，说明被人插了，整体重来 */</span>
+    <span class="hljs-string">&quot;       mov     %0, #0\n&quot;</span>        <span class="hljs-comment">/* 抢到了，返回 0 */</span>
+    <span class="hljs-string">&quot;       b       4f\n&quot;</span>
+    <span class="hljs-string">&quot;3:     mov     %0, #1\n&quot;</span>        <span class="hljs-comment">/* 没抢到，返回 1 */</span>
+    <span class="hljs-string">&quot;4:&quot;</span>
         : <span class="hljs-string">&quot;=&amp;r&quot;</span> (result), <span class="hljs-string">&quot;=&amp;r&quot;</span> (tmp), <span class="hljs-string">&quot;+Qo&quot;</span> (spinlock-&gt;val_)
-        : <span class="hljs-string">&quot;r&quot;</span> (&amp;spinlock-&gt;val_)
+        : <span class="hljs-string">&quot;r&quot;</span> (&amp;spinlock-&gt;val_), <span class="hljs-string">&quot;Ir&quot;</span> (<span class="hljs-number">1</span>)
         : <span class="hljs-string">&quot;cc&quot;</span>);
 
     <span class="hljs-keyword">return</span> result;
 }
 </code></pre></div></code></pre>
+<p>一个容易踩的坑就在 <code>%0</code> 上：它是返回值寄存器，也是 ldrex 的落点。如果把要写入的 1 先 <code>mov %0, #1</code> 再 strex，成功路径结束时 <code>%0</code> 恒为 1，调用方的 <code>while (spin_trylock(...) != 0)</code> 会永远转下去。所以写入值单独走 <code>%4</code>（一个值为 1 的输入操作数），别碰 <code>%0</code>。</p>
 <p>逐行看关键处：</p>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -349,12 +353,12 @@ lock_mutex:
 <td>退化成普通读，无任何保护</td>
 </tr>
 <tr>
-<td><code>cmp/beq 1b</code></td>
-<td>已被占用就重读，不写</td>
-<td>无意义地写 <code>1</code>，制造总线流量</td>
+<td><code>cmp/beq 3f</code></td>
+<td>已被占用，直接走失败出口返回 1</td>
+<td>在汇编里空转，trylock 变成 lock</td>
 </tr>
 <tr>
-<td><code>strex %1, %0, [%3]</code></td>
+<td><code>strex %1, %4, [%3]</code></td>
 <td>只有独占未被破坏才写成功</td>
 <td>用 <code>str</code> 的话，两个人都会写成功</td>
 </tr>
@@ -496,13 +500,16 @@ __asm__ __volatile__(<span class="hljs-string">&quot;dmb ish&quot;</span> ::: <s
     __asm__ __volatile__(<span class="hljs-string">&quot;@ atomic_test_and_set\n&quot;</span>
     <span class="hljs-string">&quot;1:     ldrex   %0, [%3]\n&quot;</span>
     <span class="hljs-string">&quot;       cmp     %0, #1\n&quot;</span>
-    <span class="hljs-string">&quot;       beq     1b\n&quot;</span>
-    <span class="hljs-string">&quot;       mov     %0, #1\n&quot;</span>
-    <span class="hljs-string">&quot;       strex   %1, %0, [%3]\n&quot;</span>
+    <span class="hljs-string">&quot;       beq     3f\n&quot;</span>
+    <span class="hljs-string">&quot;       strex   %1, %4, [%3]\n&quot;</span>
     <span class="hljs-string">&quot;       teq     %1, #0\n&quot;</span>
-    <span class="hljs-string">&quot;       bne     1b&quot;</span>
+    <span class="hljs-string">&quot;       bne     1b\n&quot;</span>
+    <span class="hljs-string">&quot;       mov     %0, #0\n&quot;</span>
+    <span class="hljs-string">&quot;       b       4f\n&quot;</span>
+    <span class="hljs-string">&quot;3:     mov     %0, #1\n&quot;</span>
+    <span class="hljs-string">&quot;4:&quot;</span>
         : <span class="hljs-string">&quot;=&amp;r&quot;</span> (result), <span class="hljs-string">&quot;=&amp;r&quot;</span> (tmp), <span class="hljs-string">&quot;+Qo&quot;</span> (spinlock-&gt;val_)
-        : <span class="hljs-string">&quot;r&quot;</span> (&amp;spinlock-&gt;val_)
+        : <span class="hljs-string">&quot;r&quot;</span> (&amp;spinlock-&gt;val_), <span class="hljs-string">&quot;Ir&quot;</span> (<span class="hljs-number">1</span>)
         : <span class="hljs-string">&quot;cc&quot;</span>);
 
     <span class="hljs-keyword">return</span> result;

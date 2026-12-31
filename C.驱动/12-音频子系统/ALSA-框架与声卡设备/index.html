@@ -364,7 +364,7 @@ crw-rw----+  1 root audio 116, 33 Jul  6 18:39 timer
         <span class="hljs-keyword">return</span> err;
 }
 </code></pre></div></code></pre>
-<p><code>file-&gt;f_op</code> 换掉之后，应用后续所有 read/write/ioctl 都会落进具体逻辑设备的回调。这一手是 ALSA 整个设备节点模型的支点。</p>
+<p><code>file-&gt;f_op</code> 换掉之后，应用后续所有 read/write/ioctl 都会落进具体逻辑设备的回调。<code>/dev/snd</code> 下的节点都靠这一步找到各自的驱动。</p>
 <p>第三步，<code>sound_class</code> 决定设备节点路径。<code>init_soundcore</code>（<code>sound/sound_core.c</code>）建类并挂 <code>devnode</code> 回调：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> __init <span class="hljs-title function_">init_soundcore</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span>
 {
@@ -611,7 +611,7 @@ JACK       --      snd_jack_new()
         SNDRV_DEV_DISCONNECTED,  <span class="hljs-comment">// 已断开连接</span>
 };
 </code></pre></div></code></pre>
-<p>注意注释——control 必须排最后：</p>
+<p>枚举注释写明 control 必须排最后：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-comment">/* type of the object used in snd_device_*()
  * this also defines the calling order */</span>
 <span class="hljs-class"><span class="hljs-keyword">enum</span> <span class="hljs-title">snd_device_type</span> {</span>
@@ -629,7 +629,7 @@ JACK       --      snd_jack_new()
         SNDRV_DEV_CONTROL,      <span class="hljs-comment">/* <span class="hljs-doctag">NOTE:</span> this must be the last one */</span>
 };
 </code></pre></div></code></pre>
-<p>次设备上下文是 <code>snd_minor</code>，<code>snd_register_device</code> 时初始化：<code>type</code> 是 <code>SNDRV_DEVICE_TYPE_XXX</code>，<code>card</code> 是所属声卡编号，<code>device</code> 是设备索引，<code>f_ops</code> 是文件操作集，<code>private_data</code> 传给 <code>f_ops-&gt;open</code>，<code>dev</code> 是对应 <code>device</code>，<code>card_ptr</code> 指回声卡。每个 <code>snd_minor</code> 由 <code>snd_register_device</code> 创建并挂进全局 <code>snd_minors[SNDRV_OS_MINORS]</code> 数组。</p>
+<p>次设备上下文是 <code>snd_minor</code>，<code>snd_register_device</code> 时初始化：<code>type</code> 是 <code>SNDRV_DEVICE_TYPE_XXX</code>，<code>card</code> 是所属声卡编号，<code>device</code> 是设备索引，<code>f_ops</code> 是文件操作集，<code>private_data</code> 是 open 回调里用 <code>snd_lookup_minor_data</code> 按次设备号取回的私有数据，<code>dev</code> 是对应 <code>device</code>，<code>card_ptr</code> 指回声卡。每个 <code>snd_minor</code> 由 <code>snd_register_device</code> 创建并挂进全局 <code>snd_minors[SNDRV_OS_MINORS]</code> 数组。</p>
 <p>三者的关系一句话概括：<code>snd_card</code> 是容器，<code>snd_device</code> 是容器里的挂件（描述「这台声卡有哪些逻辑设备」），<code>snd_minor</code> 是字符设备侧的索引（描述「次设备号 X 对应哪个文件操作集」）。前两者是逻辑归属，后者是内核 device 模型与 open 路径。</p>
 <h2 id="四声卡的创建与注册" tabindex="-1">四、声卡的创建与注册 <a class="header-anchor" href="#四声卡的创建与注册"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>snd_card_new</code> 创建并初始化 <code>snd_card</code>（<code>sound/core/init.c</code>）。原型六参：<code>parent</code>（父设备，一般是 platform device）、<code>idx</code>（索引）、<code>xid</code>（标识）、<code>module</code>（锁定用的顶层模块）、<code>extra_size</code>（紧跟主结构分配的额外空间）、<code>card_ret</code>（返回 <code>snd_card</code>）。</p>
@@ -696,7 +696,7 @@ JACK       --      snd_jack_new()
         *card_ret = card;
         <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 </code></pre></div></code></pre>
-<p>七步：</p>
+<p>六步：</p>
 <ol>
 <li><code>kzalloc(sizeof(*card) + extra_size)</code> 一次分配主结构加私有区，负值先归零；</li>
 <li>分配编号：先按模块名匹配槽位，匹配不上找空槽，范围 0~<code>SNDRV_CARDS-1</code>；<code>test_bit</code> 检查、<code>set_bit</code> 占位，必要时抬高 <code>snd_ecards_limit</code>；</li>
@@ -836,14 +836,14 @@ dr-xr-xr-x   6 root root 0 Aug  6 16:55 <span class="hljs-built_in">seq</span>/
 }
 </code></pre></div></code></pre>
 <p>四个参数：<code>card</code>、<code>type</code>（<code>SNDRV_DEV_XXX</code>）、<code>device_data</code>（开发者传入的设备数据）、<code>ops</code>（回调集）。</p>
-<p>插入用 <code>list_for_each_prev</code> 反向遍历，找到第一个 <code>type &lt;= 新 type</code> 的节点就停，然后把新节点插在它后面。结果是链表按 type <strong>降序</strong>排列。这直接决定了 <code>snd_device_register_all</code> 的注册顺序——<code>SNDRV_DEV_CONTROL</code> 最大，排在最前，所以 control 最先被注册；<code>SNDRV_DEV_JACK</code> 次之。这就是枚举注释里那句「this must be the last one」真正的含义：它要保证 control 先于其他设备注册。</p>
+<p>插入用 <code>list_for_each_prev</code> 从链表尾部往前找，找到第一个 <code>type &lt;= 新 type</code> 的节点就停，然后把新节点插在它后面。结果是链表按 type <strong>升序</strong>排列，<code>SNDRV_DEV_LOWLEVEL</code> 在最前，<code>SNDRV_DEV_CONTROL</code> 在最后。这直接决定了 <code>snd_device_register_all</code> 从链表头开始的注册顺序：<code>SNDRV_DEV_LOWLEVEL</code> 最先注册，<code>SNDRV_DEV_JACK</code> 排在 <code>SNDRV_DEV_CONTROL</code> 前面，control 最大，最后注册。这就是枚举注释里那句「this must be the last one」的含义：control 必须排在所有设备类型之后，等其他设备都注册完再注册。</p>
 <p><code>snd_register_device</code>（<code>sound/core/sound.c</code>）接六个参数：</p>
 <ul>
 <li><code>type</code>：设备类型，control 用 <code>SNDRV_DEVICE_TYPE_CONTROL</code>，pcm 用 <code>SNDRV_DEVICE_TYPE_PCM_PLAYBACK</code>/<code>SNDRV_DEVICE_TYPE_PCM_CAPTURE</code>；</li>
 <li><code>card</code>：所属 <code>snd_card</code>；</li>
 <li><code>dev</code>：逻辑设备编号，多数情况为 0；</li>
 <li><code>f_ops</code>：文件操作集，control 用 <code>snd_ctl_f_ops</code>；</li>
-<li><code>private_data</code>：传给 <code>f_ops-&gt;open</code> 的私有数据，pcm 用 <code>snd_pcm</code> 实例；</li>
+<li><code>private_data</code>：open 回调通过 <code>snd_lookup_minor_data</code> 取回的私有数据，pcm 传 <code>snd_pcm</code> 实例；</li>
 <li><code>device</code>：对应的 <code>struct device</code>，pcm 用 <code>&amp;pcm-&gt;streams[i].dev</code>。</li>
 </ul>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">int</span> <span class="hljs-title function_">snd_register_device</span><span class="hljs-params">(<span class="hljs-type">int</span> type, <span class="hljs-keyword">struct</span> snd_card *card, <span class="hljs-type">int</span> dev,
@@ -1215,7 +1215,7 @@ dr-xr-xr-x   6 root root 0 Aug  6 16:55 <span class="hljs-built_in">seq</span>/
                 prev = substream;
         }
 </code></pre></div></code></pre>
-<p>四个要点：<code>dev_set_name</code> 决定 <code>/dev/snd</code> 下的名字，即 <code>pcmC&lt;card&gt;D&lt;device&gt;p</code> 或 <code>pcmC&lt;card&gt;D&lt;device&gt;c</code>；<code>buffer_bytes_max</code> 先给 <code>UINT_MAX</code>，之后由驱动下调；每个 substream 自带 <code>self_group</code>，<code>link_list</code> 挂进自己的 group，供 <code>SNDRV_PCM_IOCTL_LINK</code> 使用。</p>
+<p>三个要点：<code>dev_set_name</code> 决定 <code>/dev/snd</code> 下的名字，即 <code>pcmC&lt;card&gt;D&lt;device&gt;p</code> 或 <code>pcmC&lt;card&gt;D&lt;device&gt;c</code>；<code>buffer_bytes_max</code> 先给 <code>UINT_MAX</code>，之后由驱动下调；每个 substream 自带 <code>self_group</code>，<code>link_list</code> 挂进自己的 group，供 <code>SNDRV_PCM_IOCTL_LINK</code> 使用。</p>
 <p><code>snd_pcm_stream_proc_init</code> 在 <code>card-&gt;proc_root</code> 下建 <code>pcm%i%c</code> 目录（<code>mode = S_IFDIR | 0555</code>）存进 <code>pstr-&gt;proc_root</code>，再在其中建 <code>info</code> 文件挂 <code>snd_pcm_stream_proc_info_read</code>；开了 <code>CONFIG_SND_PCM_XRUN_DEBUG</code> 还会多建一个可读写的 <code>xrun_debug</code>：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>        <span class="hljs-built_in">sprintf</span>(name, <span class="hljs-string">&quot;pcm%i%c&quot;</span>, pcm-&gt;device,
                 pstr-&gt;stream == SNDRV_PCM_STREAM_PLAYBACK ? <span class="hljs-string">&#x27;p&#x27;</span> : <span class="hljs-string">&#x27;c&#x27;</span>);
@@ -1297,7 +1297,7 @@ subdevices_avail: 1
 <li><code>snd_pcm_set_ops</code>：设置操作该 PCM 的 <code>snd_pcm_ops</code>，里面就是你要实现的函数；</li>
 <li><code>snd_card_register</code>：遍历声卡下所有逻辑设备调注册回调，PCM 走第 2 步登记的 <code>snd_pcm_dev_register</code>，建立 <code>/dev/snd/pcmCxxDxxp</code> 与 <code>/dev/snd/pcmCxxDxxc</code>。</li>
 </ol>
-<p>ASoC 里创建 PCM 走 <code>soc_create_pcm</code>（<code>sound/soc/soc-pcm.c</code>），最终也是调 <code>snd_pcm_new</code>。三条分支的差别：<code>dai_link-&gt;params</code> 非空（codec-to-codec）和 <code>no_pcm</code> 为真（纯 FE/BE 内部链路）都用 <code>snd_pcm_new_internal</code>，即 <code>internal = true</code>，不建 <code>/dev/snd</code> 节点也不建 proc 目录；常规链路才用 <code>snd_pcm_new</code>，名字由 <code>&quot;%s %s-%d&quot;</code> 拼成 <code>stream_name + codec_dai_name + num</code>，例如 <code>ff880000.i2s-rt5651-aif1 rt5651-aif1-0</code>，与 <code>/proc/asound/pcm</code> 里的实际输出对得上。</p>
+<p>ASoC 里创建 PCM 走 <code>soc_create_pcm</code>（<code>sound/soc/soc-pcm.c</code>），最终也是调 <code>snd_pcm_new</code>。三条分支的差别：<code>dai_link-&gt;params</code> 非空（codec-to-codec）和 <code>no_pcm</code> 为真（纯 FE/BE 内部链路）都用 <code>snd_pcm_new_internal</code>，即 <code>internal = true</code>，不建 <code>/dev/snd</code> 节点也不建 proc 目录；常规链路才用 <code>snd_pcm_new</code>。非 dynamic 链路的名字按 <code>&quot;%s %s-%d&quot;</code> 拼成 <code>stream_name + codec_dai_name + num</code>，例如 <code>ff880000.i2s-rt5651-aif1 rt5651-aif1-0</code>，与 <code>/proc/asound/pcm</code> 里的实际输出对得上；dynamic 链路用 <code>&quot;%s (*)&quot;</code>。</p>
 <h2 id="七substream-与-runtime" tabindex="-1">七、substream 与 runtime <a class="header-anchor" href="#七substream-与-runtime"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>struct snd_pcm_substream</code> 是 PCM 中间层的核心（<code>include/sound/pcm.h</code>）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_pcm_substream</span> {</span>
@@ -1672,8 +1672,7 @@ long (*compat_ioctl) (struct file * fp, unsigned int request, unsigned long args
         }
         <span class="hljs-keyword">return</span> -ENOTTY;
 </code></pre></div></code></pre>
-<p>（<code>SYNC_PTR</code>、<code>TSTAMP</code>、旧 API 分支按用途并入，命令码不变。<code>SW_PARAMS</code>、<code>PREPARE</code>、<code>START</code> 机制与 <code>HW_PARAMS</code> 同构。）</p>
-<p><code>SNDRV_PCM_IOCTL_SW_PARAMS</code>、<code>PREPARE</code>、<code>START</code> 也都很重要，机制类似，不再展开。</p>
+<p>（<code>SYNC_PTR</code>、<code>TSTAMP</code>、旧 API 分支和几个 STATUS 变体这里省略了。上面把 <code>DELAY</code> 和 <code>DRAIN</code> 并在一起只是抄写时的省略：源码里 <code>DELAY</code> 单独调 <code>snd_pcm_delay()</code> 再把结果 <code>put_user</code> 回去，不会落到 <code>DRAIN</code> 分支。）</p>
 <h3 id="hw_params-主流程" tabindex="-1">hw_params 主流程 <a class="header-anchor" href="#hw_params-主流程"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p><code>snd_pcm_hw_params_user</code> 先把用户态参数拷进来：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-type">static</span> <span class="hljs-type">int</span> <span class="hljs-title function_">snd_pcm_hw_params_user</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> snd_pcm_substream *substream,
@@ -1766,11 +1765,11 @@ end:
 </code></pre></div></code></pre>
 <p>这段是全篇信息密度最高的地方，拆开看：</p>
 <ol>
-<li>状态检查。只有 <code>OPEN</code>/<code>SETUP</code>/<code>PREPARED</code> 允许重设参数，其他状态一律 <code>-EBADFD</code>。已 mmap 的非 OSS 流也不许改。所以「<code>hw_params</code> 失败后必须重新 <code>hw_params</code>」不是建议而是硬规则——失败时状态被强制退回 <code>OPEN</code>。</li>
+<li>状态检查。只有 <code>OPEN</code>/<code>SETUP</code>/<code>PREPARED</code> 允许重设参数，其他状态一律 <code>-EBADFD</code>。已 mmap 的非 OSS 流也不许改。所以 <code>hw_params</code> 失败后得整套重来，失败时状态会被强制退回 <code>OPEN</code>。</li>
 <li><code>params-&gt;rmask = ~0U</code> 表示「所有参数都需要 refine」，然后 <code>snd_pcm_hw_refine</code> 用约束表把应用给的参数收窄到可行域。</li>
 <li><code>snd_pcm_hw_params_choose</code> 从收窄后的域里挑一组具体值。</li>
 <li><code>fixup_unreferenced_params</code> 补齐那些应用没指定、但驱动依赖的参数。</li>
-<li><code>snd_pcm_lib_malloc_pages(substream, params_buffer_bytes(params))</code>。条件是 <code>substream-&gt;managed_buffer_alloc</code> 为真——也就是驱动走了 managed buffer 那套（<code>snd_pcm_set_managed_buffer*</code>）。此时中间层替你分配 DMA 页面，返回值 <code>&gt; 0</code> 表示缓冲区被重分配，写进 <code>runtime-&gt;buffer_changed</code>。<strong>版本提示</strong>：该函数在 v6.3 为 <code>sound/core/pcm_memory.c</code> 中的实现，签名就是「substream + 字节数」两项；素材未贴其函数体，此处标注为「素材未给出实现，语义按注释与调用点推断」。</li>
+<li><code>snd_pcm_lib_malloc_pages(substream, params_buffer_bytes(params))</code>。条件是 <code>substream-&gt;managed_buffer_alloc</code> 为真——也就是驱动走了 managed buffer 那套（<code>snd_pcm_set_managed_buffer*</code>）。此时中间层替你分配 DMA 页面，返回值 <code>&gt; 0</code> 表示缓冲区被重分配，写进 <code>runtime-&gt;buffer_changed</code>。<strong>版本提示</strong>：v6.3 里这个函数在 <code>sound/core/pcm_memory.c</code>，签名就是 <code>substream</code> 加字节数两项；素材没贴函数体，返回值语义按调用点和注释整理。</li>
 <li><code>substream-&gt;ops-&gt;hw_params(substream, params)</code>。这一步才真正把参数下发到硬件，ASoC 下是 <code>soc_pcm_hw_params</code>。</li>
 <li>把 <code>params</code> 落到 <code>runtime</code> 的对应字段，算 <code>sample_bits</code>/<code>frame_bits</code>/<code>byte_align</code>/<code>min_align</code>。</li>
 <li>填默认软件参数：<code>avail_min = period_size</code>、<code>start_threshold = 1</code>、<code>stop_threshold = buffer_size</code>、静音阈值 0、<code>boundary</code> 是 <code>buffer_size</code> 反复乘 2 直到接近 <code>LONG_MAX</code> 为止的 2 的幂。应用之后可以用 <code>SW_PARAMS</code> 改这些默认值。</li>
@@ -1779,7 +1778,7 @@ end:
 <li>按 period 折算成微秒，注册 CPU latency QoS 请求，压制 CPU 进深睡眠导致的欠载。</li>
 <li>出错路径：状态退回 <code>OPEN</code>，调 <code>ops-&gt;hw_free</code>，managed buffer 则 <code>snd_pcm_lib_free_pages</code>。</li>
 </ol>
-<p><code>boundary</code> 那段循环值得单独看：</p>
+<p><code>boundary</code> 那段循环单独看一下：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>runtime-&gt;boundary = runtime-&gt;buffer_size;
 <span class="hljs-keyword">while</span> (runtime-&gt;boundary * <span class="hljs-number">2</span> &lt;= LONG_MAX - runtime-&gt;buffer_size)
         runtime-&gt;boundary *= <span class="hljs-number">2</span>;
@@ -1866,7 +1865,7 @@ end:
 <p><code>delay</code> 由 <code>/proc/asound/.../status</code> 里的 <code>delay</code> 字段体现，等于 <code>appl_ptr - hw_ptr</code>（回绕后），表示还有多少帧没被硬件消化。</p>
 <p><code>xrun</code> 排查的入口是 <code>CONFIG_SND_PCM_XRUN_DEBUG</code>。开了这个宏，<code>/proc/asound/cardX/pcmYp/xrun_debug</code> 可写，把 <code>xrun_debug</code> 设为 1 打印详细信息，设为 2 连调用栈一起打（结构体注释：<code>0 = disabled, 1 = verbose, 2 = stacktrace</code>）。</p>
 <p><strong>版本提示</strong>：<code>snd_pcm_lib_write</code>/<code>snd_pcm_lib_write1</code> 的内部结构在 5.x 到 6.x 之间有过拆分调整（部分版本里有 <code>snd_pcm_lib_writev</code> 与 <code>snd_pcm_lib_write</code> 的双入口）。上面的调用链是按通用形态整理的，逐行核对请对 v6.3 <code>sound/core/pcm_lib.c</code>。</p>
-<p>DMA 缓冲的分配有两种模式，分清楚就不会在查看 proc 时困惑：</p>
+<p>DMA 缓冲的分配有三种情况，看 proc 时分清就行：</p>
 <div class="table-wrap"><table><thead>
 <tr>
 <th>模式</th>
@@ -2407,7 +2406,7 @@ SOC_SINGLE_TLV(<span class="hljs-string">&quot;MIXINL IN1RP Boost Volume&quot;</
         SND_JACK_BTN_5          = <span class="hljs-number">0x0200</span>,   <span class="hljs-comment">// 上报 EV_KEY，编码 0x105</span>
 };
 </code></pre></div></code></pre>
-<p><strong>勘误</strong>：素材原注释里 <code>SND_JACK_LINEOUT = 0x0004</code> 写的是「事件编码为 0x04」，与 MICROPHONE 重复；<code>SND_JACK_VIDEOOUT</code> 写的是 0x08。实际编码以 <code>jack_switch_types[]</code> 数组为准：LINEOUT 是 0x06，MECHANICAL 是 0x07，VIDEOOUT 是 0x80。上面已按数组修正。</p>
+<p><strong>勘误</strong>：事件编码以 <code>jack_switch_types[]</code> 和 <code>include/uapi/linux/input-event-codes.h</code> 为准：<code>SW_HEADPHONE_INSERT</code> 0x02、<code>SW_MICROPHONE_INSERT</code> 0x04、<code>SW_LINEOUT_INSERT</code> 0x06、<code>SW_JACK_PHYSICAL_INSERT</code> 0x07、<code>SW_VIDEOOUT_INSERT</code> 0x08、<code>SW_LINEIN_INSERT</code> 0x0d。上面枚举和数组代码块里 <code>VIDEOOUT</code> 注释写的 0x80 是笔误，应为 0x08；LINEOUT、MECHANICAL 的注释已按数组改成 0x06、0x07。</p>
 <p><code>snd_jack_kctl</code> 描述 jack 里的 kcontrol（<code>sound/core/jack.c</code>）：</p>
 <pre><code class="language-c"><div class="code-block" data-lang="c"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">c</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">snd_jack_kctl</span> {</span>
         <span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">list_head</span> <span class="hljs-title">list</span>;</span>  <span class="hljs-comment">/* list of controls belong to the same jack */</span>
@@ -2464,7 +2463,7 @@ SOC_SINGLE_TLV(<span class="hljs-string">&quot;MIXINL IN1RP Boost Volume&quot;</
         SW_LINEIN_INSERT,        <span class="hljs-comment">// 0x0d</span>
 };
 </code></pre></div></code></pre>
-<p>循环用 <code>type &amp; (1 &lt;&lt; i)</code> 逐位判断：<code>SND_JACK_HEADPHONE</code>（bit0）→ <code>SW_HEADPHONE_INSERT</code>，<code>SND_JACK_MICROPHONE</code>（bit1）→ <code>SW_MICROPHONE_INSERT</code>，<code>SND_JACK_LINEOUT</code>（bit2）→ <code>SW_LINEOUT_INSERT</code>，<code>SND_JACK_MECHANICAL</code>（bit3）→ <code>SW_JACK_PHYSICAL_INSERT</code>，<code>SND_JACK_VIDEOOUT</code>（bit4）→ <code>SW_VIDEOOUT_INSERT</code>，<code>SND_JACK_LINEIN</code>（bit5）→ <code>SW_LINEIN_INSERT</code>。<strong>这个数组是判定事件编码的唯一依据</strong>。</p>
+<p>循环用 <code>type &amp; (1 &lt;&lt; i)</code> 逐位判断：<code>SND_JACK_HEADPHONE</code>（bit0）→ <code>SW_HEADPHONE_INSERT</code>，<code>SND_JACK_MICROPHONE</code>（bit1）→ <code>SW_MICROPHONE_INSERT</code>，<code>SND_JACK_LINEOUT</code>（bit2）→ <code>SW_LINEOUT_INSERT</code>，<code>SND_JACK_MECHANICAL</code>（bit3）→ <code>SW_JACK_PHYSICAL_INSERT</code>，<code>SND_JACK_VIDEOOUT</code>（bit4）→ <code>SW_VIDEOOUT_INSERT</code>（0x08，代码块注释里的 0x80 是笔误），<code>SND_JACK_LINEIN</code>（bit5）→ <code>SW_LINEIN_INSERT</code>。<strong>这个数组是判定事件编码的唯一依据</strong>。</p>
 <h3 id="从-kcontrol-到-input-上报" tabindex="-1">从 kcontrol 到 input 上报 <a class="header-anchor" href="#从-kcontrol-到-input-上报"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <p>四个函数的职责一句话说清：</p>
 <div class="table-wrap"><table><thead>
@@ -2492,8 +2491,8 @@ SOC_SINGLE_TLV(<span class="hljs-string">&quot;MIXINL IN1RP Boost Volume&quot;</
 </tr>
 <tr>
 <td><code>snd_jack_add_new_kctl(jack, name, mask)</code></td>
-<td><code>sound/soc/jack.c</code></td>
-<td>上面两者的包装，ASoC 用</td>
+<td><code>sound/core/jack.c</code></td>
+<td>上面两者的包装，ASoC 的 <code>snd_soc_jack_add_pins</code> 会调它</td>
 </tr>
 </tbody>
 </table></div><p>模板长这样，注意 <code>iface</code> 是 <code>CARD</code>、<code>access</code> 是 <code>READ</code>：</p>
@@ -2686,7 +2685,7 @@ amixer -c 1 contents | grep -i jack
 };
 </code></pre></div></code></pre>
 <p><code>gpio</code>/<code>idx</code>/<code>gpiod_dev</code>/<code>desc</code> 是四套定位 GPIO 的方式：新版用 <code>gpiod_dev</code> + <code>name</code> + <code>idx</code>，老版用 <code>gpio</code> 编号，或者自己填好 <code>desc</code>。<code>report</code> 是检测到插入时上报什么；<code>invert</code> 默认高电平表示插入；<code>debounce_time</code> 是消抖毫秒数；<code>wake</code> 是否作唤醒源；<code>work</code> 处理消抖后的检测；<code>pm_notifier</code> 防止睡眠期间漏状态；<code>jack_status_check</code> 覆盖默认检测（比如读 ADC）。</p>
-<p><strong>版本提示</strong>：<code>snd_soc_card_jack_new_pins</code> 是较新的 API（v5.9 前后引入），更早的内核里是 <code>snd_soc_card_jack_new</code>（无 pins 参数，需另外调 <code>snd_soc_jack_add_pins</code>）。素材基于 6.3，此处按 <code>_pins</code> 版本。</p>
+<p><strong>版本提示</strong>：<code>snd_soc_card_jack_new_pins</code> 从 v5.19 开始提供。再早的内核里只有 <code>snd_soc_card_jack_new</code>，它直接带 <code>pins</code>/<code>num_pins</code> 两个参数；v5.19 起才拆成不带 pin 的 <code>snd_soc_card_jack_new</code> 和带 pin 的 <code>_pins</code> 版本，<code>snd_soc_jack_add_pins</code> 仍可单独调。素材基于 6.3，这里按 <code>_pins</code> 版本说。</p>
 <h2 id="十四proc-接口与信息查看" tabindex="-1">十四、proc 接口与信息查看 <a class="header-anchor" href="#十四proc-接口与信息查看"><span data-pagefind-ignore aria-hidden="true">#</span></a></h2>
 <p><code>/proc</code> 是伪文件系统，存的是内核运行状态，可以用来查硬件和进程信息，也能通过写某些文件改变内核状态。这些虚拟文件的特征：<code>ls -l</code> 显示大小为 0 字节，时间戳随访问刷新（内容在 RAM 里现算）。</p>
 <h3 id="顶层布局" tabindex="-1">顶层布局 <a class="header-anchor" href="#顶层布局"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
@@ -2747,7 +2746,7 @@ dr-xr-xr-x   6 root root 0 Aug  6 16:55 seq/
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>root@rk3399:/# cat /proc/asound/version
 Advanced Linux Sound Architecture Driver Version k6.3.0.
 </code></pre></div></code></pre>
-<p>一行版本号。比对内核版本时看它比 <code>uname -a</code> 更准——<code>uname</code> 是整机内核，这个是 ALSA 驱动自己的版本串。</p>
+<p>一行版本号，中间填的就是 <code>init_utsname()-&gt;release</code>（前面加个 <code>k</code>），和 <code>uname -r</code> 对得上，不是 ALSA 单独的版本号。</p>
 <h3 id="devices" tabindex="-1">devices <a class="header-anchor" href="#devices"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>root@rk3399:/# cat /proc/asound/devices
   1:        : sequencer
@@ -2875,7 +2874,7 @@ appl_ptr    : 2717933
 <tr>
 <td><code>status</code></td>
 <td>state、owner_pid、delay、avail、hw_ptr/appl_ptr</td>
-<td>播放/录音时</td>
+<td>流打开后</td>
 </tr>
 <tr>
 <td><code>prealloc</code> / <code>prealloc_max</code></td>
@@ -2888,7 +2887,7 @@ appl_ptr    : 2717933
 <td>调试 xrun 用</td>
 </tr>
 </tbody>
-</table></div><p><code>hw_params</code>、<code>sw_params</code>、<code>status</code> 都要读 <code>runtime</code>，所以<strong>只有播放/录音进行中才有内容</strong>。设备没开时去 <code>cat</code> 会拿到空或者报错，不是文件坏了。</p>
+</table></div><p><code>hw_params</code>、<code>sw_params</code>、<code>status</code> 都要读 <code>runtime</code>，所以<strong>要等设备打开之后才有内容</strong>。没打开时读到 <code>closed</code>；打开了但还没设参数（state 为 <code>OPEN</code>）时，<code>hw_params</code> 和 <code>sw_params</code> 读到 <code>no setup</code>，<code>status</code> 仍会打出 state 等信息。这些都不是文件坏了。</p>
 <p>用这份输出对照第九章的字段赋值，能一一对上：</p>
 <ul>
 <li><code>period_size: 5513</code>、<code>buffer_size: 22052</code> 就是 <code>runtime-&gt;period_size</code>/<code>runtime-&gt;buffer_size</code>；</li>
@@ -2901,7 +2900,7 @@ appl_ptr    : 2717933
 <li><code>state: RUNNING</code> 说明流在跑，<code>owner_pid: 5313</code> 是占着它的进程。</li>
 </ul>
 <h3 id="prealloc--prealloc_max" tabindex="-1">prealloc / prealloc_max <a class="header-anchor" href="#prealloc--prealloc_max"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p>驱动为 PCM DMA 走 <code>snd_pcm_lib_preallocate_pages_for_all(size, max)</code> 预分配内存时，<code>snd_pcm_substream_proc_init</code> 会在 <code>sub0</code> 下建这两个文件，都带 read 方法，<code>prealloc</code> 还带 write：</p>
+<p>驱动为 PCM DMA 走 <code>snd_pcm_lib_preallocate_pages_for_all(...)</code> 预分配内存时，<code>sound/core/pcm_memory.c</code> 的 <code>preallocate_pages()</code> 在 <code>max &gt; 0</code> 时会调 <code>preallocate_info_init()</code>，在 <code>sub0</code> 下建这两个文件，都带 read 方法，<code>prealloc</code> 还带 write：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc
 512
 root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc_max
@@ -2909,7 +2908,7 @@ root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc_max
 </code></pre></div></code></pre>
 <p>单位是 KiB，<code>512</code> 就是 512 KiB；<code>prealloc_max</code> 那个 <code>18014398509481983</code> 表示不设上限。开机预分配 512 KiB×若干 substream 是嵌入式设备内存占用的隐形大头，内存紧张时可以改驱动的 <code>prealloc</code> 参数或在启动脚本里 <code>echo 0 &gt; prealloc</code>。</p>
 <h3 id="procasoundpcm" tabindex="-1">/proc/asound/pcm <a class="header-anchor" href="#procasoundpcm"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
-<p><code>sound/core/pcm.c</code> 的 <code>alsa_pcm_info</code> 里调 <code>snd_pcm_proc_init</code>，在 <code>snd_proc_root</code> 下建 <code>pcm</code> 文件：</p>
+<p><code>sound/core/pcm.c</code> 的 <code>alsa_pcm_init</code> 里调 <code>snd_pcm_proc_init</code>，在 <code>snd_proc_root</code> 下建 <code>pcm</code> 文件：</p>
 <pre><code class="language-text"><div class="code-block" data-lang="text"><div class="code-head"><span class="code-mac-dots" aria-hidden="true"><span class="code-dot code-dot-r"></span><span class="code-dot code-dot-y"></span><span class="code-dot code-dot-g"></span></span><span class="code-lang">text</span><button class="code-copy" type="button" aria-label="复制代码">复制</button></div><pre class="hljs"><code>root@rk3399:/# cat /proc/asound/pcm
 00-00: ff8a0000.i2s-i2s-hifi i2s-hifi-0 : ff8a0000.i2s-i2s-hifi i2s-hifi-0 : playback 1 : capture 1
 01-00: ff880000.i2s-rt5651-aif1 rt5651-aif1-0 : ff880000.i2s-rt5651-aif1 rt5651-aif1-0 : playback 1 : capture 1
@@ -2927,7 +2926,7 @@ root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc_max
 <li><code>cat .../sub0/hw_params</code> —— 应用实际设下去的参数是什么？和 Codec 支持的对不对？</li>
 <li><code>cat .../sub0/status</code> —— <code>state</code> 是什么？<code>delay</code>/<code>avail</code> 在动吗？<code>hw_ptr</code> 在前进吗？</li>
 </ol>
-<p>第 6、7 步必须在播放中执行，否则文件是空的。</p>
+<p>第 6、7 步要等应用打开设备后再看：没打开读到 <code>closed</code>，打开但还没设参数时第 6 步读到 <code>no setup</code>。</p>
 <h3 id="高频故障对照" tabindex="-1">高频故障对照 <a class="header-anchor" href="#高频故障对照"><span data-pagefind-ignore aria-hidden="true">#</span></a></h3>
 <div class="table-wrap"><table><thead>
 <tr>
@@ -3046,7 +3045,7 @@ root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc_max
 <tr>
 <td>3</td>
 <td>以为 <code>snd_device</code> 的注册顺序按添加顺序</td>
-<td>实际按 <code>type</code> 降序，<code>SNDRV_DEV_CONTROL</code> 最大所以最先注册</td>
+<td>实际按 <code>type</code> 升序，<code>SNDRV_DEV_CONTROL</code> 最大所以最后注册</td>
 </tr>
 <tr>
 <td>4</td>
@@ -3090,8 +3089,8 @@ root@rk3399:/proc/asound/card0/pcm0p/sub0# cat prealloc_max
 </tr>
 <tr>
 <td>12</td>
-<td>读 <code>/proc/.../hw_params</code> 拿到空内容就以为驱动坏了</td>
-<td>该文件依赖 runtime，只在流打开且设过参数后有内容</td>
+<td>读 <code>/proc/.../hw_params</code> 读到 <code>no setup</code> 就以为驱动坏了</td>
+<td>该文件依赖 runtime，只在流打开且设过参数后有内容；否则输出 <code>closed</code> 或 <code>no setup</code></td>
 </tr>
 <tr>
 <td>13</td>
